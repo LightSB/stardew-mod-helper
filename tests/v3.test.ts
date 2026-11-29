@@ -345,7 +345,8 @@ describe('A. updateService 纯函数', () => {
       expect(result.status).toBe('latest');
       expect(result.updateInfo).toBeNull();
       expect(result.degraded).toBe(true);
-      expect(result.note).toBe(UPDATE_MESSAGES.noFiles);
+      // 【v37/A4】带 failedIds 的全失败用「部分检测未完成」文案，不再冒充 noFiles。
+      expect(result.note).toBe(UPDATE_MESSAGES.partial);
       expect(result.checkError).not.toContain('失败');
     });
 
@@ -408,13 +409,14 @@ describe('B. detectModUpdate —— 只调 files.json', () => {
     expect(calls.every((call) => !call.url.includes('download_link'))).toBe(true);
   });
 
-  it('files 为空 → latest + degraded + 温和文案 noFiles', async () => {
+  it('files 为空 → latest + degraded + 温和文案 incomplete', async () => {
     stubFetch(() => jsonResponse([]));
     const result = await detectModUpdate(makeLocalMod(), 'key');
     expect(result.status).toBe('latest');
     expect(result.degraded).toBe(true);
-    expect(result.checkError).toBe(UPDATE_MESSAGES.noFiles);
-    expect(result.checkError).toContain('暂未获取到线上版本');
+    // 【v37/A3】全部失败明确标「检测未完成」，绝不谎报已是最新版。
+    expect(result.checkError).toBe(UPDATE_MESSAGES.incomplete);
+    expect(result.checkError).toContain('检测未完成');
   });
 
   it('无 manifest / 无 UpdateKeys → 分级文案 noManifest', async () => {
@@ -431,7 +433,8 @@ describe('B. detectModUpdate —— 只调 files.json', () => {
     const result = await detectModUpdate(makeLocalMod(), 'key');
     expect(result.status).toBe('latest');
     expect(result.degraded).toBe(true);
-    expect(result.checkError).toBe(UPDATE_MESSAGES.noFiles);
+    // 【v37/A3】429/401 属「检测未完成」，原始 key/错误绝不进 UI。
+    expect(result.checkError).toBe(UPDATE_MESSAGES.incomplete);
     expect(result.checkError).not.toContain('key');
   });
 
@@ -442,7 +445,8 @@ describe('B. detectModUpdate —— 只调 files.json', () => {
     const result = await detectModUpdate(makeLocalMod(), 'key');
     expect(result.status).toBe('latest');
     expect(result.degraded).toBe(true);
-    expect(result.checkError).toBe(UPDATE_MESSAGES.noFiles);
+    expect(result.checkError).toBe(UPDATE_MESSAGES.incomplete);
+    expect(result.checkError).not.toContain('Failed to fetch');
   });
 
   it('多个 modId：部分失败按成功结果判定，错误不写进 checkError', async () => {
@@ -554,7 +558,8 @@ describe('C. detectAllUpdates —— 缓存 / 并发 / 失败隔离', () => {
     expect(results['ok'].status).toBe('outdated');
     expect(results['bad'].status).toBe('latest');
     expect(results['bad'].degraded).toBe(true);
-    expect(results['bad'].checkError).toBe(UPDATE_MESSAGES.noFiles);
+    // 【v37/A3】单条失败走 detectModUpdate 的「检测未完成」分支。
+    expect(results['bad'].checkError).toBe(UPDATE_MESSAGES.incomplete);
   });
 });
 

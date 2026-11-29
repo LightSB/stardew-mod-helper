@@ -45,9 +45,12 @@ export function createSnapshotProvider(
       let retryAfterMs: number | undefined;
       const payload = await limiter.run(() =>
         fetchGraphqlMod(modId, gameId, apiKey, (value) => {
-          rateLimited = true;
-          retryAfterMs = value;
-          limiter.noteRateLimited(value);
+          // 【v37/A9】此处只记录 429 事实；限流上报统一由 withRetryOn429 的
+          // onRateLimited 单点完成，避免同一 429 触发两次降并发。
+          if (!rateLimited) {
+            rateLimited = true;
+            retryAfterMs = value;
+          }
         }),
       );
       if (rateLimited) {
@@ -55,7 +58,7 @@ export function createSnapshotProvider(
         throw new NexusApiError('请求失败（HTTP 429）', 429, '/v2/graphql', retryAfterMs);
       }
       return graphqlVersionOf(payload);
-    });
+    }, { onRateLimited: (retryAfterMs) => limiter.noteRateLimited(retryAfterMs) });
 
     // 必须等两个分支都结束：Promise.all 会在首个 429 拒绝时提前返回，残留请求会污染后续检测。
     const snapshot = Promise.allSettled([filesPromise, versionPromise]).then((results) => {

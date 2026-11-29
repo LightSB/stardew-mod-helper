@@ -51,11 +51,18 @@ export function collectLegacyStorageKeys(storage: KeyedStorage): string[] {
  * 删除全部遗留键，返回真正被删除的键名。
  * 重复调用无副作用（第二次返回空数组），因此应用启动调用一次即可。
  */
-export function clearLegacyStorage(storage: KeyedStorage = window.localStorage): string[] {
-  const removed: string[] = [];
-  for (const key of collectLegacyStorageKeys(storage)) {
-    storage.removeItem(key);
-    removed.push(key);
+export function clearLegacyStorage(storage?: KeyedStorage): string[] {
+  // 【v37/A1】隐私/受限 WebView 中访问 window.localStorage 本身就会抛 SecurityError。
+  // 默认取值也放进 try 内，失败时静默返回空数组，绝不让启动流程白屏。
+  try {
+    const target: KeyedStorage = storage ?? window.localStorage;
+    const removed: string[] = [];
+    for (const key of collectLegacyStorageKeys(target)) {
+      target.removeItem(key);
+      removed.push(key);
+    }
+    return removed;
+  } catch {
+    return [];
   }
-  return removed;
 }

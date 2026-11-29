@@ -212,7 +212,7 @@ describe('V13 · downloadBlobFile（iOS Safari 下载）', () => {
     expect(createSpy).not.toHaveBeenCalled();
   });
 
-  it('V13-4 无分享能力时回退带 MIME 的 a.download，并在 1s 后释放 objectURL', async () => {
+  it('V13-4 无分享能力时回退带 MIME 的 a.download，并在 30s 后释放 objectURL', async () => {
     vi.useFakeTimers();
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click')
       .mockImplementation(() => undefined);
@@ -226,7 +226,10 @@ describe('V13 · downloadBlobFile（iOS Safari 下载）', () => {
     expect(anchor.download).toBe('Texture_0.png');
     expect(anchor.href).toBe('blob:v13-preview');
     expect(revokeSpy).not.toHaveBeenCalled();
+    // 【v37/A5】1 秒硬释放对大文件太短；改为 30 秒，先断言 1 秒时仍有效。
     vi.advanceTimersByTime(1000);
+    expect(revokeSpy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(29000);
     expect(revokeSpy).toHaveBeenCalledWith('blob:v13-preview');
   });
 
@@ -535,7 +538,10 @@ describe('V13 · QA 补强：downloadBlobFile 推断 MIME 与批量后缀文案'
     expect(passedBlob.size).toBe(PNG_1X1.length);
     expect((clickSpy.mock.instances[0] as unknown as HTMLAnchorElement).download).toBe('Texture_0.png');
     expect(revokeSpy).not.toHaveBeenCalled();
+    // 【v37/A5】1 秒硬释放对大文件太短；改为 30 秒，先断言 1 秒时仍有效。
     vi.advanceTimersByTime(1000);
+    expect(revokeSpy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(29000);
     expect(revokeSpy).toHaveBeenCalledWith('blob:v13-preview');
   });
 

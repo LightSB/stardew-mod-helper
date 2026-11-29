@@ -1,142 +1,8 @@
 import { APP_CONFIG } from '../config';
-import type { HistoryEntry } from '../types/domain';
+import { downloadBlobFile } from '../utils/download';
 import type { LocalMod } from '../types/workspace';
 
 export type ExportFormat = 'md' | 'json' | 'csv';
-
-/** 导出中间结构：三种格式共用这一份组装数据（Q1）。 */
-export interface ExportRow {
-  modName: string;
-  modId: number;
-  fileName: string;
-  version: string;
-  gameVersion: string;
-  chinese: string;
-  prerequisites: string;
-  downloadedAt: string;
-}
-
-/** 列顺序：模组名 / ID / 文件 / 版本 / 游戏版本 / 汉化 / 前置 / 下载时间。 */
-const EXPORT_COLUMNS: readonly string[] = [
-  '模组名',
-  'ID',
-  '文件',
-  '版本',
-  '游戏版本',
-  '汉化',
-  '前置',
-  '下载时间',
-];
-
-function rowToCells(row: ExportRow): string[] {
-  return [
-    row.modName,
-    String(row.modId),
-    row.fileName,
-    row.version,
-    row.gameVersion,
-    row.chinese,
-    row.prerequisites,
-    row.downloadedAt,
-  ];
-}
-
-/** 从 history 组装导出数据（Q3：数据源唯一为 history；Q7：旧记录留空）。 */
-export function buildExportData(history: HistoryEntry[]): ExportRow[] {
-  return history.map((entry) => ({
-    modName: entry.modName ?? '',
-    modId: entry.modId,
-    fileName: entry.fileName ?? '',
-    version: entry.version || '—',
-    gameVersion: entry.gameVersion ?? '',
-    chinese: (entry.chinese ?? []).join('、'),
-    prerequisites: (entry.prerequisites ?? []).join('、'),
-    downloadedAt: entry.downloadedAt ?? '',
-  }));
-}
-
-/** 渲染为 Markdown 表格（含标题、导出时间、条数）。 */
-export function renderMarkdown(rows: ExportRow[]): string {
-  const escapeCell = (value: string): string =>
-    value.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
-  const lines: string[] = [
-    '# 星露谷模组下载清单',
-    '',
-    `> 导出时间：${new Date().toISOString()} · 共 ${rows.length} 条`,
-    '',
-    `| ${EXPORT_COLUMNS.join(' | ')} |`,
-    `| ${EXPORT_COLUMNS.map(() => '---').join(' | ')} |`,
-  ];
-  for (const row of rows) {
-    lines.push(`| ${rowToCells(row).map(escapeCell).join(' | ')} |`);
-  }
-  return `${lines.join('\n')}\n`;
-}
-
-/** 渲染为稳定结构 JSON（JSON.stringify(rows, null, 2)，不加 BOM / 注释）。 */
-export function renderJson(rows: ExportRow[]): string {
-  return JSON.stringify(rows, null, 2);
-}
-
-/** 渲染为 CSV（UTF-8 BOM 前置，Excel 中文不乱码）。 */
-export function renderCsv(rows: ExportRow[]): string {
-  const escapeCell = (value: string): string => {
-    const text = typeof value === 'string' ? value : '';
-    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-  };
-  const lines: string[] = [EXPORT_COLUMNS.map(escapeCell).join(',')];
-  for (const row of rows) {
-    lines.push(rowToCells(row).map(escapeCell).join(','));
-  }
-  return `\uFEFF${lines.join('\r\n')}\r\n`;
-}
-
-/** 文件名：stardew-mods-YYYY-MM-DD.{md|json|csv}，日期取 now 的 UTC 日期。 */
-export function buildExportFileName(format: ExportFormat, now: Date = new Date()): string {
-  const dateValue: Date =
-    now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
-  return `${APP_CONFIG.exportFileNamePrefix}-${dateValue.toISOString().slice(0, 10)}.${format}`;
-}
-
-/**
- * 触发导出：组装 → 渲染 → Blob → <a download> → revokeObjectURL。
- * 空历史返回 false（不产生文件）；全程纯前端，不经过任何网络。
- */
-export function exportMods(history: HistoryEntry[], format: ExportFormat): boolean {
-  if (!Array.isArray(history) || history.length === 0) {
-    return false;
-  }
-
-  const rows: ExportRow[] = buildExportData(history);
-  let content: string;
-  let mimeType: string;
-  switch (format) {
-    case 'json':
-      content = renderJson(rows);
-      mimeType = 'application/json;charset=utf-8';
-      break;
-    case 'csv':
-      content = renderCsv(rows);
-      mimeType = 'text/csv;charset=utf-8';
-      break;
-    case 'md':
-    default:
-      content = renderMarkdown(rows);
-      mimeType = 'text/markdown;charset=utf-8';
-      break;
-  }
-
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = buildExportFileName(format);
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return true;
-}
 
 /* ============================ 【v4 R53】模组库清单导出（历史导出以上函数不动） ============================ */
 
@@ -272,13 +138,8 @@ export function exportLibrary(mods: LocalMod[], format: ExportFormat): boolean {
       break;
   }
   const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = buildLibraryExportFileName(format);
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  // 【v37/A5】统一走 downloadBlobFile：iOS 优先 Web Share，桌面回退 a.download；
+  // objectURL 生命周期由该通道统一管理（30 秒），不再 1 秒硬释放。
+  void downloadBlobFile(blob, buildLibraryExportFileName(format), mimeType);
   return true;
 }

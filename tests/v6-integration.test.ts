@@ -325,7 +325,8 @@ describe('C. detectModUpdate —— 真实 files.json 结构两态检测（PRD �
     const result = await detectModUpdate(makeLocalMod(), 'SECRET_KEY_1234');
     expect(result.status).toBe('latest');
     expect(result.degraded).toBe(true);
-    expect(result.note).toBe(UPDATE_MESSAGES.noFiles);
+    // 【v37/A3】全部失败/429 明确标「检测未完成」，不含原始错误。
+    expect(result.note).toBe(UPDATE_MESSAGES.incomplete);
     expect(result.checkError).toBe(result.note);
     for (const word of BANNED) expect(result.note).not.toContain(word);
     expect(result.note).not.toMatch(/SECRET|401|429|HTTP|key|token/i);
@@ -337,7 +338,7 @@ describe('C. detectModUpdate —— 真实 files.json 结构两态检测（PRD �
     const result = await detectModUpdate(makeLocalMod(), 'k');
     expect(result.status).toBe('latest');
     expect(result.degraded).toBe(true);
-    expect(result.note).toBe(UPDATE_MESSAGES.noFiles);
+    expect(result.note).toBe(UPDATE_MESSAGES.incomplete);
     expect(result.note).not.toMatch(/Failed to fetch|fetch/i);
     for (const word of BANNED) expect(result.note).not.toContain(word);
   });

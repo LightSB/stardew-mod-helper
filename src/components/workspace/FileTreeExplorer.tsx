@@ -251,7 +251,8 @@ export default function FileTreeExplorer() {
           onChange={(event) => {
             const files = Array.from(event.target.files ?? []);
             if (files.length > 0) {
-              void actions.pickFilesIntoNode(mod.id, parentId, files);
+              // 【v37/A8】action 内部已捕获并 toast；此处再兜一层，杜绝 unhandled rejection。
+              void actions.pickFilesIntoNode(mod.id, parentId, files).catch(() => undefined);
             }
             event.target.value = '';
           }}

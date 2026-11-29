@@ -59,7 +59,7 @@ import type {
   WriteManifestResult,
   WriteTextFileResult,
 } from '../types/workspace';
-import { copyText, triggerBrowserDownload } from '../utils/download';
+import { copyText, downloadBlobFile } from '../utils/download';
 import { formatError } from '../utils/errors';
 import { analyzeModDedupe } from '../utils/modDedupe';
 import { collectOutdatedModIds } from '../utils/outdatedMods';
@@ -433,6 +433,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   // 异步编排读取「最新一次渲染」的 state，避免长流程中的闭包过期。
   const stateRef = useRef(state);
   stateRef.current = state;
+  /** 【v37/A6】同操作 in-flight 去重：resolve 与检测各一把锁，完成后释放，可正常再次点击。 */
+  const resolveInFlightRef = useRef<Promise<void> | null>(null);
+  const detectionInFlightRef = useRef<Promise<void> | null>(null);
   const hydratedOnceRef = useRef(false);
   /** 【新增 R65/Q1】启动静默校验去重：记录已校验过的 key；setKey/clearKey 时清空 */
   const validatedKeyRef = useRef('');
@@ -592,7 +595,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     dispatch({ type: 'SET_IDS_INPUT', value });
   }, []);
 
-  const resolveMods = useCallback(
+  const runResolveMods = useCallback(
     async (input?: string): Promise<void> => {
       const ids = parseModIds(input ?? state.idsInput);
       if (ids.length === 0) {
@@ -644,6 +647,21 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     },
     [pushToast, state.apiKey, state.idsInput, state.keyStatus],
   );
+
+  /** 【v37/A6】双击解析只发一轮请求；上一轮结束后可再次触发。 */
+  const resolveMods = useCallback((input?: string): Promise<void> => {
+    const inFlight = resolveInFlightRef.current;
+    if (inFlight) {
+      return inFlight;
+    }
+    const running = runResolveMods(input).finally(() => {
+      if (resolveInFlightRef.current === running) {
+        resolveInFlightRef.current = null;
+      }
+    });
+    resolveInFlightRef.current = running;
+    return running;
+  }, [runResolveMods]);
 
   const selectFile = useCallback((modId: number, fileId: number): void => {
     dispatch({ type: 'SELECT_FILE', modId, fileId });
@@ -1042,7 +1060,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     void dbService.saveMeta('selectedPackIds', persistableSelection(next)).catch(() => undefined);
   }, []);
 
-  const checkUpdates = useCallback(
+  const runCheckUpdates = useCallback(
     async (force = false, targetLocalIds?: string[]): Promise<void> => {
       if (state.keyStatus !== 'valid') {
         pushToast('请先校验 API Key 后再检测更新', 'error');
@@ -1128,6 +1146,21 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     },
     [pushToast, state.apiKey, state.keyStatus, state.localMods],
   );
+
+  /** 【v37/A6】全量/范围检测共享一把 in-flight 锁，避免 checkingIds 生命周期交叉。 */
+  const checkUpdates = useCallback((force = false, targetLocalIds?: string[]): Promise<void> => {
+    const inFlight = detectionInFlightRef.current;
+    if (inFlight) {
+      return inFlight;
+    }
+    const running = runCheckUpdates(force, targetLocalIds).finally(() => {
+      if (detectionInFlightRef.current === running) {
+        detectionInFlightRef.current = null;
+      }
+    });
+    detectionInFlightRef.current = running;
+    return running;
+  }, [runCheckUpdates]);
 
   /* ===================== v20：下载页勾选 / 批量打开 / 待更新联动 ===================== */
 
@@ -1218,7 +1251,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     await resolveMods(text);
   }, [pushToast, resolveMods, setIdsInput, setTab]);
 
-  const checkOneUpdate = useCallback(
+  const runCheckOneUpdate = useCallback(
     async (localId: string, force = false): Promise<void> => {
       if (state.keyStatus !== 'valid') {
         pushToast('请先校验 API Key 后再检测更新', 'error');
@@ -1278,6 +1311,21 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     [pushToast, state.apiKey, state.keyStatus, state.localMods],
   );
 
+  /** 【v37/A6】单模组检测与批量检测共用锁，双击不会重复发请求或互相清空 checkingIds。 */
+  const checkOneUpdate = useCallback((localId: string, force = false): Promise<void> => {
+    const inFlight = detectionInFlightRef.current;
+    if (inFlight) {
+      return inFlight;
+    }
+    const running = runCheckOneUpdate(localId, force).finally(() => {
+      if (detectionInFlightRef.current === running) {
+        detectionInFlightRef.current = null;
+      }
+    });
+    detectionInFlightRef.current = running;
+    return running;
+  }, [runCheckOneUpdate]);
+
   const packSelected = useCallback(async (): Promise<void> => {
     const selected = new Set(state.selectedPackIds);
     const mods = state.localMods.filter(
@@ -1299,9 +1347,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const blob = await packTreeToZip(mods, (progress) =>
         dispatch({ type: 'SET_PACK_PROGRESS', progress }),
       );
-      const url = URL.createObjectURL(blob);
-      triggerBrowserDownload(url, buildPackFileName());
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      // 【v37/A5】改用统一下载通道：iOS 优先 Web Share，objectURL 生命周期由它管理。
+      await downloadBlobFile(blob, buildPackFileName(), 'application/zip');
       dispatch({
         type: 'SET_PACK_PROGRESS',
         progress: { phase: 'done', current: 1, total: 1, message: '打包完成' },
@@ -1423,30 +1470,35 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const pickFilesIntoNode = useCallback(
     async (modId: string, parentId: string | null, files: File[]): Promise<void> => {
-      const candidates = Array.isArray(files) ? files.filter((file) => file && file.size >= 0) : [];
-      if (candidates.length === 0) {
-        return;
+      try {
+        const candidates = Array.isArray(files) ? files.filter((file) => file && file.size >= 0) : [];
+        if (candidates.length === 0) {
+          return;
+        }
+        const nodes: FSTreeNode[] = [];
+        for (const file of candidates) {
+          const bytes = await fsTree.blobToBytes(file);
+          const mime = file.type || fsTree.guessMime(file.name);
+          const blob = new Blob([bytes as unknown as BlobPart], { type: mime });
+          nodes.push({
+            nodeId: fsTree.makeNodeId(),
+            name: fsTree.safeNodeName(file.name, '未命名文件'),
+            kind: 'file',
+            children: [],
+            data: blob,
+            size: blob.size,
+            mime,
+          });
+        }
+        editTree(modId, (tree) =>
+          nodes.reduce((acc, node) => fsTree.insertFile(acc, parentId, node), tree),
+        );
+      } catch (error) {
+        // 【v37/A8】大文件 Blob 读取失败时给出可读提示，绝不产生 unhandled rejection。
+        pushToast(`添加文件失败：${formatError(error)}`, 'error');
       }
-      const nodes: FSTreeNode[] = [];
-      for (const file of candidates) {
-        const bytes = await fsTree.blobToBytes(file);
-        const mime = file.type || fsTree.guessMime(file.name);
-        const blob = new Blob([bytes as unknown as BlobPart], { type: mime });
-        nodes.push({
-          nodeId: fsTree.makeNodeId(),
-          name: fsTree.safeNodeName(file.name, '未命名文件'),
-          kind: 'file',
-          children: [],
-          data: blob,
-          size: blob.size,
-          mime,
-        });
-      }
-      editTree(modId, (tree) =>
-        nodes.reduce((acc, node) => fsTree.insertFile(acc, parentId, node), tree),
-      );
     },
-    [editTree],
+    [editTree, pushToast],
   );
 
   const addFolderIntoNode = useCallback(

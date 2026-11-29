@@ -14,6 +14,10 @@ export const UPDATE_MESSAGES = {
   /** files.json 空 / 失败 / 无 modId 时的温和注记 */
   noFiles: '暂未获取到线上版本，稍后可重新检测',
   noManifest: '暂未获取到线上版本，稍后可重新检测',
+  /** 【v37/A4】部分 modId 失败但有成功数据：与全部失败区分。 */
+  partial: '部分模组检测未完成，稍后可重新检测',
+  /** 【v37/A3】全部失败 / 429：明确「未完成」的安全文案，原始 error 绝不进 UI。 */
+  incomplete: '检测未完成，网络繁忙请稍后重试',
 } as const;
 
 /** 【纯函数 Q3】UpdateKeys → Nexus modId：仅 'Nexus:' 前缀、去 @子键、数字校验、去重保序。 */
@@ -108,7 +112,8 @@ export function decideUpdateStatus(
   failedIds: number[] = [],
 ): UpdateDetectionResult {
   const infos = Array.isArray(latest) ? latest : [];
-  const note = failedIds.length > 0 ? UPDATE_MESSAGES.noFiles : UPDATE_MESSAGES.noFiles;
+  // 【v37/A4】部分失败与全部失败文案分流；失败信息绝不丢失。
+  const note = failedIds.length > 0 ? UPDATE_MESSAGES.partial : UPDATE_MESSAGES.incomplete;
   if (infos.length === 0) {
     return {
       status: 'latest',
@@ -151,8 +156,16 @@ export function decideUpdateStatus(
   if (bestOutdated !== null) {
     return { status: 'outdated', updateInfo: bestOutdated, checkError: '', note: '', degraded: false };
   }
-  // 相等 / 本地更高 / 不可比：一律两态 latest，不写任何版本比较噪声文案。
-  return { status: 'latest', updateInfo: infos[0], checkError: '', note: '', degraded: false };
+  // 相等 / 本地更高 / 不可比：状态仍是 latest，但部分失败必须带注记并标 degraded，
+  // 【v37/A3】避免 UI 把「检测未完成」显示成「已是最新版」。
+  const partialNote = failedIds.length > 0 ? UPDATE_MESSAGES.partial : '';
+  return {
+    status: 'latest',
+    updateInfo: infos[0],
+    checkError: partialNote,
+    note: partialNote,
+    degraded: failedIds.length > 0,
+  };
 }
 
 /** 【v8 需求E】经 v2 GraphQL 读取 N 网最新版本号；任何异常/缺字段 → null，绝不抛到主流程。 */
@@ -251,7 +264,8 @@ export async function detectModUpdate(
   }
 
   if (successes.length === 0) {
-    const note = UPDATE_MESSAGES.noFiles;
+    // 【v37/A3/A4】全部失败（含 429）：明确「检测未完成」，绝不谎报已是最新版。
+    const note = UPDATE_MESSAGES.incomplete;
     return { status: 'latest', updateInfo: null, checkError: note, note, degraded: true };
   }
   return decideUpdateStatus(localMod, successes, failedIds);

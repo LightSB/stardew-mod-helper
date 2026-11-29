@@ -428,7 +428,8 @@ describe('D2. updateService —— emptyMessage 注入与 detectModUpdate 零 do
     const empty = decideUpdateStatus(local, []);
     expect(empty.status).toBe('latest');
     expect(empty.degraded).toBe(true);
-    expect(empty.checkError).toBe(UPDATE_MESSAGES.noFiles);
+    // 【v37/A3】全部失败明确「检测未完成」，不再温和谎报「暂未获取」。
+    expect(empty.checkError).toBe(UPDATE_MESSAGES.incomplete);
 
     const localNewer = decideUpdateStatus({ ...local, version: '2.0.0' }, [makeUpdateInfo({ version: '1.0.0' })]);
     expect(localNewer.status).toBe('latest');
@@ -466,13 +467,13 @@ describe('D2. updateService —— emptyMessage 注入与 detectModUpdate 零 do
     const empty = await detectModUpdate(makeLocalMod({ manifest: {} as Manifest }), 'key');
     expect(empty.status).toBe('latest');
     expect(empty.degraded).toBe(true);
-    expect(empty.checkError).toBe(UPDATE_MESSAGES.noFiles);
+    expect(empty.checkError).toBe(UPDATE_MESSAGES.incomplete);
 
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))));
     const failed = await detectModUpdate(makeLocalMod({ manifest: {} as Manifest }), 'key');
     expect(failed.status).toBe('latest');
     expect(failed.degraded).toBe(true);
-    expect(failed.checkError).toBe(UPDATE_MESSAGES.noFiles);
+    expect(failed.checkError).toBe(UPDATE_MESSAGES.incomplete);
 
     expect(UPDATE_MESSAGES.noFiles).not.toContain('未找到可用文件');
     expect(Object.values(UPDATE_MESSAGES).join('|')).not.toContain('N 网该模组暂无可下载文件');
@@ -636,8 +637,10 @@ describe('G/H. 历史 Tab 零残留 + 数据层完好 + 全局安全', () => {
     const config = readSrc('src/config/index.ts');
     expect(config).toMatch(/history:\s*'sdmh\.history'/);
     const exportSrc = readSrc('src/services/exportService.ts');
+    // 【v37/B1】历史导出已确认为死代码并清理，仅保留 exportLibrary 系列。
+    expect(exportSrc).toContain('export function exportLibrary');
     for (const fn of ['buildExportData', 'renderMarkdown', 'renderCsv', 'renderJson', 'exportMods']) {
-      expect(exportSrc, `exportService 缺少 ${fn}`).toContain(fn);
+      expect(exportSrc, `死代码 ${fn} 应已删除`).not.toContain(`function ${fn}`);
     }
   });
 

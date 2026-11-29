@@ -31,11 +31,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const nextId = useRef(0);
   const timers = useRef<number[]>([]);
 
-  useEffect(() => {
-    const activeTimers = timers.current;
-    return () => {
-      activeTimers.forEach((timer) => window.clearTimeout(timer));
-    };
+  useEffect(() => () => {
+    // 【v37/A7】必须读 ref 当前值：首个 toast 消失时 timers.current 已被换成新数组，
+    // 捕获挂载时的旧数组会泄漏后续所有 timer。
+    timers.current.forEach((timer) => window.clearTimeout(timer));
+    timers.current = [];
   }, []);
 
   const dismissToast = useCallback((id: number): void => {

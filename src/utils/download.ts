@@ -127,7 +127,7 @@ export function rebuildBlobWithMime(blob: Blob, mime: string): Blob {
  * 【v13 / iOS 实测】下载本地二进制文件。
  * iOS Safari 对 <a download> + blob URL 支持很差：能用 Web Share API 时优先
  * 把文件交给系统分享面板（可「存储到文件」），否则回退带正确 MIME 的 a.download。
- * 回退路径的 objectURL 在 1 秒后释放。
+ * 回退路径的 objectURL 在 30 秒后释放（1 秒对大文件太短，iOS 上下载尚未落地链接就失效）。
  */
 export async function downloadBlobFile(blob: Blob, filename: string, mime: string): Promise<void> {
   const typedBlob = rebuildBlobWithMime(blob, mime);
@@ -148,5 +148,5 @@ export async function downloadBlobFile(blob: Blob, filename: string, mime: strin
   }
   const objectUrl = URL.createObjectURL(typedBlob);
   triggerBrowserDownload(objectUrl, filename);
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
 }

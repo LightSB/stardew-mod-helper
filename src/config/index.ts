@@ -13,6 +13,8 @@ export const APP_CONFIG = {
   chineseTranslations: { count: 100 },
   apiBaseUrl: 'https://api.nexusmods.com/v1/',
   webBaseUrl: 'https://www.nexusmods.com',
+  /** 【v37/A2】v1 REST 请求超时（毫秒）；网络挂起时避免永久 pending。 */
+  requestTimeoutMs: 20000,
   /** SMAPI 版本兼容基线，内置可配置，不引入用户输入 */
   gameVersionBaseline: '1.6',
   /** 导出文件名前缀，最终形如 stardew-mods-2026-06-01.md */

@@ -33,6 +33,8 @@ export default function LocalModCard({ mod, depth }: LocalModCardProps) {
   const updateSelected = Array.isArray(state.selectedUpdateIds) && state.selectedUpdateIds.includes(mod.id);
   const checking = state.checkingIds.includes(mod.id);
   const status = statusMeta[mod.updateStatus] ?? statusMeta.latest;
+  /** 【v37/A3】降级结果绝不显示「已是最新版」，只显示「检测未完成」。 */
+  const detectionIncomplete = mod.degraded === true && mod.updateStatus !== 'outdated';
   const primaryModId = Array.isArray(mod.nexusModIds) ? (mod.nexusModIds[0] ?? null) : null;
   const noteText = typeof mod.note === 'string' && mod.note.length > 0 ? mod.note : '';
   const versionText = typeof mod.version === 'string' && mod.version.trim().length > 0
@@ -230,8 +232,15 @@ export default function LocalModCard({ mod, depth }: LocalModCardProps) {
       {/* 状态行三段式：状态 chip / 当前版本 / ID 始终同一行；前两者收缩截断，ID shrink-0 固定最右 */}
       <div className="mt-2 flex flex-nowrap items-center gap-1">
         {mod.lastCheckedAt !== null && (
-          <span className={`min-w-0 truncate ${status?.className ?? statusMeta.latest.className}`}>
-            {status?.label ?? statusMeta.latest.label}
+          <span
+            data-testid="update-status-chip"
+            className={`min-w-0 truncate ${
+              detectionIncomplete
+                ? 'chip chip--muted'
+                : (status?.className ?? statusMeta.latest.className)
+            }`}
+          >
+            {detectionIncomplete ? '检测未完成' : (status?.label ?? statusMeta.latest.label)}
             {mod.updateStatus === 'outdated' && mod.updateInfo ? ` v${mod.updateInfo.version}` : ''}
           </span>
         )}

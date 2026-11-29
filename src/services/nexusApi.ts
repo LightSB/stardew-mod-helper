@@ -46,6 +46,28 @@ export async function request<T>(
   }
 
   const url = `${APP_CONFIG.apiBaseUrl}${path.slice(1)}`;
+  // 【v37/A2】内置超时 + 外部 signal 合并：任一触发即中止。
+  const timeoutMs =
+    Number.isFinite(APP_CONFIG.requestTimeoutMs) && APP_CONFIG.requestTimeoutMs > 0
+      ? APP_CONFIG.requestTimeoutMs
+      : 20000;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const forwardAbort = (): void => {
+    controller.abort();
+  };
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort();
+    } else {
+      signal.addEventListener('abort', forwardAbort, { once: true });
+    }
+  }
+
   let response: Response;
   try {
     response = await fetch(url, {
@@ -56,13 +78,22 @@ export async function request<T>(
         'Application-Version': APP_CONFIG.applicationVersion,
         Accept: 'application/json',
       },
-      signal,
+      signal: controller.signal,
     });
   } catch (error) {
+    if (timedOut) {
+      // 超时是可读的业务错误；外部主动取消仍保留原生 AbortError 语义。
+      throw new NexusApiError('请求超时，请稍后重试', 0, path);
+    }
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw error;
     }
     throw new NexusApiError('网络异常，请检查连接', 0, path);
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', forwardAbort);
+    }
   }
 
   if (!response.ok) {

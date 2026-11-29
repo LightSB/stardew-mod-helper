@@ -273,7 +273,8 @@ describe('C. decideUpdateStatus —— 两态判定（只有 latest / outdated�
       expect(result.status).toBe('latest');
       expect(result.updateInfo).toBeNull();
       expect(result.degraded).toBe(true);
-      expect(result.note).toBe(UPDATE_MESSAGES.noFiles);
+      // 【v37/A4】带 failedIds 的全失败用「部分检测未完成」，checkError 与 note 同步。
+      expect(result.note).toBe(UPDATE_MESSAGES.partial);
       expect(result.checkError).toBe(result.note);
     }
   });
