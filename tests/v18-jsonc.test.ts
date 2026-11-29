@@ -301,3 +301,77 @@ describe('v18/T1 · ManifestParseIssueError 中文契约', () => {
     expect(error.message).toBe('manifest.json 语法错误，请检查括号 / 引号 / 逗号');
   });
 });
+
+describe('v18/T1 · 字符串内裸换行容错（BugFix：Content Patcher manifest）', () => {
+  it('裸 \\n + 闭合引号：解析成功、等长占位、字段正确', () => {
+    const text = [
+      '{',
+      '  "Name": "Ranch Mod",',
+      '  // 行注释换行不受影响',
+      '  "Description": "Ranch essentials to match the French Country',
+      'style buildings for your farm",',
+      '  "UniqueID": "ranch.mod"',
+      '}',
+    ].join('\n');
+    // 严格 JSON.parse 不接受字符串内裸换行，必须走容错路径。
+    expect(() => JSON.parse(text)).toThrow();
+
+    const scan = scanJsonc(text);
+    // 等长对齐：positions 恒等、长度不变、无 firstIssue。
+    expect(scan.sanitized).toHaveLength(text.length);
+    expect(scan.positions).toEqual(Array.from({ length: text.length }, (_, index) => index));
+    expect(scan.firstIssue).toBeNull();
+    // 行首表仍按原文换行计算，字符串内换行位置保留为行首。
+    expect(scan.lineStarts).toContain(text.indexOf('\nstyle buildings') + 1);
+    // 仅字符串内那一处换行被替换为空格，其余换行原样保留。
+    expect(scan.sanitized.split('\n')).toHaveLength(text.split('\n').length - 1);
+    expect(scan.sanitized).toContain('French Country style buildings');
+
+    const result = parseJsoncManifest(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    expect(result.manifest.Name).toBe('Ranch Mod');
+    expect(result.manifest.UniqueID).toBe('ranch.mod');
+    // 裸换行等长转空格，Description 保留跨行两段的完整内容。
+    expect(result.manifest.Description).toBe(
+      'Ranch essentials to match the French Country style buildings for your farm',
+    );
+    expect(() => JSON.parse(result.normalizedText)).not.toThrow();
+  });
+
+  it('字符串内 \\r\\n 也容忍：两个字符各转一个空格，解析成功', () => {
+    const text = '{\r\n  "Description": "line one\r\nline two",\r\n  "Name": "X"\r\n}';
+    expect(() => JSON.parse(text)).toThrow();
+    const scan = scanJsonc(text);
+    expect(scan.sanitized).toHaveLength(text.length);
+    expect(scan.firstIssue).toBeNull();
+
+    const result = parseJsoncManifest(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    // \r 与 \n 各等长转为一个空格，故两段之间为两个空格。
+    expect(result.manifest.Description).toBe('line one  line two');
+    expect(result.manifest.Name).toBe('X');
+  });
+
+  it('裸换行但真正无闭合引号：仍报 unterminated-string 且行列正确', () => {
+    const text = '{\n  "Name":"缺少结束引号\n}';
+    const openQuote = text.indexOf('"缺少');
+    const scan = scanJsonc(text);
+    // 容忍换行不等于漏报：扫描器仍在开引号处标记未闭合。
+    expect(scan.firstIssue).toEqual({ index: openQuote, category: 'unterminated-string' });
+
+    const result = parseJsoncManifest(text);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.hint).toBe(ISSUE_HINTS['unterminated-string']);
+      expect(result.error.line).toBe(2);
+      expect(result.error.column).toBe(text.slice(0, openQuote).split('\n').pop()!.length + 1);
+      expect(result.error.excerpt).toBe(text.split('\n')[1]);
+    }
+  });
+});

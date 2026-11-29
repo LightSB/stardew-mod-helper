@@ -4,7 +4,7 @@
  * 设计约束（DESIGN-v18 §3.3 / §6）：
  * 1. 先严格 JSON.parse，成功即原路径零行为变化；失败才启用词法扫描。
  * 2. scanJsonc 只剥离三种扩展：// 行注释、块注释（斜杠星开闭）、数组/对象尾逗号。
- * 3. 等长空格占位，块注释内 \n 原样保留，sanitized 与原文同行同列。
+ * 3. 等长空格占位，块注释内 \n 原样保留，字符串内裸换行等长转空格；sanitized 与原文同行同列。
  * 4. 字符串状态机区分字符串内外，字符串内 //、块注释符、转义引号原样保留。
  * 5. 行列只由 index + lineStarts 二分计算；全链路不读 String(error) / error.message。
  * 6. 零依赖、零网络、纯函数。
@@ -207,6 +207,12 @@ export function scanJsonc(text: string): JsoncScanResult {
         stringStart = -1;
         lastSignificant = '"';
         lastSignificantIndex = index;
+      } else if (char === '\n' || char === '\r') {
+        // 字符串内裸换行（SMAPI 宽松解析器容忍）：等长替换为空格。
+        // 1) 保持 sanitized 与原文逐字符对齐，positions 恒等映射与 lineStarts 行列口径不变；
+        // 2) 让 diagnoseStructure 的 readStringEnd 不再把跨行字符串误判为未闭合。
+        // escaped=true 时走首分支原样保留，避免破坏合法转义；块注释分支在字符串外，不受影响。
+        output[index] = ' ';
       }
       continue;
     }
@@ -309,7 +315,9 @@ export function diagnoseStructure(text: string, lineStarts: number[]): RawIssue 
     return index;
   };
 
-  // 返回结束后的下标；字符串内部不能有裸换行，未闭合返回 null。
+  // 返回结束后的下标；sanitized 中字符串内裸换行已由 scanJsonc 等长转空格，
+  // 此处遇换行仅作防御性中止（若调用方直接传原文）；未闭合返回 null。
+  // 真正未闭合的字符串由 scanJsonc 的 firstIssue 捕获，不依赖本函数。
   const readStringEnd = (start: number): number | null => {
     let index = start + 1;
     let isEscaped = false;
