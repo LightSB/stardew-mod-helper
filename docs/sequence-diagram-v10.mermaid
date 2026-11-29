@@ -1,0 +1,37 @@
+sequenceDiagram
+    participant U as 用户
+    participant LP as buildParsedMod/modParser
+    participant PP as precisePrerequisites
+    participant MC as ModCard
+    participant CT as chineseTranslation(utils)
+    participant API as nexusApi
+    participant PK as ChineseTranslationPicker
+
+    Note over LP,PP: 需求A 识别模组时的数据净化
+    LP->>PP: mergePrerequisites(gql.nodes, [], tags)
+    PP-->>LP: [1915, 2400]（不含 description 误抽 5044/41768）
+    LP->>LP: ParsedMod.structuredPrerequisites = 上述
+    MC->>MC: precise = 非空 ? structured : extract(description)
+
+    Note over U,PK: 需求B 点击「中文汉化」
+    U->>MC: 点击汉化按钮
+    MC->>CT: extractCoreModName(meta.name)
+    CT-->>MC: "Seasonal Outfits"
+    MC->>API: fetchChineseTranslations(core, apiKey, gameId)
+    API->>API: graphqlRequest(POST mods, apikey header, catch→[])
+    API-->>MC: nodes[]
+    MC->>CT: nodes.filter(isChineseTranslation(., originalModId))
+    CT-->>MC: candidates[]
+    alt 0 个
+        MC->>U: Toast「未找到该模组的中文汉化」
+    else 1 个
+        MC->>CT: pickLatestTranslation(candidates)
+        CT-->>MC: mod
+        MC->>U: window.open(modPage(mod.modId))
+    else 多个
+        MC->>CT: sortTranslationsByLatest(candidates)
+        CT-->>MC: sorted[]
+        MC->>PK: 弹窗渲染（名称 / modId / 最新发布时间）
+        U->>PK: 点选某项
+        PK->>U: window.open(modPage(item.modId))
+    end

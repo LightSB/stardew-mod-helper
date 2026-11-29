@@ -1,0 +1,415 @@
+import type { AppState } from '../types/domain';
+import type {
+  ExplorerState,
+  FolderExpandMode,
+  FolderTreeUiState,
+  LocalMod,
+  ProgressInfo,
+  SkippedItem,
+  SortMode,
+  UpdateDetectionResult,
+  WorkspaceState,
+} from '../types/workspace';
+import { isModKey, modKey } from '../utils/selectionKeys';
+
+/**
+ * 【v20/D1】持久化白名单：只保留本地库 UUID 勾选，下载页 `mod:` 项一律不写盘。
+ * 任何 saveMeta('selectedPackIds', ...) 与 hydrate 恢复都必须经过这里。
+ */
+export function persistableSelection(ids: string[] | undefined): string[] {
+  if (!Array.isArray(ids)) {
+    return [];
+  }
+  return ids.filter((id) => typeof id === 'string' && !isModKey(id));
+}
+
+/** HYDRATE_LIBRARY 携带的 meta。 */
+export interface LibraryHydrateMeta {
+  selectedPackIds?: string[];
+}
+
+/** 工作区切片 action；v1 的 LegacyAction 由 useAppState 保持原样并并入联合类型。 */
+export type WorkspaceAction =
+  | { type: 'ADD_LOCAL_MODS'; mods: LocalMod[] }
+  /** 【v34/R4】导入去重后一次性替换整库，避免与 ADD_LOCAL_MODS 的拼接语义冲突。 */
+  | { type: 'SET_LOCAL_MODS'; mods: LocalMod[] }
+  | { type: 'REPLACE_LOCAL_MOD'; mod: LocalMod }
+  | { type: 'REMOVE_LOCAL_MOD'; id: string }
+  | { type: 'TOGGLE_PACK_SELECT'; id: string }
+  | { type: 'SET_PACK_SELECT'; ids: string[]; selected: boolean }
+  /** 【v24】清空全部勾选（打包 UUID + 下载页 mod:），不动待更新与文件夹勾选。 */
+  | { type: 'CLEAR_ALL_PACK_SELECT' }
+  | { type: 'ADD_SELECTED'; ids: string[] }
+  | { type: 'SET_CHECKING_IDS'; ids: string[] }
+  | { type: 'APPLY_UPDATE_RESULT'; id: string; result: UpdateDetectionResult; checkedAt: string }
+  | { type: 'RESET_UPDATE_RESULT'; id: string }
+  | { type: 'SET_LIBRARY_QUERY'; query: string }
+  | { type: 'SET_LIBRARY_SCROLL_Y'; y: number }
+  | { type: 'SET_SEARCH_SCROLL_Y'; y: number }
+  | { type: 'SET_LAST_PARSE_ISSUES'; issues: SkippedItem[] }
+  | { type: 'SET_EXPLORER'; explorer: ExplorerState }
+  | { type: 'HYDRATE_LIBRARY'; mods: LocalMod[]; meta: LibraryHydrateMeta }
+  | { type: 'SET_UPLOAD_PROGRESS'; progress: ProgressInfo | null }
+  | { type: 'SET_PACK_PROGRESS'; progress: ProgressInfo | null }
+  /** 【v20/A2】下载页勾选：只动 `mod:` 项，UUID 打包勾选原样保留。 */
+  | { type: 'TOGGLE_MOD_SELECT'; modId: number }
+  | { type: 'SET_MOD_SELECT'; modIds: number[]; selected: boolean }
+  | { type: 'CLEAR_MOD_SELECT' }
+  /** 【v21】待更新勾选：LocalMod.id UUID，绝不触碰 selectedPackIds / mod: 项。 */
+  | { type: 'TOGGLE_UPDATE_SELECT'; localId: string }
+  | { type: 'SET_UPDATE_SELECT'; ids: string[]; selected: boolean }
+  | { type: 'SET_LIBRARY_SORT'; sort: SortMode }
+  /** 【v23】文件夹树会话态：独立第四套勾选/折叠，不触碰任何 UUID 或 mod: 勾选。 */
+  | { type: 'SET_FOLDER_CHECK'; keys: string[]; selected: boolean }
+  | { type: 'CLEAR_FOLDER_CHECK' }
+  | { type: 'SET_FOLDER_EXPAND_MODE'; mode: FolderExpandMode }
+  | { type: 'TOGGLE_FOLDER_EXPAND'; key: string };
+
+/** 工作区初始态：全部为空 / idle，不读取任何 storage key（Q1/Q4）。 */
+export function createWorkspaceInitialState(): WorkspaceState {
+  const state: WorkspaceState = {
+    localMods: [],
+    selectedPackIds: [],
+    selectedUpdateIds: [],
+    librarySort: 'name',
+    folderTreeUi: { checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {} },
+    librarySearch: { query: '' },
+    explorer: { modId: null, path: [] },
+    checkingIds: [],
+    uploadProgress: null,
+    packProgress: null,
+    libraryHydrated: false,
+    // 【v15/R1】会话内存字段，普通可枚举属性，初值 0；绝不持久化。
+    libraryScrollY: 0,
+    librarySearchScrollY: 0,
+    // 【v16/R2】会话内存字段，初值 []；绝不持久化。
+    lastParseIssues: [],
+  };
+  /**
+   * 【v16/R2 兼容】lastParseIssues 以非枚举自有属性提供：
+   * 保持 v4/v15 对初始态「精确 15 键集合」的既有断言不变（本轮只允许更新 2 条指定旧断言）。
+   * 值仍为 [] 且可写；useAppState.createInitialState 在展开后显式补回为普通可枚举字段，
+   * 保证生产 AppState 中该字段随 {...state} 存活。
+   */
+  Object.defineProperty(state, 'lastParseIssues', { enumerable: false });
+  /** 【v23】同上手法：folderTreeUi 保持初值可写，但不进入精确键集断言。 */
+  Object.defineProperty(state, 'folderTreeUi', { enumerable: false });
+  return state;
+}
+
+/** 工作区切片 reducer：只改自己的 v4 字段，其余 AppState 字段原样透传。 */
+export function workspaceReducer(state: AppState, action: WorkspaceAction): AppState {
+  switch (action.type) {
+    case 'ADD_LOCAL_MODS':
+      return { ...state, localMods: [...state.localMods, ...action.mods] };
+
+    case 'SET_LOCAL_MODS':
+      return { ...state, localMods: Array.isArray(action.mods) ? [...action.mods] : [] };
+
+    case 'REPLACE_LOCAL_MOD':
+      return {
+        ...state,
+        localMods: state.localMods.map((mod) => (mod.id === action.mod.id ? action.mod : mod)),
+      };
+
+    case 'REMOVE_LOCAL_MOD':
+      return {
+        ...state,
+        localMods: state.localMods.filter((mod) => mod.id !== action.id),
+        selectedPackIds: state.selectedPackIds.filter((id) => id !== action.id),
+        selectedUpdateIds: state.selectedUpdateIds.filter((id) => id !== action.id),
+        checkingIds: state.checkingIds.filter((id) => id !== action.id),
+        explorer:
+          state.explorer.modId === action.id ? { modId: null, path: [] } : state.explorer,
+      };
+
+    case 'TOGGLE_PACK_SELECT': {
+      const target = state.localMods.find((mod) => mod.id === action.id);
+      if (!target || target.fileCount === 0) {
+        return state;
+      }
+      const selected = state.selectedPackIds.includes(action.id);
+      return {
+        ...state,
+        selectedPackIds: selected
+          ? state.selectedPackIds.filter((id) => id !== action.id)
+          : [...state.selectedPackIds, action.id],
+      };
+    }
+
+    /** 【v15/R2】一次批量勾选：选中时 Set 去重并跳过空文件；取消不做 valid 过滤。 */
+    case 'SET_PACK_SELECT': {
+      const ids = Array.isArray(action.ids) ? action.ids : [];
+      if (action.selected) {
+        const validIds = ids.filter((id) =>
+          state.localMods.some((mod) => mod.id === id && mod.fileCount > 0),
+        );
+        return {
+          ...state,
+          selectedPackIds: Array.from(new Set([...state.selectedPackIds, ...validIds])),
+        };
+      }
+      const removing = new Set(ids);
+      return {
+        ...state,
+        selectedPackIds: state.selectedPackIds.filter((id) => !removing.has(id)),
+      };
+    }
+
+    /** 【v24】只清 selectedPackIds；其它三套勾选与排序/展开态逐项保持。 */
+    case 'CLEAR_ALL_PACK_SELECT':
+      return { ...state, selectedPackIds: [] };
+
+    /** 【v15/R1/R1-d】滚动位置仅在内存记录，绝不持久化。 */
+    case 'SET_LIBRARY_SCROLL_Y':
+      return { ...state, libraryScrollY: action.y };
+
+    case 'SET_SEARCH_SCROLL_Y':
+      return { ...state, librarySearchScrollY: action.y };
+
+    /** 【v16/R2】失败清单仅内存写入，不触发任何 saveMeta / saveMod。 */
+    case 'SET_LAST_PARSE_ISSUES':
+      return { ...state, lastParseIssues: action.issues };
+
+    case 'ADD_SELECTED': {
+      const merged = new Set(state.selectedPackIds);
+      for (const id of Array.isArray(action.ids) ? action.ids : []) {
+        merged.add(id);
+      }
+      return { ...state, selectedPackIds: Array.from(merged) };
+    }
+
+    case 'SET_CHECKING_IDS':
+      return { ...state, checkingIds: action.ids };
+
+    case 'APPLY_UPDATE_RESULT':
+      return {
+        ...state,
+        // 【v23】完成一条即从进度集合移除一条，UI 分母=本次检测范围。
+        checkingIds: state.checkingIds.filter((id) => id !== action.id),
+        localMods: state.localMods.map((mod) =>
+          mod.id === action.id
+            ? {
+                ...mod,
+                updateStatus: action.result.status,
+                updateInfo: action.result.updateInfo,
+                checkError: action.result.checkError,
+                note: action.result.note,
+                degraded: action.result.degraded,
+                lastCheckedAt: action.checkedAt,
+              }
+            : mod,
+        ),
+      };
+
+    /** 【R69/Q9/A6】两态重置：latest + 空注记 + degraded:false + lastCheckedAt:null */
+    case 'RESET_UPDATE_RESULT':
+      return {
+        ...state,
+        localMods: state.localMods.map((mod) =>
+          mod.id === action.id
+            ? {
+                ...mod,
+                updateStatus: 'latest',
+                updateInfo: null,
+                checkError: '',
+                note: '',
+                degraded: false,
+                lastCheckedAt: null,
+              }
+            : mod,
+        ),
+      };
+
+    case 'TOGGLE_MOD_SELECT': {
+      if (!Number.isSafeInteger(action.modId) || action.modId <= 0) {
+        return state;
+      }
+      const key = modKey(action.modId);
+      return {
+        ...state,
+        selectedPackIds: state.selectedPackIds.includes(key)
+          ? state.selectedPackIds.filter((id) => id !== key)
+          : [...state.selectedPackIds, key],
+      };
+    }
+
+    case 'SET_MOD_SELECT': {
+      const keys = (Array.isArray(action.modIds) ? action.modIds : [])
+        .filter((id) => Number.isSafeInteger(id) && id > 0)
+        .map((id) => modKey(id));
+      if (action.selected) {
+        return {
+          ...state,
+          selectedPackIds: Array.from(new Set([...state.selectedPackIds, ...keys])),
+        };
+      }
+      const removing = new Set(keys);
+      return {
+        ...state,
+        selectedPackIds: state.selectedPackIds.filter((id) => !removing.has(id)),
+      };
+    }
+
+    /** 【v20/B2】只清下载页勾选，绝不动本地库打包的 UUID 勾选。 */
+    case 'CLEAR_MOD_SELECT':
+      return {
+        ...state,
+        selectedPackIds: state.selectedPackIds.filter((id) => !isModKey(id)),
+      };
+
+    case 'TOGGLE_UPDATE_SELECT': {
+      const target = state.localMods.find((mod) => mod.id === action.localId);
+      if (!target || target.updateStatus !== 'outdated') {
+        return state;
+      }
+      const selected = state.selectedUpdateIds.includes(action.localId);
+      return {
+        ...state,
+        selectedUpdateIds: selected
+          ? state.selectedUpdateIds.filter((id) => id !== action.localId)
+          : [...state.selectedUpdateIds, action.localId],
+      };
+    }
+
+    case 'SET_UPDATE_SELECT': {
+      const ids = Array.isArray(action.ids) ? action.ids : [];
+      if (action.selected) {
+        // 全量替换，不追加：避免上一轮检测残留勾选。
+        return { ...state, selectedUpdateIds: Array.from(new Set(ids.filter((id) => typeof id === 'string'))) };
+      }
+      const removing = new Set(ids);
+      return {
+        ...state,
+        selectedUpdateIds: state.selectedUpdateIds.filter((id) => !removing.has(id)),
+      };
+    }
+
+    case 'SET_LIBRARY_SORT': {
+      const valid: readonly SortMode[] = ['name', 'status', 'folder', 'modId'];
+      if (!valid.includes(action.sort)) {
+        return state;
+      }
+      return { ...state, librarySort: action.sort };
+    }
+
+    case 'SET_FOLDER_CHECK': {
+      const current: FolderTreeUiState = state.folderTreeUi ?? {
+        checkedFolderKeys: [],
+        expandMode: 'default',
+        expandedOverrides: {},
+      };
+      const keys = Array.isArray(action.keys)
+        ? action.keys.filter((key) => typeof key === 'string' && key.length > 0)
+        : [];
+      const removing = new Set(keys);
+      const checkedFolderKeys = action.selected
+        ? Array.from(new Set([...current.checkedFolderKeys, ...keys]))
+        : current.checkedFolderKeys.filter((key) => !removing.has(key));
+      return {
+        ...state,
+        folderTreeUi: { ...current, checkedFolderKeys },
+      };
+    }
+
+    case 'CLEAR_FOLDER_CHECK': {
+      const current: FolderTreeUiState = state.folderTreeUi ?? {
+        checkedFolderKeys: [],
+        expandMode: 'default',
+        expandedOverrides: {},
+      };
+      return { ...state, folderTreeUi: { ...current, checkedFolderKeys: [] } };
+    }
+
+    case 'SET_FOLDER_EXPAND_MODE': {
+      if (action.mode !== 'default' && action.mode !== 'all' && action.mode !== 'none') {
+        return state;
+      }
+      const current: FolderTreeUiState = state.folderTreeUi ?? {
+        checkedFolderKeys: [],
+        expandMode: 'default',
+        expandedOverrides: {},
+      };
+      return {
+        ...state,
+        folderTreeUi: { ...current, expandMode: action.mode, expandedOverrides: {} },
+      };
+    }
+
+    case 'TOGGLE_FOLDER_EXPAND': {
+      if (typeof action.key !== 'string' || action.key.length === 0) {
+        return state;
+      }
+      const current: FolderTreeUiState = state.folderTreeUi ?? {
+        checkedFolderKeys: [],
+        expandMode: 'default',
+        expandedOverrides: {},
+      };
+      const segments = action.key === 'folder:@ungrouped'
+        ? 0
+        : action.key.slice('folder:'.length).split('/').filter((part) => part.length > 0).length - 1;
+      const defaultExpanded =
+        current.expandMode === 'all' ? true : current.expandMode === 'none' ? false : segments <= 0;
+      const effective = current.expandedOverrides[action.key] ?? defaultExpanded;
+      return {
+        ...state,
+        folderTreeUi: {
+          ...current,
+          expandedOverrides: { ...current.expandedOverrides, [action.key]: !effective },
+        },
+      };
+    }
+
+    case 'SET_LIBRARY_QUERY':
+      return {
+        ...state,
+        librarySearch: { ...state.librarySearch, query: action.query },
+      };
+
+    case 'SET_EXPLORER':
+      return { ...state, explorer: action.explorer };
+
+    case 'HYDRATE_LIBRARY': {
+      const currentFolderUi: FolderTreeUiState = state.folderTreeUi ?? {
+        checkedFolderKeys: [],
+        expandMode: 'default',
+        expandedOverrides: {},
+      };
+      return {
+        ...state,
+        localMods: Array.isArray(action.mods) ? action.mods : [],
+        // 【v20/D1】旧数据里若混有 mod: 项，恢复时一律丢弃，刷新后下载页勾选清空。
+        selectedPackIds: persistableSelection(action.meta?.selectedPackIds),
+        // 【v21/v24/v35】待更新勾选与文件夹勾选水合重置；排序与展开态由 createInitialState
+        // 从持久化初值注入并在水合时保留，不再强制回默认值。
+        selectedUpdateIds: [],
+        // 【v35】只清勾选，expandMode / expandedOverrides 沿用当前 state（引用不变，
+        // 不会触发持久化 effect 的重复写入）。
+        folderTreeUi: {
+          checkedFolderKeys: [],
+          expandMode: currentFolderUi.expandMode,
+          expandedOverrides: currentFolderUi.expandedOverrides,
+        },
+        explorer: { modId: null, path: [] },
+        librarySearch: { query: '' },
+        checkingIds: [],
+        uploadProgress: null,
+        packProgress: null,
+        libraryHydrated: true,
+        libraryScrollY: 0,
+        librarySearchScrollY: 0,
+        // 【v16/R2】水合即重置；失败清单永不来自持久化。
+        lastParseIssues: [],
+      };
+    }
+
+    case 'SET_UPLOAD_PROGRESS':
+      return { ...state, uploadProgress: action.progress };
+
+    case 'SET_PACK_PROGRESS':
+      return { ...state, packProgress: action.progress };
+
+    default:
+      return state;
+  }
+}

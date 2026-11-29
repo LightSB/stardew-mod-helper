@@ -1,0 +1,62 @@
+classDiagram
+    class APP_CONFIG {
+        <<config>>
+        +chineseTranslations: {count: 100}
+    }
+    class GraphqlSearchModNode {
+        +string|number modId
+        +string name
+        +string summary
+        +string createdAt
+        +string updatedAt
+        +Uploader uploader
+    }
+    class NexusApi {
+        <<service>>
+        +graphqlRequest(query, variables, apiKey, requireKey?) Promise~unknown~
+        +fetchChineseTranslations(name, apiKey, gameId?) Promise~GraphqlSearchModNode[]~
+        +SEARCH_MODS_QUERY: string
+    }
+    class ChineseKeywords {
+        <<module data>>
+        +CHINESE_TRANSLATION_HINTS: string[]
+        +TRANSLATION_NOISE_HINTS: readonly string[]
+    }
+    class ChineseTranslationUtils {
+        <<module utils>>
+        +extractCoreModName(name) string
+        +isChineseTranslation(mod, originalId) boolean
+        +sortTranslationsByLatest(list) GraphqlSearchModNode[]
+        +pickLatestTranslation(list) GraphqlSearchModNode
+        +scoreTranslationCandidate(mod, coreName, originalId) number
+        +sortTranslationsByRelevance(list, coreName, originalId) GraphqlSearchModNode[]
+        +pickBestTranslation(list, coreName, originalId) GraphqlSearchModNode
+        -hasHint(text, hint) boolean
+        -timestampOf(mod) number
+    }
+    class ModCard {
+        <<component>>
+        -translationCandidates
+        +handleFindChineseTranslation() void
+    }
+    class LibraryActionsMenu {
+        <<component>>
+        -open
+        +SortMode type
+        +MenuIcon components
+    }
+    class LocalModLibrary {
+        <<component>>
+        -sort
+        -showIds
+        -showGitHub
+        -exportFormat
+    }
+    APP_CONFIG ..> NexusApi : count=100
+    NexusApi ..> GraphqlSearchModNode : returns
+    NexusApi ..> APP_CONFIG : requireKey=false for mods search
+    ChineseTranslationUtils ..> ChineseKeywords : hints + noise
+    ChineseTranslationUtils o-- GraphqlSearchModNode : ranks
+    ModCard ..> NexusApi : fetchChineseTranslations
+    ModCard ..> ChineseTranslationUtils : extractCore + relevance sort
+    LocalModLibrary --> LibraryActionsMenu : unchanged props contracts

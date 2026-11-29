@@ -1,0 +1,61 @@
+sequenceDiagram
+  %% ===== ① 搜索命中 → 文件夹单元 → 整体勾选 → 去打包 =====
+  participant U as 用户
+  participant LS as LibrarySearch.tsx
+  participant SA as useAppState actions
+  participant R as workspaceReducer
+  participant DB as dbService
+  participant PK as PackPanel/packSelected
+
+  U->>LS: 输入关键词(query)
+  LS->>SA: setLibraryQuery(q)
+  SA->>R: SET_LIBRARY_QUERY
+  LS->>LS: searchLibrary(mods, clouds, state) [扩围 fileTree]
+  LS->>LS: groupLibraryHits(hits, localMods) [Q1 剥离/聚合/求和]
+  LS-->>U: 渲染可展开文件夹单元(标题/副信息/半选框)
+  U->>LS: 点击单元整体勾选
+  LS->>SA: setPackSelect(validChildIds, true)
+  SA->>R: SET_PACK_SELECT(去重/跳过不可勾)
+  SA->>DB: saveMeta('selectedPackIds', next) 一次
+  R-->>LS: selectedPackIds 更新
+  LS-->>U: 单元全选 / 「去打包（已选 N）」+N
+  U->>LS: 点击「去打包（已选 N）」
+  LS->>PK: onGoPack() → 切到 pack 分段
+  U->>PK: 触发 packSelected()
+  PK->>PK: packTreeToZip(mods) → buildPackFileName() → Mods.zip
+
+  %% ===== ② 进浏览记位置 → 关闭恢复位置 =====
+  participant C as LocalModLibrary / LibrarySearch
+  participant A as useAppState.openFolder
+  participant E as FileTreeExplorer
+  participant H as useRestoreScroll
+
+  U->>C: 在列表滚动到 S (window.scrollY)
+  U->>C: 点击「浏览」(search 页传 origin='search')
+  C->>A: openFolder(modId, origin)
+  A->>A: 守卫 explorer.modId===null ? 记 y=scrollY : 跳过
+  A->>R: SET_LIBRARY_SCROLL_Y(y) / SET_SEARCH_SCROLL_Y(y) + SET_EXPLORER(modId)
+  C->>E: 列表卸载，挂载 FileTreeExplorer
+  U->>E: navigateInto / navigateUp / 面包屑(均不改写 y)
+  U->>E: 点击「关闭浏览」→ actions.closeFolder()
+  E->>R: SET_EXPLORER({modId:null, path:[]})
+  C->>C: 列表重新挂载
+  C->>H: useRestoreScroll(savedY, enabled)
+  H->>H: useLayoutEffect(首帧前) scrollTo(0, min(y, maxScroll))
+  H->>R: onConsumed() → 字段清零(一次性)
+  C-->>U: 视口回到进入浏览前的 S (±2px)
+
+  %% ===== ③ 打包下载 Mods.zip =====
+  participant Z as zipService
+  participant CFG as APP_CONFIG
+  participant B as 浏览器
+
+  U->>A: 点击打包下载
+  A->>A: 过滤 selectedPackIds ∩ fileTree 含文件的 mods
+  A->>Z: packTreeToZip(mods, onProgress) [目录组织不变]
+  Z-->>A: Blob
+  A->>CFG: 读取 pack.fileNamePrefix ('Mods')
+  A->>Z: buildPackFileName() → 'Mods.zip'
+  A->>B: triggerBrowserDownload(objectUrl, 'Mods.zip')
+  A->>A: SET_PACK_PROGRESS(done) + toast（与现状一致）
+  Note over B: 同名已存在 → 浏览器自动命名 Mods (1).zip，应用不去重

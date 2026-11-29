@@ -1,0 +1,34 @@
+sequenceDiagram
+    participant App as useAppState
+    participant DB as dbService
+    participant Norm as normalizeLocalMod
+    participant UI as LocalModCard
+    participant API as nexusApi
+    participant MP as modParser
+    participant MC as ModCard
+
+    Note over App,UI: 需求0 启动恢复（白屏修复）
+    App->>DB: loadAllMods()
+    DB->>DB: getAll() → unknown[]
+    DB->>Norm: mods.map(normalizeLocalMod)
+    Norm-->>DB: LocalMod[] (合法枚举/数组)
+    DB-->>App: 安全 mods
+    App->>App: dispatch HYDRATE_LIBRARY
+    App->>UI: render localMods
+    UI->>UI: statusMeta[status] ?? latest / syncMeta[sync] ?? local-only
+
+    Note over App,MC: 需求1/2/3/6 识别模组
+    App->>API: Promise.all(fetchModInfo, fetchFiles, fetchModImages)
+    API-->>App: meta / files / images(默认[])
+    App->>MP: buildParsedMod(id, meta, files, images)
+    MP->>MP: extractAboutModDescription(description)
+    MP->>MP: images.length? images : [picture_url]
+    MP-->>App: ParsedMod(+aboutModDescription,+images)
+    App->>MC: render mod
+    MC->>MC: formatModAuthor(authors, uploaded_by)
+    MC->>MC: extractPrecisePrerequisites → 合并 parseRequirementsTable
+    MC->>MC: desc 显示 aboutModDescription
+
+    Note over MC: 需求5/6 预览与保存
+    MC->>MC: 点击图片 → Lightbox(imageUrl)
+    MC->>MC: downloadImageByUrl → blob→objectURL→<a download>

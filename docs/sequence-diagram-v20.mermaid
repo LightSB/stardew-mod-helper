@@ -1,0 +1,88 @@
+sequenceDiagram
+    autonumber
+    actor U as 用户(iPhone Safari)
+    participant MC as ModCard
+    participant BA as BatchActionBar
+    participant LL as LocalModLibrary
+    participant OA as OutdatedActions
+    participant ST as AppStore(actions)
+    participant RD as workspaceReducer
+    participant BO as batchOpen 工具
+    participant US as updateService
+    participant OM as outdatedMods 工具
+    participant BR as 浏览器 window
+    participant AP as App 下载页
+
+    rect rgb(235, 245, 255)
+    Note over U,BR: 链路 A —— 下载页批量打开
+    U->>MC: 勾选模组卡片
+    MC->>ST: toggleModSelect(modId)
+    ST->>RD: dispatch TOGGLE_MOD_SELECT {modId}
+    RD->>RD: 增删 modKey(modId)，保留 UUID 项
+    RD-->>MC: state.selectedPackIds 更新
+    MC-->>U: checkbox 显示已选；顶部"已选 N 个"
+
+    U->>BA: 点击"批量打开 N 网（已选 N 个）"
+    BA->>ST: batchOpenSelected()
+    ST->>ST: splitSelection → modIds
+    ST->>BO: buildBatchOpenPlan(modIds, maxItems=10)
+    BO->>BO: 截断(最多10) + apiPath.modPage 生成 links
+    BO-->>ST: BatchOpenResult
+    ST->>BO: runBatchOpen(links, staggerMs=350)
+    BO->>BR: 同步 window.open(links[0]) 【手势栈内】
+    BR-->>BO: firstOpened (true/false)
+    loop links[1..attempted-1] 错峰
+        BO->>BR: setTimeout → window.open(link)
+        BR-->>BO: null 则 blockedGuess++
+    end
+    BO-->>ST: {firstOpened, blocked}
+    ST-->>BA: pushToast("已发起 N 个；若未打开请允许弹窗")
+    BA-->>U: 提示 + 常驻"复制全部模组链接"降级按钮
+
+    opt 用户选择降级
+        U->>BA: 点击"复制全部模组链接"
+        BA->>ST: copySelectedModLinks()
+        ST->>ST: join('\n') → copyText()
+        ST-->>U: toast"已复制 N 条主页链接"
+    end
+    end
+
+    rect rgb(240, 255, 240)
+    Note over U,AP: 链路 B —— 检测更新 → 带到下载页自动识别
+
+    U->>LL: 点击"检测全部"
+    LL->>ST: checkUpdates(false)
+    ST->>US: detectAllUpdates(...) 逐项回调
+    loop 每个本地模组
+        US-->>ST: UpdateDetectionResult
+        ST->>RD: dispatch APPLY_UPDATE_RESULT
+        ST->>ST: 使用 stateRef.current.localMods 读最新
+    end
+    ST->>OM: collectOutdatedModIds(stateRef.current.localMods)
+    OM-->>ST: outdatedIds (主 nexusModId，去重)
+    ST->>RD: dispatch CLEAR_MOD_SELECT
+    ST->>RD: dispatch SET_MOD_SELECT {modIds: outdatedIds, selected: true}
+    ST-->>U: toast"检测完成：N 个有新版本，已自动勾选"
+
+    U->>OA: 点击"复制待更新 ID"
+    OA->>ST: copyOutdatedIds()
+    ST->>OM: collectOutdatedModIds(stateRef.current.localMods)
+    ST->>ST: ids.join('\n') → copyText()
+    ST-->>U: toast"已复制 N 个待更新 ID"
+
+    U->>OA: 点击"去下载页"
+    OA->>ST: goOutdatedToDownload()
+    ST->>OM: collectOutdatedModIds(stateRef.current.localMods)
+    alt 无待更新模组
+        ST-->>U: toast"没有待更新的模组"并停留
+    else 有待更新
+        ST->>ST: setIdsInput(ids.join('\n'))
+        ST->>ST: setTab('download')
+        ST->>ST: resolveMods(ids.join('\n')) 【显式传参】
+        ST->>ST: START_RESOLVE → Promise.allSettled → FINISH_RESOLVE
+        Note over ST,RD: 部分失败不阻塞；全部失败 mods=[] 停留下载页并提示
+        ST-->>AP: 切到下载页，ModCard 列表渲染
+        AP->>AP: checkbox = selectedPackIds.includes(modKey(modId))
+        Note over AP: B2 已勾选的 mod: 项保留 → 可直接批量打开
+    end
+    end

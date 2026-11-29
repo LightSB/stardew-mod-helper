@@ -1,0 +1,190 @@
+classDiagram
+    direction LR
+
+    class LocalMod {
+      +string id
+      +string name
+      +string rootFolder
+      +string groupPath
+      +number[] nexusModIds
+      +UpdateStatus updateStatus
+      +string lastCheckedAt
+      +number fileCount
+      +number totalSize
+    }
+
+    class SortMode {
+      <<enumeration>>
+      name
+      status
+      folder
+      modId
+    }
+
+    class FolderExpandMode {
+      <<enumeration>>
+      default
+      all
+      none
+    }
+
+    class FolderTreeUiState {
+      +string[] checkedFolderKeys
+      +FolderExpandMode expandMode
+      +Record expandedOverrides
+    }
+
+    class WorkspaceState {
+      +LocalMod[] localMods
+      +string[] selectedPackIds
+      +string[] selectedUpdateIds
+      +SortMode librarySort
+      +FolderTreeUiState folderTreeUi
+      +string[] checkingIds
+    }
+
+    class FolderTreeNode {
+      +string key
+      +string name
+      +string path
+      +number depth
+      +FolderTreeNode[] children
+      +LocalMod[] mods
+      +string[] subtreeModIds
+    }
+
+    class FolderTreeIndex {
+      +FolderTreeNode[] roots
+      +FolderTreeNode ungrouped
+      +Map byKey
+      +FolderTreeNode[] allNodes
+    }
+
+    class folderTree {
+      <<module>>
+      +buildFolderTree(mods) FolderTreeIndex
+      +modPathSegments(mod) string[]
+      +collectDescendantKeys(node) string[]
+      +resolveCheckModIds(index, checked) string[]
+      +getFolderCheckState(node, checked) string
+    }
+
+    class librarySort {
+      <<module>>
+      +SORT_MODES SortMode[]
+      +SORT_LABELS Record
+      +nextSortMode(mode) SortMode
+      +compareModsBySort(a, b, mode) number
+      +compareNodesBySort(a, b, mode) number
+    }
+
+    class ModRemoteSnapshot {
+      +ModFile[] files
+      +string version
+    }
+
+    class AdaptiveLimiter {
+      -number max
+      -number min
+      -number active
+      -number cooldownUntil
+      +run(task) Promise
+      +noteRateLimited(retryAfterMs) void
+      +noteSuccess() void
+    }
+
+    class requestRetry {
+      <<module>>
+      +withRetryOn429(task, options) Promise
+    }
+
+    class updateScheduler {
+      <<module>>
+      +createSnapshotProvider(apiKey, gameId, limiter) SnapshotProvider
+    }
+
+    class SnapshotProvider {
+      <<interface>>
+      +get(modId) Promise~ModRemoteSnapshot~
+    }
+
+    class updateService {
+      <<module>>
+      +detectModUpdate(localMod, apiKey, gameId, provider) UpdateDetectionResult
+      +detectAllUpdates(mods, apiKey, onResult, force, options) Record
+      +decideUpdateStatus(local, latest, failedIds) UpdateDetectionResult
+    }
+
+    class UpdateDetectionResult {
+      +UpdateStatus status
+      +UpdateInfo updateInfo
+      +string checkError
+      +string note
+      +boolean degraded
+    }
+
+    class workspaceReducer {
+      <<module>>
+      +workspaceReducer(state, action) AppState
+      +createWorkspaceInitialState() WorkspaceState
+    }
+
+    class useAppState {
+      <<module>>
+      +checkUpdates(force, targetLocalIds) Promise
+      +setFolderCheck(keys, selected) void
+      +setFolderExpandMode(mode) void
+      +toggleFolderExpand(key) void
+    }
+
+    class LocalModLibrary {
+      <<component>>
+      +renderTree() void
+      +onToggleSort() void
+      +onCheckFolder(node) void
+    }
+
+    class FolderTreeNodeRow {
+      <<component>>
+      +node FolderTreeNode
+      +expandMode FolderExpandMode
+      +render() void
+    }
+
+    class LibraryActionsMenu {
+      <<component>>
+      +sort SortMode
+      +onToggleSort() void
+      +onExpandAll() void
+      +onCollapseAll() void
+    }
+
+    WorkspaceState "1" *-- "0..*" LocalMod
+    WorkspaceState "1" *-- "1" FolderTreeUiState
+    WorkspaceState "1" --> "1" SortMode
+    FolderTreeUiState "1" --> "1" FolderExpandMode
+
+    folderTree ..> LocalMod : reads
+    folderTree ..> FolderTreeIndex : builds
+    FolderTreeIndex "1" o-- "0..*" FolderTreeNode
+    FolderTreeNode "1" o-- "0..*" FolderTreeNode : children
+    FolderTreeNode "1" o-- "0..*" LocalMod : mods
+
+    librarySort ..> SortMode
+    librarySort ..> FolderTreeNode : compares
+    LocalModLibrary ..> folderTree
+    LocalModLibrary ..> librarySort
+    LocalModLibrary ..> useAppState
+    LocalModLibrary "1" o-- "0..*" FolderTreeNodeRow
+    FolderTreeNodeRow ..> LocalMod
+    LibraryActionsMenu ..> SortMode
+    LibraryActionsMenu --> LocalModLibrary : onToggleSort / expand callbacks
+
+    useAppState ..> workspaceReducer : dispatch
+    useAppState ..> updateService : checkUpdates
+    updateService ..> SnapshotProvider : optional provider
+    updateScheduler ..> SnapshotProvider : creates
+    updateScheduler ..> AdaptiveLimiter : uses
+    updateScheduler ..> requestRetry : retries 429
+    SnapshotProvider "1" o-- "1" ModRemoteSnapshot : cached promise
+    updateService ..> UpdateDetectionResult : returns

@@ -1,0 +1,62 @@
+sequenceDiagram
+    autonumber
+    actor U as 用户(iPhone Safari)
+    participant UI as LocalModLibrary
+    participant T as folderTree(纯函数)
+    participant A as useAppState.checkUpdates
+    participant R as workspaceReducer
+    participant S as updateService
+    participant P as updateScheduler/SnapshotProvider
+    participant L as AdaptiveLimiter
+    participant N as nexusApi(files/GraphQL)
+    participant D as dbService
+
+    U->>UI: 勾选「②功能」标题框
+    UI->>T: collectDescendantKeys(node)
+    T-->>UI: 子树 keys(含自身)
+    UI->>A: setFolderCheck(keys, true)
+    A->>R: SET_FOLDER_CHECK
+    R-->>UI: state.folderTreeUi.checkedFolderKeys 更新
+    UI->>T: resolveCheckModIds(index, checkedSet)
+    T-->>UI: targetLocalIds(跨节点去重)
+
+    U->>UI: 点「检测所选 N 个文件夹」
+    UI->>A: checkUpdates(false, targetLocalIds)
+    A->>A: 过滤 localMods → scopeMods；空则 toast 并返回
+    A->>R: SET_CHECKING_IDS(scopeIds)
+    A->>S: detectAllUpdates(scopeMods, key, onResult, false, {scopeCount})
+
+    loop worker pool (≤6)
+        S->>P: detectModUpdate(mod, key, gameId, provider)
+        P->>P: getSnapshot(nexusModId) 查 Map
+        alt 首次 / 无在途
+            P->>L: run(files.json)
+            L->>N: fetchFiles(modId)
+            N-->>L: 200 files / 429
+            P->>L: run(GraphQL version)
+            L->>N: fetchGraphqlMod(modId)
+            N-->>L: version / 429(hook)
+            L->>P: snapshot(files, version) 写入 Map Promise
+        else 命中在途/已缓存
+            P-->>P: 复用同一 Promise，不重复请求
+        end
+        alt HTTP 429
+            N->>L: onRateLimited(retryAfterMs)
+            L->>L: 上限减半(≥4) + 冷却
+            P->>P: withRetryOn429 指数退避+抖动后重试
+        end
+        P-->>S: UpdateDetectionResult
+        S->>A: onResult(id, result)
+        A->>R: APPLY_UPDATE_RESULT(同时 checkingIds 移除 id)
+        A->>D: saveMod({...mod, 新状态, lastCheckedAt})
+    end
+
+    S-->>A: results(不依赖返回值；本地 runResults 已收集)
+    alt runResults 中 outdated > 0
+        A->>R: SET_UPDATE_SELECT(本次 outdated ids)
+        A->>R: SET_LIBRARY_SORT('status')
+    else 无实际变化
+        A->>A: 保持当前排序
+    end
+    A->>UI: toast「检测完成（所选 N 个文件夹）：…」
+    A->>R: SET_CHECKING_IDS([])（防御性清空）

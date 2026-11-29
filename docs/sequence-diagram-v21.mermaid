@@ -1,0 +1,28 @@
+%% v21 流程一：检测更新 → 排序 + 待更新勾选
+sequenceDiagram
+    participant U as 用户
+    participant L as LocalModLibrary
+    participant A as useAppState.checkUpdates
+    participant S as detectAllUpdates
+    participant R as workspaceReducer
+    participant C as LocalModCard
+    participant T as Toast
+
+    U->>L: 点击「检测全部」
+    L->>A: checkUpdates(false)
+    A->>R: SET_CHECKING_IDS(all localIds)
+    loop 每个本地模组
+        A->>S: detectAllUpdates(mods, apiKey, cb)
+        S-->>A: cb(id, UpdateDetectionResult)
+        A->>R: APPLY_UPDATE_RESULT(id, result)
+        A->>A: dbService.saveMod(状态写盘)
+    end
+    A->>A: collectOutdatedLocalIds(stateRef.current.localMods)
+    A->>R: SET_UPDATE_SELECT(outdatedLocalIds, true)
+    A->>R: SET_LIBRARY_SORT('status')
+    Note over A,R: 不再 dispatch CLEAR_MOD_SELECT / SET_MOD_SELECT
+    A->>R: SET_CHECKING_IDS([])
+    A->>T: "检测完成：N 个有新版本，已自动勾选"
+    R-->>L: state.librarySort='status'
+    L->>L: sorted 按 statusOrder(outdated=0) 重排
+    L->>C: 渲染：outdated 在前 + 边框高亮 + chip「待更新 ✓」

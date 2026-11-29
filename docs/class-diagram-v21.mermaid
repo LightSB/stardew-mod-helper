@@ -1,0 +1,92 @@
+classDiagram
+    class AppState {
+        +string idsInput
+        +TabKey tab
+        +ParsedMod[] mods
+        +LocalMod[] localMods
+        +string[] selectedPackIds
+        +string[] selectedUpdateIds
+        +SortMode librarySort
+        +string[] checkingIds
+    }
+    class WorkspaceState {
+        +LocalMod[] localMods
+        +string[] selectedPackIds
+        +string[] selectedUpdateIds
+        +SortMode librarySort
+    }
+    class SortMode {
+        <<type>>
+        name
+        status
+    }
+    class WorkspaceAction {
+        <<union>>
+        TOGGLE_UPDATE_SELECT(localId)
+        SET_UPDATE_SELECT(ids, selected)
+        SET_LIBRARY_SORT(sort)
+        REMOVE_LOCAL_MOD(id)
+        HYDRATE_LIBRARY(mods, meta)
+        TOGGLE_MOD_SELECT(modId)
+        SET_MOD_SELECT(modIds, selected)
+    }
+    class AppActions {
+        +checkUpdates(force?) Promise~void~
+        +toggleUpdateSelect(localId) void
+        +setUpdateSelect(ids, selected) void
+        +setLibrarySort(sort) void
+        +copyOutdatedIds() Promise~void~
+        +goOutdatedToDownload() Promise~void~
+        +toggleModSelect(modId) void
+        +setModSelect(modIds, selected) void
+        +copySelectedModLinks() Promise~void~
+        -batchOpenSelected() REMOVED
+    }
+    class OutdatedUtils {
+        +collectOutdatedModIds(localMods) number[]
+        +collectOutdatedLocalIds(localMods) string[]
+    }
+    class SelectionKeys {
+        +modKey(modId) string
+        +isModKey(key) boolean
+        +splitSelection(ids) SelectionSplit
+        +persistableSelection(ids) string[]
+    }
+    class LocalModLibrary {
+        -SortMode sort
+        +render() JSX
+    }
+    class LocalModCard {
+        +LocalMod mod
+        +isPackSelected() boolean
+        +isUpdateSelected() boolean
+    }
+    class ModCard {
+        +ParsedMod mod
+        +onTitleClick() void
+    }
+    class FloatingSelectionMenu {
+        -boolean open
+        -Position position
+        +updatePosition() void
+        +handleOutside(event) void
+        +render() JSX
+    }
+    class Portal {
+        +getPortalRoot() HTMLElement
+        +render(children) JSX
+    }
+
+    AppState *-- WorkspaceState : 展开合并
+    AppState --> SortMode : librarySort
+    WorkspaceState --> SortMode : librarySort
+    WorkspaceAction --> AppState : reducer 变更
+    AppActions --> WorkspaceAction : dispatch
+    AppActions --> OutdatedUtils : 检测/复制待更新
+    AppActions --> SelectionKeys : 下载页勾选编解码
+    LocalModLibrary --> AppActions : 检测/切排序
+    LocalModLibrary --> LocalModCard : 渲染单元
+    LocalModCard --> AppActions : togglePackSelect/toggleUpdateSelect
+    ModCard --> AppActions : toggleModSelect
+    FloatingSelectionMenu --> AppActions : setModSelect/copySelectedModLinks
+    FloatingSelectionMenu --> Portal : Portal 到 body

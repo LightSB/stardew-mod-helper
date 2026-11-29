@@ -1,0 +1,150 @@
+classDiagram
+    class LocalMod {
+        +string id
+        +string name
+        +string originalName?
+        +Manifest manifest
+        +FSTreeNode[] fileTree
+        +string groupPath?
+        +string rootFolder
+        +string cloudFolderName
+    }
+    class Manifest {
+        +string Name
+        +string Author
+        +string Version
+        +string Description
+        +string[] UpdateKeys
+        +string UniqueID
+    }
+    class FSTreeNode {
+        +string nodeId
+        +string name
+        +string kind
+        +Blob data?
+        +number size
+        +string mime?
+    }
+    class AppActions {
+        +writeManifest(modId, nodeId, text) Promise~WriteManifestResult~
+        +appendNameSuffixToAll(suffix) Promise~BatchSuffixSummary~
+    }
+    class WriteManifestResult {
+        <<union>>
+        +boolean ok
+        +LocalMod mod
+        +WriteManifestReason reason
+        +string message
+    }
+    class WriteManifestReason {
+        <<enum>>
+        MOD_NOT_FOUND
+        MANIFEST_NODE_NOT_FOUND
+        INVALID_JSON
+        NOT_JSON_OBJECT
+        SAVE_FAILED
+    }
+    class BatchSuffixSummary {
+        +number total
+        +number updated
+        +number skipped
+        +number failed
+    }
+    class ManifestTextParse {
+        <<union>>
+        +boolean ok
+        +Manifest manifest
+        +string reason
+    }
+    class fsTree {
+        <<utils>>
+        +writeTextToNode(tree, nodeId, blob) FSTreeNode[]
+        +isImageFile(name, mime) boolean
+        +findNode(tree, nodeId) FSTreeNode
+        +readBlobText(blob) Promise~string~
+        +computeStats(tree) TreeStats
+    }
+    class format {
+        <<utils>>
+        +formatModFullPath(mod) string
+    }
+    class zipService {
+        <<service>>
+        +parseManifestText(text) ManifestTextParse
+        +patchManifestName(text, name) string
+        +findManifestPath(fileTree, maxDepth) ManifestLookup
+    }
+    class updateService {
+        <<service>>
+        +extractNexusModIds(updateKeys) number[]
+    }
+    class dbService {
+        <<service>>
+        +saveMod(mod) Promise~void~
+    }
+    class editTree {
+        <<internal>>
+        +mutate(tree) FSTreeNode[]
+    }
+    class LocalModCard {
+        <<component>>
+        -nameTranslated: string
+        -translating: boolean
+        +handleTranslateName() void
+        +handleWriteTranslation() void
+        +handleRestoreOriginal() void
+    }
+    class LocalModLibrary {
+        <<component>>
+        -sort: SortMode
+        -exportFormat: ExportFormat
+    }
+    class FileTreeExplorer {
+        <<component>>
+        -preview
+        +openNode(node) Promise~void~
+    }
+    class ManifestEditDialog {
+        <<component>>
+        -text: string
+        -error: string
+        +onSave(nodeId, text) Promise~WriteManifestResult~
+    }
+    class ImagePreviewDialog {
+        <<component>>
+        -objectUrl: string
+    }
+    class BatchSuffixDialog {
+        <<component>>
+        -suffix: string
+        +onConfirm(suffix) Promise~BatchSuffixSummary~
+    }
+    class LibraryActionsMenu {
+        <<component>>
+        -open: boolean
+        +onBatchAppendSuffix?() void
+        +batchSuffixDisabled? boolean
+    }
+    LocalMod "1" *-- "0..1" Manifest
+    LocalMod "1" *-- "1" FSTreeNode
+    WriteManifestResult ..> WriteManifestReason
+    AppActions ..> WriteManifestResult : returns
+    AppActions ..> BatchSuffixSummary : returns
+    AppActions ..> zipService : parseManifestText
+    AppActions ..> updateService : extractNexusModIds
+    AppActions ..> fsTree : writeTextToNode + findNode
+    AppActions ..> dbService : await saveMod then dispatch
+    AppActions ..> editTree : stampDirty contract
+    zipService ..> ManifestTextParse : returns
+    LocalModCard ..> AppActions : writeManifest
+    LocalModCard ..> format : formatModFullPath
+    LocalModCard ..> zipService : patchManifestName
+    LocalModCard ..> fsTree : readBlobText
+    LocalModLibrary --> LocalModCard : flat list sorted.map
+    LocalModLibrary --> LibraryActionsMenu : props
+    LocalModLibrary --> BatchSuffixDialog : mount
+    FileTreeExplorer --> ManifestEditDialog
+    FileTreeExplorer --> ImagePreviewDialog
+    FileTreeExplorer ..> fsTree : isImageFile + readBlobText
+    ManifestEditDialog ..> AppActions : onSave
+    BatchSuffixDialog ..> AppActions : onConfirm

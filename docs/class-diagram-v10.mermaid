@@ -1,0 +1,91 @@
+classDiagram
+    class GraphqlSearchModNode {
+        +string modId
+        +string name
+        +string summary
+        +string version
+        +string createdAt
+        +string updatedAt
+        +string author
+        +Uploader uploader
+    }
+    class Uploader {
+        +string tagline
+        +string username
+    }
+    class GraphqlModsPayload {
+        +ModsPage mods
+    }
+    class ModsPage {
+        +GraphqlSearchModNode[] nodes
+        +number totalCount
+    }
+    class NexusApi {
+        <<service>>
+        +graphqlRequest(query, variables, key) Promise~unknown~
+        +fetchGraphqlMod(id, gameId, key) Promise~GraphqlModPayload~
+        +fetchChineseTranslations(name, key, gameId?) Promise~GraphqlSearchModNode[]~
+    }
+    class ChineseTranslationUtils {
+        <<module utils>>
+        +extractCoreModName(name) string
+        +isChineseTranslation(mod, originalId) boolean
+        +sortTranslationsByLatest(list) GraphqlSearchModNode[]
+        +pickLatestTranslation(list) GraphqlSearchModNode
+    }
+    class ModParser {
+        <<service>>
+        +buildParsedMod(id, meta, files, images?, graphql?) ParsedMod
+    }
+    class PrecisePrerequisites {
+        <<module utils>>
+        +mergePrerequisites(gqlReqs, descReqs, tags) PrecisePrerequisite[]
+        +extractPrecisePrerequisites(description, db?) PrecisePrerequisite[]
+    }
+    class ParsedMod {
+        +number modId
+        +Mod meta
+        +PrecisePrerequisite[] structuredPrerequisites
+    }
+    class ModCard {
+        <<component>>
+        -precise
+        -translationLoading
+        -translationCandidates
+        -showTranslationPicker
+        +handleFindChineseTranslation() void
+    }
+    class ChineseTranslationPicker {
+        <<component>>
+        +GraphqlSearchModNode[] items
+        +onClose() void
+    }
+    class LocalModCard {
+        <<component>>
+        -folderLabel
+    }
+    class LibraryActionsMenu {
+        <<component>>
+        -open
+        +onToggleSort() void
+        +onExport() void
+    }
+    class LocalModLibrary {
+        <<component>>
+        -sort
+        -showIds
+        -showGitHub
+        -exportFormat
+    }
+    GraphqlModsPayload "1" o-- "1" ModsPage : mods
+    ModsPage "1" o-- "0..*" GraphqlSearchModNode : nodes
+    GraphqlSearchModNode "1" o-- "0..1" Uploader : uploader
+    NexusApi ..> GraphqlModsPayload : returns
+    ModParser ..> PrecisePrerequisites : merge(descReqs=[])
+    ModParser ..> ParsedMod : clean structuredPrerequisites
+    ModCard --> ParsedMod : precise = structured if non-empty
+    ModCard ..> NexusApi : fetchChineseTranslations on click
+    ModCard ..> ChineseTranslationUtils : coreName/filter/pick
+    ModCard --> ChineseTranslationPicker : multi-result
+    LocalModLibrary --> LibraryActionsMenu : renders
+    LocalModLibrary --> LocalModCard : renders

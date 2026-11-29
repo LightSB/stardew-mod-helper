@@ -1,0 +1,38 @@
+sequenceDiagram
+    participant U as 用户
+    participant MC as ModCard
+    participant CT as chineseTranslation(utils)
+    participant API as nexusApi
+    participant GQL as Nexus v2 /graphql
+    participant PK as ChineseTranslationPicker
+
+    U->>MC: 点击「中文汉化 ↗」
+    MC->>CT: extractCoreModName(meta.name)
+    CT-->>MC: coreName（如 "Stardew Valley Expanded"）
+    MC->>API: fetchChineseTranslations(coreName, apiKey, gameId)
+    API->>API: keyword.trim()；空 key 不阻断
+    API->>GQL: POST mods(filter:{gameId,name:[{value:coreName,op:WILDCARD}]}, count:100)
+    Note over API,GQL: 无星号；空 key 时不带 apikey header；10s 超时
+    GQL-->>API: data.mods.nodes（含 10342 + 补充包）
+    API->>API: errors / nodes 校验 + 合法节点过滤；异常 catch→[]
+    API-->>MC: nodes[]
+    MC->>CT: nodes.filter(isChineseTranslation(node, mod.modId)) → candidates
+    alt 0 个
+        MC->>U: Toast「未找到该模组的中文汉化」
+    else 1 个
+        MC->>CT: pickBestTranslation(candidates, coreName, mod.modId)
+        CT-->>MC: 10342（打分 +40+30+25=95）
+        MC->>U: window.open(modPage(10342))
+    else 多个
+        MC->>CT: sortTranslationsByRelevance(candidates, coreName, mod.modId)
+        CT-->>MC: [10342(95), 38642(20), 38508(-10)…] 同分按时间降序
+        MC->>PK: 弹窗按传入顺序渲染
+        U->>PK: 点选
+        PK->>U: window.open(modPage(id))
+    end
+
+    Note over U,MC: 需求B 更多操作菜单（纯 UI 重排）
+    U->>MC: 点击「更多操作 ▾」（aria-expanded false→true）
+    MC->>MC: 渲染 w-64 卡片：3 组 + separator + SVG 图标 + 副标题 + ✓
+    U->>MC: 点菜单项 / 外部 / Esc
+    MC->>MC: 回调透传父组件；setOpen(false)

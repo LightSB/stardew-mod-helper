@@ -1,0 +1,75 @@
+classDiagram
+    class ParsedMod {
+        +number modId
+        +Mod meta
+        +string fullDescription
+        +string aboutText
+        +string aboutModDescription
+        +PrecisePrerequisite[] structuredPrerequisites
+        +ModImage[] images
+    }
+    class PrecisePrerequisite {
+        +number modId
+        +string name
+        +string url
+        +string note
+        +source knowledge|requirement-id|graphql
+    }
+    class GraphqlModPayload {
+        +string version
+        +string summary
+        +string pictureUrl
+        +string thumbnailLargeUrl
+        +Tag[] tags
+        +ModRequirements modRequirements
+    }
+    class NexusGraphqlRequirement {
+        +string modId
+        +string modName
+        +string notes
+        +boolean externalRequirement
+    }
+    class NexusApi {
+        <<service>>
+        +graphqlRequest(query, variables, key) Promise~unknown~
+        +fetchGraphqlMod(id, gameId, key) Promise~GraphqlModPayload~
+        +fetchModImages(id, key, gameId?) Promise~ModImage[]~
+    }
+    class PrecisePrerequisites {
+        <<module utils>>
+        +mergePrerequisites(gqlReqs, descReqs, tags) PrecisePrerequisite[]
+        +extractPrecisePrerequisites(description, db?) PrecisePrerequisite[]
+    }
+    class ModParser {
+        <<service>>
+        +buildParsedMod(id, meta, files, images?, graphql?) ParsedMod
+    }
+    class UpdateService {
+        <<service>>
+        +fetchLatestVersionViaGraphql(id, gameId, key) Promise~string~
+        +findFileByVersion(files, version) ModFile
+        +detectModUpdate(local, key, gameId?) Promise~UpdateDetectionResult~
+        +decideUpdateStatus(local, latest, failedIds) UpdateDetectionResult
+    }
+    class ModCard {
+        <<component>>
+        -aboutText
+        -precise
+        +handleOnlineTranslate() void
+    }
+    class LocalModCard {
+        <<component>>
+        -primaryModId
+        +openModPage(id) void
+    }
+    GraphqlModPayload "1" o-- "0..*" NexusGraphqlRequirement : nodes
+    ParsedMod "1" o-- "0..*" PrecisePrerequisite : structuredPrerequisites
+    NexusApi ..> GraphqlModPayload : returns
+    ModParser ..> NexusApi : graphql payload in
+    ModParser ..> PrecisePrerequisites : merge
+    ModParser ..> ParsedMod : builds
+    UpdateService ..> NexusApi : version via graphql
+    UpdateService ..> LocalModCard : result chips
+    ModCard --> ParsedMod : renders
+    ModCard --> PrecisePrerequisites : precise source
+    LocalModCard --> ParsedMod : n/a

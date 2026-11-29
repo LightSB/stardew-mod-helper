@@ -1,0 +1,157 @@
+classDiagram
+    direction LR
+
+    class TranslationResult {
+        +string text
+        +string sourceLang
+        +string targetLang
+        +string engine
+        +number segments
+        +string translatedAt
+    }
+    class TranslationError {
+        +string code
+        +string message
+    }
+    class RequirementItem {
+        +string text
+        +number[] modIds
+        +string[] urls
+    }
+    class NotesItem {
+        +string text
+        +number[] modIds
+    }
+    class RequirementsInfo {
+        +RequirementItem[] requirements
+        +NotesItem[] notes
+        +string source
+    }
+    class ManifestLookup {
+        +FSTreeNode node
+        +string foundPath
+        +number depth
+    }
+    class ManifestParseResult {
+        +Manifest manifest
+        +string reason
+        +string foundPath
+        +number depth
+    }
+    class ParsedMod {
+        +number modId
+        +Mod meta
+        +ModFile[] files
+        +Prerequisite[] prerequisites
+        +string plainSummary
+        +RequirementsInfo requirementsInfo
+        +string fullDescription
+        +string versionNote
+    }
+    class LocalMod {
+        +string id
+        +string name
+        +FSTreeNode[] fileTree
+        +string manifestFoundPath
+        +number manifestDepth
+        +string nameTranslated
+    }
+    class AppState {
+        +string tab
+        +ParsedMod[] mods
+        +HistoryEntry[] history
+        +LocalMod[] localMods
+    }
+
+    class APP_CONFIG {
+        +Map keyValidate
+        +Map manifest
+        +Map translation
+        +Map storageKeys
+    }
+    class TranslationService {
+        +translateText(text, targetLang) Promise~TranslationResult~
+        +translateBatch(texts, targetLang) Promise~TranslationResult[]~
+        +splitSegments(text, maxBytes) string[]
+        +translationErrorMessage(err) string
+        +clearTranslationCache() void
+    }
+    class RequirementsUtils {
+        +extractRequirements(description) RequirementItem[]
+        +extractNotes(description) NotesItem[]
+        +parseRequirementsInfo(description) RequirementsInfo
+    }
+    class ZipService {
+        +findManifestPath(fileTree, maxDepth) ManifestLookup
+        +extractManifest(fileTree) Promise~ManifestParseResult~
+        +assembleLocalMod(tree, root, base, source) Promise~LocalMod~
+        +parseModsZip(file, mode, onProgress) Promise~ModParseOutcome~
+    }
+    class UpdateService {
+        +extractNexusModIds(keys) number[]
+        +compareVersions(a, b) number
+        +pickLatestFile(files) ModFile
+        +decideUpdateStatus(local, latest, failedIds, emptyMessage) UpdateDetectionResult
+        +detectModUpdate(mod, apiKey) Promise~UpdateDetectionResult~
+    }
+    class ModParser {
+        +buildParsedMod(id, meta, files) ParsedMod
+        +detectPrerequisites(meta, text) Prerequisite$
+        +buildDownloadPlan(mod, fileId, includeZh, tier, manual) DownloadPlan
+    }
+    class UseDebouncedCallback {
+        +invoke(...args) void
+        +cancel() void
+    }
+    class AppStore {
+        +validate() Promise
+        +uploadFolderZip(file) Promise
+        +uploadSingleZips(files) Promise
+    }
+    class ApiKeyPanel {
+        -string showKey
+        -validatedKeyRef
+        -debouncer
+    }
+    class ModCard {
+        -TranslationMode mode
+        -string translatedText
+        -boolean loading
+        -boolean iosHint
+    }
+    class PrerequisiteList {
+        -boolean expanded
+        +renderRequirements(info) ReactNode
+        +renderNotes(info) ReactNode
+    }
+    class LocalModCard {
+        -string nameTranslated
+        -boolean translating
+        -boolean iosHint
+    }
+
+    RequirementsInfo "1" *-- "0..*" RequirementItem : requirements
+    RequirementsInfo "1" *-- "0..*" NotesItem : notes
+    ParsedMod "1" *-- "1" RequirementsInfo : requirementsInfo
+    ParsedMod "1" ..> "1" RequirementsUtils : built by
+    AppState "1" *-- "0..*" ParsedMod : mods
+    AppState "1" *-- "0..*" LocalMod : localMods
+    LocalMod "0..1" ..> "0..1" TranslationResult : session-only name
+    ManifestParseResult "1" ..> "1" ManifestLookup : from
+    ZipService ..> ManifestLookup : produces
+    ZipService ..> LocalMod : produces
+    UpdateService ..> APP_CONFIG : reads cache/concurrency
+    TranslationService ..> APP_CONFIG : reads endpoints/limits
+    TranslationService ..> TranslationResult : produces
+    TranslationService ..> TranslationError : throws
+    ModParser ..> RequirementsUtils : calls
+    ModParser ..> ParsedMod : produces
+    ModCard ..> TranslationService : calls translateText
+    ModCard ..> ParsedMod : reads requirementsInfo/fullDescription
+    LocalModCard ..> TranslationService : calls translateText
+    PrerequisiteList ..> RequirementsInfo : renders
+    ApiKeyPanel ..> UseDebouncedCallback : uses
+    ApiKeyPanel ..> AppStore : validate/setKey/clearKey
+    AppStore ..> UpdateService : detectAllUpdates
+    AppStore ..> ZipService : parseModsZip
+    APP_CONFIG "1" --> "1" ApiPath : derives

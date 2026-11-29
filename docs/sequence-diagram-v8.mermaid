@@ -1,0 +1,41 @@
+sequenceDiagram
+    participant U as 用户
+    participant App as useAppState
+    participant API as nexusApi
+    participant MP as modParser
+    participant PP as precisePrerequisites
+    participant MC as ModCard
+    participant UP as updateService
+    participant LC as LocalModCard
+
+    Note over U,MC: A/B/C 识别模组（下载页）
+    U->>App: 输入 modId → resolveMods
+    App->>API: fetchModInfo(id, key)
+    API-->>App: meta(含 game_id / summary)
+    App->>API: Promise.all(fetchFiles, fetchModImages(id,key,meta.game_id), fetchGraphqlMod(id,meta.game_id,key))
+    API-->>App: files / images(单图) / graphqlPayload
+    App->>MP: buildParsedMod(id, meta, files, images, graphqlPayload)
+    MP->>MP: aboutText = stripBBCode(summary) || extractAbout() || full
+    MP->>PP: mergePrerequisites(gql.nodes, extractPrecise(desc), tags)
+    PP-->>MP: PrecisePrerequisite[]（含条件 SMAPI）
+    MP-->>App: ParsedMod(+aboutText,+structuredPrerequisites)
+    App->>MC: render
+    MC->>MC: 说明/翻译源 = aboutText；precise = structuredPrerequisites
+    MC->>API: 在线翻译（MyMemory，source=aboutText）
+
+    Note over U,LC: E 版本检测（工作区）
+    U->>LC: 点「更新检测」
+    LC->>App: checkOneUpdate(localId)
+    App->>UP: detectModUpdate(local, key, local.gameId ?? 1303)
+    par 并发
+      UP->>API: fetchFiles(modId, key)
+      API-->>UP: files.json
+    and
+      UP->>API: fetchLatestVersionViaGraphql → fetchGraphqlMod(modId, gameId, key)
+      API-->>UP: version (2.9.1)
+    end
+    UP->>UP: findFileByVersion → uploadedAt/fileId
+    UP->>UP: decideUpdateStatus(2.9.0 vs 2.9.1) → outdated
+    UP-->>App: UpdateDetectionResult
+    App->>LC: APPLY_UPDATE_RESULT → chip「有新版本 v2.9.1」
+    LC->>LC: 点击 ID 区域 → openModPage(primaryModId)

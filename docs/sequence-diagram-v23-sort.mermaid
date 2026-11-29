@@ -1,0 +1,25 @@
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant M as LibraryActionsMenu
+    participant UI as LocalModLibrary
+    participant LS as librarySort(纯函数)
+    participant A as useAppState
+    participant R as workspaceReducer
+    participant T as folderTree(纯函数)
+    participant ROW as FolderTreeNodeRow(memo)
+
+    U->>M: 点击同一「排序」行
+    M->>UI: onToggleSort()
+    UI->>LS: nextSortMode(state.librarySort)
+    LS-->>UI: 下一态(name→status→folder→modId→name)
+    UI->>A: setLibrarySort(next)
+    A->>R: SET_LIBRARY_SORT(next)
+    R-->>UI: state.librarySort 更新并触发重渲染
+    UI->>LS: compareModsBySort / compareNodesBySort(..., next)
+    LS-->>UI: 卡片顺序 + 节点顺序
+    UI->>T: 读取 useMemo 缓存的 FolderTreeIndex
+    T-->>UI: roots / ungrouped(结构不变，仅排序)
+    UI->>ROW: 传新 sort 与同 key 节点(memo 仅顺序相关项重渲)
+    ROW-->>U: 树内按新键重排；菜单显示当前排序名
+    Note over UI,M: 折叠态与文件夹勾选态完全不参与排序轮换

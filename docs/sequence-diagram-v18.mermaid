@@ -1,0 +1,77 @@
+%% DESIGN v18 · 流程①：上传 → 容错解析 → 成功入库 / 带 issueDetail 进面板
+sequenceDiagram
+  autonumber
+  actor U as 用户
+  participant UP as UploadZone / useAppState
+  participant Z as zipService.parseModsZip
+  participant J as manifestJsonc.parseJsoncManifest
+  participant S as scanJsonc + diagnoseStructure
+  participant B as buildModFromLocation
+  participant ST as lastParseIssues
+  participant P as ParseIssuesPanel
+
+  U->>UP: 上传 Mods.zip / 多个 zip
+  UP->>Z: parseModsZip(file, mode, onProgress)
+  Z->>Z: JSZip.loadAsync → FlatFileItem[]（系统项过滤不变）
+  Z->>J: 预读 manifest（315）：parseJsoncManifest(text)
+  alt 严格 / 容错成功
+    J-->>Z: ok:true, manifest, normalizedText
+    Z->>Z: manifestCache.set(blob, manifest)
+  else 失败
+    Z->>Z: 静默跳过（现状行为不变，失败隔离）
+  end
+  Z->>B: 逐 slice buildModFromLocation（替换 229 裸 parse）
+  B->>J: parseJsoncManifest(text)
+  alt 合法（含注释 / 尾逗号）
+    J->>S: 严格失败 → scanJsonc（等长空格占位、保留换行）
+    S-->>J: sanitized + lineStarts
+    J->>J: JSON.parse(sanitized) 成功（忽略异常内容）
+    J-->>B: ok:true, manifest, normalizedText
+    B-->>Z: LocalMod
+    Z-->>UP: mods[] → ADD_LOCAL_MODS + saveMod
+  else 容错后仍非法
+    J->>S: firstIssue / diagnoseStructure → RawIssue(index, category)
+    S-->>J: RawIssue
+    J->>J: locateIssue → line/column/excerpt/hint
+    Note over J: 全程不读 String(error)；WebKit 无行列也可定位
+    J-->>B: ok:false, reason, error(issueDetail)
+    B->>B: throw ManifestParseIssueError(detail, reason)
+    Z->>Z: catch：instanceof → detail + 中文 reason
+    Z-->>UP: skipped[]{..., issueDetail}
+    UP->>ST: SET_LAST_PARSE_ISSUES(skipped)（会话态、零持久化）
+    ST->>P: 渲染
+    P->>U: 三行 + 行列 / 片段 / 问题（有 detail 时）
+  end
+
+%% DESIGN v18 · 流程②：编辑 / 批量改名 → patch 容错 → writeManifest 口径一致
+sequenceDiagram
+  autonumber
+  actor U as 用户
+  participant MC as LocalModCard / 批量后缀
+  participant Z as zipService.patchManifestName
+  participant J as parseJsoncManifest
+  participant W as useAppState.writeManifest
+  participant PT as zipService.parseManifestText
+  participant DB as dbService
+
+  U->>MC: 写入中文译名 / 批量追加后缀
+  MC->>Z: patchManifestName(originalText, name)
+  Z->>J: parseJsoncManifest(originalText)
+  alt 合法（严格或容错后）
+    J-->>Z: ok:true + normalizedText（严格合法 JSON）
+    Z->>Z: 大小写不敏感改 name → JSON.stringify
+    Z-->>MC: patched（注释 / 尾逗号已净化）
+  else 非法
+    J-->>Z: ok:false + error
+    Z-->>MC: throw ManifestParseIssueError（中文 message）
+    MC->>U: toast 中文提示；不写文件
+  end
+  MC->>W: writeManifest(modId, nodeId, patched)
+  W->>PT: parseManifestText(patched)
+  PT->>J: parseJsoncManifest(patched)（同一判定源）
+  J-->>PT: ok:true（严格成功分支）
+  PT-->>W: ok:true, manifest
+  W->>DB: saveMod(nextMod) → dispatch REPLACE_LOCAL_MOD
+  W-->>MC: ok:true
+  MC->>U: 已写入本地
+  Note over W: writeTextFile（v17 普通 json）仍走严格 JSON.parse，不接 J

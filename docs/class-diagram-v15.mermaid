@@ -1,0 +1,132 @@
+classDiagram
+  %% ===== v15 数据结构 =====
+  class LibraryHit {
+    +string key
+    +"local|cloud" kind
+    +string id
+    +string name
+    +string author
+    +string folderName
+    +string updateStatus
+    +number fileCount
+    +number totalSize
+    +boolean selectable
+    +string groupPath
+    +string rootFolder
+  }
+  class LibraryFolderHit {
+    +string key
+    +string unitKey
+    +"folder|self|cloud" kind
+    +string title
+    +string directoryPath
+    +LibraryHit[] children
+    +number childCount
+    +number fileCount
+    +number totalSize
+    +boolean selectable
+  }
+  class AppState {
+    +LocalMod[] localMods
+    +string[] selectedPackIds
+    +LibrarySearchState librarySearch
+    +ExplorerState explorer
+    +number libraryScrollY
+    +number librarySearchScrollY
+  }
+  class WorkspaceState {
+    +LocalMod[] localMods
+    +string[] selectedPackIds
+    +number libraryScrollY
+    +number librarySearchScrollY
+  }
+  class APP_CONFIG {
+    +PackConfig pack
+    +LibraryGrouping libraryGrouping
+  }
+  class PackConfig {
+    +string fileNamePrefix
+  }
+  class LibraryGrouping {
+    +string[] genericContainerSegments
+  }
+
+  %% ===== v15 服务/纯函数 =====
+  class librarySearch {
+    <<module>>
+    +searchLibrary(mods, clouds, state) LibraryHit[]
+    +localModToHit(mod) LibraryHit
+    +collectFileTreeStrings(nodes) string[]
+    +stripGenericContainers(groupPath) string
+    +unitKeyOf(mod) string
+    +groupLibraryHits(hits, mods) LibraryFolderHit[]
+  }
+  class zipService {
+    <<module>>
+    +buildPackFileName(now?) string
+    +packTreeToZip(mods, onProgress) Promise~Blob~
+  }
+  class format {
+    <<module>>
+    +formatModFullPath(mod) string
+  }
+
+  %% ===== v15 状态层 =====
+  class workspaceReducer {
+    <<module>>
+    +createWorkspaceInitialState() WorkspaceState
+    +workspaceReducer(state, action) AppState
+  }
+  class WorkspaceAction {
+    <<union>>
+    SET_PACK_SELECT(ids, selected)
+    SET_LIBRARY_SCROLL_Y(y)
+    SET_SEARCH_SCROLL_Y(y)
+  }
+  class useAppState {
+    <<hook>>
+    +setPackSelect(ids, selected) void
+    +togglePackSelect(id) void
+    +openFolder(modId, origin?) void
+    +closeFolder() void
+    +packSelected() Promise~void~
+  }
+  class useRestoreScroll {
+    <<hook>>
+    +useRestoreScroll(y, enabled, onConsumed) void
+  }
+
+  %% ===== v15 UI =====
+  class LibrarySearch {
+    <<component>>
+    +render() JSX
+  }
+  class LocalModLibrary {
+    <<component>>
+    +render() JSX
+  }
+  class FileTreeExplorer {
+    <<component>>
+    +render() JSX
+  }
+
+  %% ===== 关系 =====
+  LibraryFolderHit "1" *-- "many" LibraryHit : children (聚合含未命中兄弟)
+  librarySearch ..> LibraryHit : 产出 (契约保留)
+  librarySearch ..> LibraryFolderHit : 产出 (新)
+  librarySearch ..> APP_CONFIG : 读取容器段单一来源
+  APP_CONFIG *-- PackConfig
+  APP_CONFIG *-- LibraryGrouping
+  workspaceReducer ..> WorkspaceState : 创建
+  workspaceReducer ..> WorkspaceAction : 处理
+  useAppState ..> workspaceReducer : dispatch
+  useAppState ..> zipService : packSelected 调用
+  zipService ..> PackConfig : 文件名前缀
+  LibrarySearch ..> librarySearch : searchLibrary + groupLibraryHits
+  LibrarySearch ..> format : 目录口径
+  LibrarySearch ..> useAppState : setPackSelect / openFolder
+  LibrarySearch ..> useRestoreScroll : R1-d
+  LibrarySearch ..> FileTreeExplorer : 浏览替换
+  LocalModLibrary ..> useRestoreScroll : R1-a
+  LocalModLibrary ..> FileTreeExplorer : 浏览替换
+  AppState *-- WorkspaceState : 展开合并

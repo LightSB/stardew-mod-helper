@@ -1,0 +1,97 @@
+%% DESIGN v18 · 数据结构与接口（可选字段见 DESIGN-v18.md 第三节说明）
+classDiagram
+  class ManifestIssueDetail {
+    +line: number
+    +column: number
+    +excerpt: string
+    +hint: string
+  }
+
+  class RawIssue {
+    +index: number
+    +category: IssueCategory
+  }
+
+  class JsoncScanResult {
+    +sanitized: string
+    +positions: number[]
+    +lineStarts: number[]
+    +firstIssue: RawIssue
+  }
+
+  class JsoncParseOk {
+    +ok: boolean
+    +manifest: Manifest
+    +normalizedText: string
+  }
+
+  class JsoncParseFail {
+    +ok: boolean
+    +reason: string
+    +error: ManifestIssueDetail
+  }
+
+  class ManifestParseIssueError {
+    +detail: ManifestIssueDetail
+    +reason: string
+    +message: string
+  }
+
+  class ManifestJsonc {
+    <<module / utils>>
+    +scanJsonc(text): JsoncScanResult
+    +diagnoseStructure(text, lineStarts): RawIssue
+    +locateIssue(text, index, category): ManifestIssueDetail
+    +parseJsoncManifest(text): JsoncParseResult
+    +parseManifestObject(raw): Manifest
+  }
+
+  class ZipService {
+    <<module / services>>
+    +parseManifestText(text): ManifestTextParse
+    +patchManifestName(text, name): string
+    +buildModFromLocation(location, items, source): Promise_LocalMod
+    +parseModsZip(file, mode, callback): Promise_ModParseOutcome
+    +extractManifest(fileTree): Promise_ManifestParseResult
+    +manifestCache: WeakMap
+  }
+
+  class SkippedItem {
+    +name: string
+    +reason: string
+    +folderPath: string
+    +path: string
+    +issueDetail: ManifestIssueDetail
+  }
+
+  class UseAppState {
+    <<hook>>
+    +writeManifest(modId, nodeId, text): Promise_WriteManifestResult
+    +writeTextFile(modId, nodeId, text): Promise_WriteTextFileResult
+    +uploadFolderZip(file): Promise_void
+  }
+
+  class ParseIssuesPanel {
+    -open: boolean
+    +render(issues): JSX_Element
+  }
+
+  class ManifestTextParse {
+    <<type >>
+  }
+
+  ManifestJsonc ..> JsoncScanResult : 产出
+  ManifestJsonc ..> JsoncParseOk : 产出
+  ManifestJsonc ..> JsoncParseFail : 产出
+  ManifestJsonc ..> RawIssue : 诊断
+  JsoncScanResult o-- RawIssue : firstIssue
+  JsoncParseFail --> ManifestIssueDetail : error
+  ManifestParseIssueError --> ManifestIssueDetail : 无损携带
+  ZipService ..> ManifestJsonc : 唯一判定源复用
+  ZipService ..> ManifestParseIssueError : throw
+  ZipService --> SkippedItem : 写入
+  SkippedItem o-- ManifestIssueDetail : 可选 issueDetail
+  UseAppState ..> ZipService : 调用
+  UseAppState --> SkippedItem : SET_LAST_PARSE_ISSUES
+  ParseIssuesPanel ..> SkippedItem : 条件渲染三行详情
+  ZipService ..> ManifestTextParse : 委托映射

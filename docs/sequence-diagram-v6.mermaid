@@ -1,0 +1,130 @@
+%% ============================================================
+%% v6 增量时序图（5 段）：R65 / R70 / R69 / R66 / R71
+%% 配套文档：docs/DESIGN-v6.md
+%% ============================================================
+
+%% ① 启动 → 自动校验已存 Key（R65/Q1）
+sequenceDiagram
+    autonumber
+    participant App as AppStoreProvider
+    participant Ref as autoValidatedOnceRef
+    participant VS as validateSilent
+    participant NX as nexusApi.validateKey
+    participant RD as workspaceReducer
+    UI->>App: 挂载
+    App->>App: hydrateLibrary()
+    App->>Ref: 检查 once
+    alt 未跑过 且 storedKey非空 且 keyStatus==='unset'
+        Ref-->>App: 通过
+        App->>VS: validateSilent(key)
+        VS->>VS: validatedKeyRef 去重
+        VS->>RD: SET_KEY_STATUS(checking)
+        VS->>NX: validate(key) → validate.json
+        alt valid
+            NX-->>VS: {valid,tier,userName}
+            VS->>RD: SET_KEY_STATUS(valid) 状态行更新
+        else invalid/401/429/网络
+            NX-->>VS: throw / invalid
+            VS->>RD: SET_KEY_STATUS(invalid|error, formatError)
+        end
+        Note over VS,RD: 全程零 pushToast（Q1）
+    else 已跑过 / 空 Key / 非 unset
+        Ref-->>App: 跳过
+    end
+
+%% ② 上传 → 全局找 manifest → 拆多模组 → 展开（R70/R67）
+sequenceDiagram
+    autonumber
+    participant U as UploadZone
+    participant H as useAppState
+    participant Z as zipService
+    participant FS as fsTree
+    participant DB as dbService
+    participant L as LocalModLibrary
+    U->>H: uploadFolderZip(file)
+    H->>Z: parseModsZip(file,'folder-zip',onProgress)
+    Z->>Z: JSZip 解压 → FlatFileItem[]（过滤系统项）
+    Z->>Z: findAllManifestLocations(items) 全局递归
+    Z->>Z: splitTreeByManifests：子模组优先认领，父剔除子树
+    loop 每个 manifest location
+        Z->>FS: buildTreeFromPaths(slice.items)
+        Z->>Z: buildModFromLocation → LocalMod(rootFolder=末级名, groupPath)
+    end
+    Z->>Z: 计算 groups（parentPath → childIds）
+    Z-->>H: ModParseOutcome{mods, groups, skipped}
+    H->>H: pushManifestToasts(mods.length)（仅 0 个时一条提示）
+    H->>DB: saveMod(each) + saveMeta(schemaVersion=4)
+    H->>L: ADD_LOCAL_MODS → state.localMods
+    L->>L: 按 groupPath 分组，childIds>1 显示分组头 + 展开/收起
+
+%% ③ 检测 → 版本对比 → 两态（R69/Q9）
+sequenceDiagram
+    autonumber
+    participant C as LocalModCard
+    participant H as useAppState
+    participant US as updateService
+    participant NX as nexusApi
+    participant DB as dbService
+    C->>H: checkOneUpdate(id)
+    H->>US: detectModUpdate(mod, apiKey)
+    alt manifest=null 或 nexusModIds=[]
+        US-->>H: {status:'latest', degraded:true, note:温和}
+        Note over US: 不发请求
+    else 有 modId
+        loop 每个 modId
+            US->>NX: fetchFiles(modId) → files.json
+            NX-->>US: ModFile[]
+        end
+        US->>US: pickLatestFile → version → compareVersions
+        alt 本地 < 线上
+            US-->>H: {status:'outdated', updateInfo}
+        else 相等/更高/不可比/失败
+            US-->>H: {status:'latest', note?, degraded?}
+        end
+    end
+    Note over US,NX: 全程不调用 download_link.json（非 Premium 铁律）
+    H->>DB: saveMod(两态结果)
+    H->>C: APPLY_UPDATE_RESULT → 两态 chip + 可选注记
+
+%% ④ 下载页识别 → 精确前置 + ID（R66）
+sequenceDiagram
+    autonumber
+    participant M as ModCard
+    participant PP as precisePrerequisites
+    participant RQ as requirements.ts
+    participant DB as PREREQUISITE_DB
+    participant PL as PrerequisiteList
+    M->>M: 说明区两态（在线/原文），无 iOS 按钮
+    M->>PP: extractPrecisePrerequisites(mod.meta.description, DB)
+    PP->>RQ: extractRequirements(原始 BBCode)
+    RQ-->>PP: items[{text, modIds}]
+    loop 每个 item
+        PP->>DB: modIds → name/id；text 严格匹配 name/aliases(modId非空)
+        PP->>PP: 按 modId 去重保序（SMAPI 无特殊分支，null 跳过）
+    end
+    PP-->>M: PrecisePrerequisite[]
+    M->>M: 标签行 chip = 精确前置数
+    M->>PL: items={precise}
+    alt 有前置
+        PL->>PL: 每行 "名称 · ID n" → apiPath.modPage(n) 可点
+    else 无前置
+        PL->>PL: "该模组未标注明确前置"
+    end
+    Note over M,PL: 不渲染 Requirements/Notes 区块与来源 chip（Q3 数据保留）
+
+%% ⑤ 翻译 → 术语校正（R71/Q13）
+sequenceDiagram
+    autonumber
+    participant C as ModCard/LocalModCard
+    participant T as translationService
+    participant G as sdvGlossary
+    participant EP as MyMemory 端点
+    C->>T: translateText(text)
+    T->>G: protectSdvTerms(text) 命中 en → 占位符
+    G-->>T: {protected, tokens}
+    T->>T: splitSegments(protected) + 缓存查
+    T->>EP: GET ?q=protectedText（只外发文本）
+    EP-->>T: translatedText
+    T->>T: applySdvGlossary(joined, tokens) 还原译名 + 误译替换
+    T-->>C: TranslationResult.text（Wiki 通名）
+    Note over T,G: 模组名拿不准保留英文，不硬译；校正纯本地

@@ -1,0 +1,110 @@
+classDiagram
+    direction LR
+
+    class AppState {
+        +string idsInput
+        +ParsedMod[] mods
+        +string tab
+        +string[] selectedPackIds
+        +LocalMod[] localMods
+        +string[] checkingIds
+    }
+    class ParsedMod {
+        +number modId
+        +Mod meta
+        +ModFile[] files
+        +ModFile mainFile
+    }
+    class LocalMod {
+        +string id
+        +number[] nexusModIds
+        +UpdateStatus updateStatus
+        +UpdateInfo updateInfo
+    }
+    class UpdateInfo {
+        +number modId
+        +string version
+        +number fileId
+    }
+    class BatchOpenResult {
+        +number total
+        +number attempted
+        +boolean truncated
+        +string[] links
+        +boolean firstOpened
+        +number blockedGuess
+    }
+    class AppActions {
+        +download(modId, manualAction) Promise
+        +toggleModSelect(modId) void
+        +setModSelect(modIds, selected) void
+        +batchOpenSelected() void
+        +copySelectedModLinks() Promise
+        +copyOutdatedIds() Promise
+        +goOutdatedToDownload() Promise
+        +checkUpdates(force) Promise
+        +resolveMods(input) Promise
+        +setIdsInput(value) void
+        +setTab(tab) void
+    }
+    class WorkspaceReducer {
+        +TOGGLE_MOD_SELECT(action) AppState
+        +SET_MOD_SELECT(action) AppState
+        +CLEAR_MOD_SELECT(action) AppState
+        +persistableSelection(ids) string[]
+    }
+    class SelectionKeys {
+        +modKey(modId) string
+        +isModKey(key) boolean
+        +modIdFromKey(key) number
+        +splitSelection(ids) SelectionSplit
+    }
+    class OutdatedMods {
+        +collectOutdatedModIds(localMods) number[]
+    }
+    class BatchOpen {
+        +buildBatchOpenPlan(modIds, maxItems) BatchOpenResult
+        +runBatchOpen(links, staggerMs) OpenOutcome
+    }
+    class ApiPath {
+        +modPage(modId) string
+        +filePage(modId, fileId) string
+    }
+    class DownloadUtils {
+        +openFilePage(url) void
+        +copyText(text) Promise
+    }
+    class BatchActionBar {
+        +onToggle(modId) void
+        +onSelectAll() void
+        +onBatchOpen() void
+        +onCopyAll() void
+    }
+    class ModCard {
+        +number modId
+        +onToggleSelect(modId) void
+    }
+    class OutdatedActions {
+        +onCopyIds() void
+        +onGoDownload() void
+    }
+    class LocalModLibrary {
+        +renderOutdatedActions() void
+    }
+
+    AppState "1" *-- "0..*" ParsedMod : mods
+    AppState "1" *-- "0..*" LocalMod : localMods
+    LocalMod "0..1" --> "0..1" UpdateInfo : updateInfo
+    AppState "1" --> "1" AppActions : driven by
+    AppActions ..> WorkspaceReducer : dispatch
+    AppActions ..> SelectionKeys : uses
+    AppActions ..> OutdatedMods : uses
+    AppActions ..> BatchOpen : uses
+    AppActions ..> ApiPath : modPage
+    AppActions ..> DownloadUtils : copyText
+    BatchOpen ..> ApiPath : builds links
+    BatchOpen ..> BatchOpenResult : produces
+    BatchActionBar ..> AppActions : calls
+    ModCard ..> AppActions : calls
+    OutdatedActions ..> AppActions : calls
+    LocalModLibrary "1" *-- "1" OutdatedActions : contains

@@ -1,0 +1,96 @@
+sequenceDiagram
+    autonumber
+    participant U as 用户
+    participant LL as LocalModLibrary
+    participant MC as LocalModCard
+    participant LM as LibraryActionsMenu
+    participant FE as FileTreeExplorer
+    participant ED as ManifestEditDialog
+    participant ID as ImagePreviewDialog
+    participant BD as BatchSuffixDialog
+    participant AA as useAppState.actions
+    participant ZS as zipService
+    participant FT as fsTree
+    participant DB as dbService
+    participant RD as workspaceReducer
+
+    Note over U,RD: ① R2a manifest 编辑保存链路
+    U->>FE: 点击 manifest.json（basename 大小写不敏感）
+    FE->>FT: readBlobText(node.data) 取全文（不截断）
+    FE->>ED: 弹窗载入 initialText
+    U->>ED: 编辑后点保存
+    ED->>AA: writeManifest(modId, nodeId, text)
+    AA->>AA: 取 mod / findNode 校验
+    AA->>ZS: parseManifestText(text)
+    alt JSON 非法 / 数组 / null
+        ZS-->>AA: {ok:false, reason}
+        AA-->>ED: {ok:false, message}
+        ED->>U: 就地报错，原文保留、弹窗不关
+    else 合法
+        ZS-->>AA: {ok:true, manifest}
+        AA->>FT: writeTextToNode(tree, nodeId, new Blob)
+        AA->>AA: 同步字段 + 清缓存 + 标脏 + originalName O1-O3
+        AA->>DB: await saveMod(nextMod)
+        alt 保存失败
+            DB-->>AA: reject
+            AA-->>ED: {ok:false, SAVE_FAILED}
+            ED->>U: 就地提示，文本保留可重试
+        else 成功
+            DB-->>AA: resolved
+            AA->>RD: dispatch REPLACE_LOCAL_MOD
+            AA-->>ED: {ok:true, mod}
+            ED->>FE: 关闭弹窗并刷新卡片/打包源
+        end
+    end
+
+    Note over U,DB: ② R4a 译文写入 / 还原原名链路
+    U->>MC: 翻译名称 → 得到 nameTranslated（会话态）
+    U->>MC: 点「写入本地」并二次确认
+    MC->>ZS: findManifestPath(fileTree) → nodeId
+    MC->>FT: readBlobText → 原文
+    MC->>ZS: patchManifestName(原文, nameTranslated)
+    MC->>AA: writeManifest(mod.id, nodeId, 新文本)
+    AA->>AA: O1 自动存 originalName=旧 name；await saveMod → dispatch
+    alt 成功
+        AA-->>MC: {ok:true}
+        MC->>MC: 清空 nameTranslated；显示来自 mod.name
+        MC->>U: Toast 成功 + 「原名」行 + 「还原原名」
+    else 失败
+        AA-->>MC: {ok:false, message}
+        MC->>U: Toast 原因，译文预览保留可重试
+    end
+    Note over MC,AA: 还原原名 = patchManifestName(原文, originalName) → writeManifest → O2 清空字段
+
+    Note over LM,BD: ③ R4b 批量追加名称后缀链路
+    U->>LM: 更多操作 →「批量追加名称后缀」
+    LM->>LL: onBatchAppendSuffix()
+    LL->>BD: 弹窗（mods / total=N）
+    U->>BD: 输入后缀 → 实时显示预计跳过 M
+    BD->>U: window.confirm 二次确认
+    BD->>AA: appendNameSuffixToAll(suffix)
+    loop 每个 mod（try/catch 隔离）
+        AA->>AA: trim 空 → 直接返回全 0
+        alt 已 endsWith(trimmed)
+            AA->>AA: skipped++（幂等）
+        else 需写入
+            AA->>ZS: findManifestPath + patchManifestName(`${name.trim()} ${trimmed}`)
+            AA->>AA: writeManifest(mod.id, nodeId, text)
+            alt ok
+                AA->>AA: updated++
+            else 失败
+                AA->>AA: failed++ 继续下一个
+            end
+        end
+    end
+    AA-->>BD: {total, updated, skipped, failed}
+    BD->>U: Toast「已更新 X 个，跳过 Y 个（其中失败 Z 个）」
+
+    Note over U,ID: ④ R2b 图片预览链路
+    U->>FE: 点击图片文件
+    FE->>FT: isImageFile(name, mime) 双判
+    FT-->>FE: true
+    FE->>ID: 弹窗 {title, node}
+    ID->>ID: createObjectURL → img(object-fit:contain)
+    ID->>U: 图片在上，下载/删除/关闭在下
+    U->>ID: 关闭或卸载 → revokeObjectURL
+    Note over FE: 非图片二进制保持原「不提供在线编辑」分支

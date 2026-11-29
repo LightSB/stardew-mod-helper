@@ -1,0 +1,331 @@
+/** 【v4】工作区专属领域类型：层级文件树（Blob 字节）＋ IndexedDB 持久化契约。 */
+
+/** 【重构 S1】层级文件树节点；data 用 Blob（Q1），nodeId 稳定、name 仅当前层级。 */
+export interface FSTreeNode {
+  /** 稳定唯一 id（crypto.randomUUID 兜底）；增删改名定位用，绝不随改名变化 */
+  nodeId: string;
+  /** 文件名或文件夹名，仅当前层级，不含路径分隔符 */
+  name: string;
+  kind: 'dir' | 'file';
+  /** 仅 dir 有；file 为 [] */
+  children: FSTreeNode[];
+  /** 仅 file 有：字节 Blob；打包前 await blob.arrayBuffer() */
+  data?: Blob;
+  /** file 字节数；dir 恒为 0（汇总由 computeStats 现场算） */
+  size: number;
+  /** 由扩展名推断，供 textPreview 判断，如 application/json */
+  mime?: string;
+}
+
+/** 扁平文件项：zip 解压 → 建树的中间结构。 */
+export interface FlatFileItem {
+  /** 相对模组根、'/' 分隔、无前导 './' */
+  path: string;
+  blob: Blob;
+  mime?: string;
+}
+
+/** SMAPI manifest.json 解析后的归一化结构（键名按 lowercase 匹配后填入）。 */
+export interface Manifest {
+  Name: string;
+  Author: string;
+  Version: string;
+  Description: string;
+  UpdateKeys: string[];
+  UniqueID: string;
+}
+
+/** 【修改 R39/R60】manifest 解析结果：保留 manifest/reason，新增查找元数据 */
+export interface ManifestParseResult {
+  manifest: Manifest | null;
+  reason?: string;
+  /** 找到的 manifest 相对模组根路径，'/' 分隔；根层为 'manifest.json'；未找到为 '' */
+  foundPath?: string;
+  /** 相对模组根的深度，根层为 0；未找到为 -1 */
+  depth?: number;
+}
+
+/** 【新增 R60】findManifestPath 的纯函数返回契约（不读 Blob） */
+export interface ManifestLookup {
+  /** 命中的文件节点；未找到为 null */
+  node: FSTreeNode | null;
+  /** 相对模组根路径，'/' 分隔；根层为 'manifest.json'；未找到为 '' */
+  foundPath: string;
+  /** 根层=0；未找到为 -1 */
+  depth: number;
+}
+
+/** 【新增 R70】单个 manifest.json 的全局定位结果（zip 内完整路径）。 */
+export interface ManifestLocation {
+  /** zip 内完整路径，大小写原样，如 'Mods/CP/manifest.json' */
+  manifestPath: string;
+  /** 所在文件夹相对 zip 根路径，如 'Mods/CP'；根层为 '' */
+  folderPath: string;
+  /** 末级文件夹名（Q10），如 'CP'；用于 LocalMod.rootFolder 与打包目录名 */
+  rootFolder: string;
+  /** 该 manifest 所在文件夹的完整 zip 相对路径（供分组） */
+  groupPath: string;
+  /** 解析后的 manifest */
+  manifest: Manifest;
+}
+
+/** 【新增 R70/Q12】父文件夹 → 子模组 id 列表。 */
+export interface ManifestGroup {
+  /** 父文件夹相对路径；'' 表示 zip 根 */
+  parentPath: string;
+  parentName: string;
+  childIds: string[];
+}
+
+/** 【收敛 Q9/R69】只有两态；"检测中"仍由 checkingIds 表达，不污染此联合类型。 */
+export type UpdateStatus = 'latest' | 'outdated';
+
+/** 本地模组来源。 */
+export type ModSource = 'folder-zip' | 'single-zip';
+
+/** 线上最新主文件信息（只来自 files.json，绝不来自 download_link.json）。 */
+export interface UpdateInfo {
+  modId: number;
+  version: string;
+  /** ISO 8601 UTC */
+  uploadedAt: string;
+  fileId: number;
+}
+
+/** 【重构+扩展】本地模组（上传解压后生成，完整持久化到 IndexedDB）。 */
+export interface LocalMod {
+  /** 上传时生成的本地唯一标识（UUID）；用于勾选、定位、检测回调 */
+  id: string;
+  /** manifest.Name ?? rootFolder ?? zip 文件名（Q7 兜底顺序展示用） */
+  name: string;
+  author: string;
+  version: string;
+  description: string;
+  /** 原始解析对象；无 / 解析失败为 null（R39 判定依据） */
+  manifest: Manifest | null;
+  /** 原始 UpdateKeys，保留 'Nexus:2400@X' 原样，仅供卡片展示 */
+  updateKeys: string[];
+  /** 去 @子键、仅 Nexus: 前缀、数字校验后去重的 modId（供检测与跳转） */
+  nexusModIds: number[];
+  /** 【换类型】FSTreeNode[] 层级树，data 为 Blob */
+  fileTree: FSTreeNode[];
+  fileCount: number;
+  /** 总字节数，卡片展示与大小提示 */
+  totalSize: number;
+  /** zip 内顶层文件夹名；无文件夹时为 ''（Q7 一级优先来源） */
+  rootFolder: string;
+  source: ModSource;
+  /** manifest.UniqueID，去重提示用，可空 */
+  uniqueId: string;
+  /** 【v8 需求E】对应 N 网 gameId（缺省用 APP_CONFIG.gameId=1303） */
+  gameId?: number;
+  updateStatus: UpdateStatus;
+  updateInfo: UpdateInfo | null;
+  /** 兼容字段（Q9）：语义改为「温和降级注记」；正常检测为 ''，服务层与 note 同步写入 */
+  checkError: string;
+  /** 【新增 R69】温和降级注记；UI 优先读 note ?? checkError */
+  note?: string;
+  /** 【新增 R69】是否走了降级分支（files 空/失败/无 modId/版本不可比） */
+  degraded?: boolean;
+  /** 【新增 R70/Q12】zip 内父文件夹相对路径；空/未定义=无分组 */
+  groupPath?: string;
+  /** ISO 8601 UTC；null 表示未检测。缓存判定基准（Q8 10min） */
+  lastCheckedAt: string | null;
+  /** 加入本地库时间（ISO 8601 UTC），时间兜底检测的首次基准 */
+  addedAt: string;
+  /** 【新增 R60】识别到 manifest 的路径；未识别为 ''。仅展示用，不参与打包语义 */
+  manifestFoundPath?: string;
+  /** 【新增 R60】识别深度；未识别为 -1 */
+  manifestDepth?: number;
+  /**
+   * 【新增 R64/Q8】本会话内的中文名展示值。
+   * ⚠️ 会话态：由 LocalModCard 局部 useState 维护；禁止 dispatch REPLACE_LOCAL_MOD，
+   * 禁止把它传给 dbService.saveMod / 写 localStorage / 写回 manifest。
+   */
+  nameTranslated?: string;
+  /**
+   * 【v12/R4a】改写名称前的最初名字；仅本地展示「原名」/「还原原名」，永不写入 manifest。
+   * 由 writeManifest 按 O1–O3 规则自动维护，其他写入路径不得触碰。
+   */
+  originalName?: string;
+  // 注意：勾选态只存 AppState.selectedPackIds，不在模组上重复维护（单一数据源）
+}
+
+/** 【v12/R2a】writeManifest 的五类失败原因；失败时既不 dispatch 也不落库。 */
+export type WriteManifestReason =
+  | 'MOD_NOT_FOUND'
+  | 'MANIFEST_NODE_NOT_FOUND'
+  | 'INVALID_JSON'
+  | 'NOT_JSON_OBJECT'
+  | 'SAVE_FAILED';
+
+/** 【v12/R2a】统一写入口的结构化结果；由调用方决定展示位置，入口本身不 toast。 */
+export type WriteManifestResult =
+  | { ok: true; mod: LocalMod }
+  | { ok: false; reason: WriteManifestReason; message: string };
+
+/**
+ * 【v17】通用文本文件写入口的失败原因。
+ * 与 writeManifest 的 reason 刻意分开：普通 json 只要求 JSON.parse 成功，不套「必须是对象」限制。
+ */
+export type WriteTextFileReason =
+  | 'MOD_NOT_FOUND'
+  | 'NODE_NOT_FOUND'
+  | 'INVALID_JSON'
+  | 'SAVE_FAILED';
+
+/** 【v17】通用文本写入结果；失败不 dispatch、不落库、不 toast，由调用方展示。 */
+export type WriteTextFileResult =
+  | { ok: true; mod: LocalMod }
+  | { ok: false; reason: WriteTextFileReason; message: string };
+
+/** 【v12/R4b】批量追加后缀汇总；Y = skipped + failed。 */
+export interface BatchSuffixSummary {
+  /** 全部本地模组总数 */
+  total: number;
+  /** 成功写入并落库 */
+  updated: number;
+  /** 幂等跳过 */
+  skipped: number;
+  /** 缺 manifest / JSON 非法 / 保存失败 */
+  failed: number;
+}
+
+/**
+ * 【v12/R2a】manifest 文本解析契约；二态形状保持不变。
+ * 【v18】合法性唯一判定源下沉到 utils/manifestJsonc.parseJsoncManifest，
+ * parseManifestText 仅做二态映射，reason 枚举与旧调用方零变化。
+ */
+export type ManifestTextParse =
+  | { ok: true; manifest: Manifest }
+  | { ok: false; reason: 'INVALID_JSON' | 'NOT_JSON_OBJECT' };
+
+/**
+ * 【v18/R2-a】结构化错误详情；由扫描器坐标体系计算，绝不来自原生 error.message。
+ * 无法定位时省略 line / column / excerpt，只保留必填的中文 hint。
+ */
+export interface ManifestIssueDetail {
+  /** 1-based 行号；无法定位时省略 */
+  line?: number;
+  /** 1-based 列号；无法定位时省略 */
+  column?: number;
+  /** 出错行整行（超长 ±120 截断）；无法定位时省略 */
+  excerpt?: string;
+  /** 必填中文提示，统一以 'manifest.json ' 开头 */
+  hint: string;
+}
+
+/**
+ * 【v16/R2】单条解析失败明细；folderPath/path 为可选，向后兼容既有 `{ name, reason }` 字面量。
+ * 仅 zip 内单模组 slice 失败时带路径；整包级失败不伪造路径。
+ */
+export interface SkippedItem {
+  /** 展示名：末级文件夹名 rootFolder || zip 文件名（保持 v15 口径） */
+  name: string;
+  /** 失败原因：v18 起为全中文概述（可定位时含行列），不再直取原生英文消息 */
+  reason: string;
+  /** 模组文件夹相对 zip 根路径；整包级失败为 undefined */
+  folderPath?: string;
+  /** 失败文件在 zip 内的完整路径；整包级失败为 undefined */
+  path?: string;
+  /** 【v18 新增，可选】结构化定位详情；无 detail 时不写该键，旧数据天然兼容 */
+  issueDetail?: ManifestIssueDetail;
+}
+
+/** 单次上传的解析产出；坏包隔离到 skipped，不阻断其他文件。 */
+export interface ModParseOutcome {
+  mods: LocalMod[];
+  skipped: SkippedItem[];
+  /** UniqueID 或名称疑似重复的名字，供 UI Toast「检测到 N 个可能重复的模组」 */
+  duplicateNames: string[];
+  /** 【新增 R47】识别到的模组根文件夹列表（末级名） */
+  recognizedFolders: string[];
+  /** 【新增 R70】分组信息，供展开 UI；childIds 为 LocalMod.id */
+  groups: ManifestGroup[];
+}
+
+/** 更新检测的单条结果（service 内部吞异常后返回，便于失败隔离）。 */
+export interface UpdateDetectionResult {
+  /** 仅 'latest' | 'outdated' */
+  status: UpdateStatus;
+  updateInfo: UpdateInfo | null;
+  /**
+   * 兼容字段（Q9）：保留以过 tsc / reducer / 旧持久化，语义改为「温和降级注记」。
+   * 正常检测为 ''；降级时为温和文案。服务层始终与 note 同步写入。
+   */
+  checkError: string;
+  /** 【新增 R69】语义字段：温和降级注记；UI 优先读 note ?? checkError */
+  note?: string;
+  /** 【新增 R69】是否走了降级分支（files 空/失败/无 modId/版本不可比） */
+  degraded?: boolean;
+}
+
+/** 【新增 R48/Q8】模组库搜索状态（纯本地，零网络）。 */
+export interface LibrarySearchState {
+  query: string;
+}
+
+/** 【新增 R50】文件浏览器导航状态（提升到 useAppState）。 */
+export interface ExplorerState {
+  /** 正在浏览的本地模组 id；null 表示未进入 */
+  modId: string | null;
+  /** 从模组根开始的 nodeId 路径；[] 表示当前在模组根 */
+  path: string[];
+}
+
+/** 统一进度载荷；上传/解压/manifest/检测/打包共用。 */
+export type ProgressPhase = 'reading' | 'unzip' | 'manifest' | 'checking' | 'packing' | 'done';
+export interface ProgressInfo {
+  phase: ProgressPhase;
+  current: number;
+  total: number;
+  message?: string;
+  /** 完成阶段可选的自定义右侧文案（如「35 个模组」）；不传则仍显示 current/total · percent。 */
+  resultText?: string;
+}
+export type ProgressCallback = (progress: ProgressInfo) => void;
+export type ProgressTarget = 'upload' | 'pack';
+
+/** 【重组】工作区状态切片 = AppState 中 v4 工作区字段的契约。 */
+/** 【v23】本地库排序模式：四态轮换，单一来源为 utils/librarySort.ts。 */
+export type SortMode = 'name' | 'status' | 'folder' | 'modId';
+
+/** 【v23】文件夹树展开模式；手动覆盖优先于该模式。 */
+export type FolderExpandMode = 'default' | 'all' | 'none';
+
+/**
+ * 【v23/v35】文件夹树 UI 会话态：第四套勾选命名空间，绝不触碰打包 / 下载页 / 待更新勾选。
+ * 【v35】expandMode / expandedOverrides 持久化到 localStorage（key: sdmh.folderExpandUi）；
+ * checkedFolderKeys 仍是纯会话态，重开 / 水合一律清空。
+ */
+export interface FolderTreeUiState {
+  /** 节点 key：'folder:<normalized-path>' 或 'folder:@ungrouped'；永不持久化 */
+  checkedFolderKeys: string[];
+  /** 全局展开模式；持久化（三态白名单） */
+  expandMode: FolderExpandMode;
+  /** 单节点手动覆盖；优先于 expandMode；持久化（只保留 string key + boolean value） */
+  expandedOverrides: Record<string, boolean>;
+}
+
+export interface WorkspaceState {
+  localMods: LocalMod[];
+  selectedPackIds: string[];
+  /** 【v21】待更新勾选（LocalMod.id UUID）；会话内存，绝不持久化。 */
+  selectedUpdateIds: string[];
+  /** 【v23】本地库排序模式；会话内存，检测有 outdated 时自动切 'status'。 */
+  librarySort: SortMode;
+  /** 【v23】文件夹树勾选/折叠会话态；会话内存，绝不持久化。 */
+  folderTreeUi: FolderTreeUiState;
+  librarySearch: LibrarySearchState;
+  explorer: ExplorerState;
+  checkingIds: string[];
+  uploadProgress: ProgressInfo | null;
+  packProgress: ProgressInfo | null;
+  libraryHydrated: boolean;
+  /** 【v15/R1】本地库浏览位置；会话内存，绝不持久化 */
+  libraryScrollY: number;
+  /** 【v15/R1-d】搜索页浏览位置；会话内存，绝不持久化 */
+  librarySearchScrollY: number;
+  /** 【v16/R2】最近一次上传的解析失败清单；纯会话内存，绝不持久化 */
+  lastParseIssues: SkippedItem[];
+}

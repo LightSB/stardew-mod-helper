@@ -1,0 +1,28 @@
+%% v21 流程二：点标题选中 → 复制已选链接
+sequenceDiagram
+    participant U as 用户
+    participant M as ModCard (h3>button)
+    participant F as FloatingSelectionMenu
+    participant A as useAppState
+    participant R as workspaceReducer
+    participant K as selectionKeys
+    participant P as Portal(document.body)
+    participant T as Toast
+
+    U->>M: 点击标题（非「N 网 ↗」）
+    M->>A: toggleModSelect(modId)
+    A->>R: TOGGLE_MOD_SELECT(modId)
+    R-->>M: selectedPackIds 含 mod:{id}
+    M->>M: aria-pressed=true + 选中高亮/✓
+    U->>F: 点击右侧悬浮按钮「复制已选链接」
+    F->>P: createPortal(菜单, body)
+    F->>F: updatePosition(): right+safe-area, top clamp
+    F-->>U: 展开菜单（全选 / 取消全选 / 复制已选链接）
+    U->>F: 点击「复制已选链接」
+    F->>A: copySelectedModLinks()
+    A->>K: splitSelection(selectedPackIds).modIds
+    K-->>A: number[] modIds
+    A->>A: copyText(modIds.map(apiPath.modPage).join('\n'))
+    A->>T: "已复制 N 条主页链接"
+    F->>F: setOpen(false)
+    Note over F: 外部 mousedown/click 与 Esc 同样关闭菜单

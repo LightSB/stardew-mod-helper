@@ -1,0 +1,98 @@
+classDiagram
+    class LocalMod {
+        +string id
+        +string name
+        +UpdateStatus updateStatus
+        +LocalSyncStatus syncStatus
+        +number[] nexusModIds
+        +FSTreeNode[] fileTree
+    }
+    class NormalizeLocalMod {
+        <<module utils>>
+        +normalizeUpdateStatus(v: unknown) UpdateStatus
+        +normalizeSyncStatus(v: unknown) LocalSyncStatus
+        +normalizeLocalMod(raw: unknown) LocalMod
+    }
+    class DbService {
+        <<service>>
+        +loadAllMods() Promise~LocalMod[]~
+    }
+    class LocalModCard {
+        <<component>>
+        -statusMeta
+        -syncMeta
+        +render()
+    }
+    NormalizeLocalMod ..> LocalMod : produces
+    DbService ..> NormalizeLocalMod : map(getAll)
+    LocalModCard ..> LocalMod : reads (?? fallback)
+
+    class Mod {
+        +string name
+        +NexusAuthor[] authors
+        +string description
+        +string picture_url
+        +string uploaded_by
+    }
+    class ModImage {
+        +string url
+        +string description
+        +number id
+    }
+    class ParsedMod {
+        +Mod meta
+        +string fullDescription
+        +string aboutModDescription
+        +ModImage[] images
+        +RequirementsInfo requirementsInfo
+    }
+    class AboutMod {
+        <<module utils>>
+        +extractAboutModDescription(description: string) string
+    }
+    class ModParser {
+        <<service>>
+        +buildParsedMod(id, meta, files, images?) ParsedMod
+    }
+    class NexusApi {
+        <<service>>
+        +fetchModInfo(id, key) Promise~Mod~
+        +fetchFiles(id, key) Promise~ModFile[]~
+        +fetchModImages(id, key) Promise~ModImage[]~
+    }
+    Mod "1" --> "0..*" ModImage : pictures
+    ModParser ..> Mod : meta
+    ModParser ..> AboutMod : uses
+    ModParser ..> ParsedMod : builds
+    NexusApi ..> ModImage : returns[]
+
+    class RequirementsTable {
+        <<module utils>>
+        +parseRequirementsTable(description: string) RequirementTableRow[]
+    }
+    class PrecisePrerequisites {
+        <<module utils>>
+        +extractPrecisePrerequisites(description, db?) PrecisePrerequisite[]
+    }
+    class Format {
+        <<module utils>>
+        +formatAuthors(authors) string
+        +formatModAuthor(authors, uploadedBy?) string
+    }
+    RequirementsTable ..> PrecisePrerequisites : merged into
+    Format ..> ModCard : author display
+
+    class ModImageGallery {
+        <<component>>
+        -number index
+        +go(delta) void
+        +onOpen(url) void
+    }
+    class ModImageLightbox {
+        <<component>>
+        +imageUrl
+        +downloadImageByUrl(url, name) Promise
+    }
+    ModImageGallery --> ModImageLightbox : opens
+    ModCard --> ModImageGallery : embeds
+    ModCard --> Format : renders author

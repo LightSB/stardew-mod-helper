@@ -1,0 +1,209 @@
+%% ============================================================
+%% v5 增量时序图（5 段）：R57 / R58 / R59 / R60 / R61 / R62 / R64
+%% 配套文档：docs/DESIGN-v5.md
+%% ============================================================
+
+%% ① 粘贴 Key → 700ms 防抖自动校验（R57）
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant KP as ApiKeyPanel
+    participant DB as useDebouncedCallback
+    participant ST as AppStore(useAppState)
+    participant API as NexusApiClient
+    participant NX as Nexus API
+    participant LS as localStorage
+
+    U->>KP: 粘贴/输入 Key
+    KP->>ST: setKey(value) → localStorage
+    alt trimmed 为空
+        KP->>DB: cancel()；validatedKeyRef=''
+        Note right of KP: 不发请求
+    else trimmed 非空
+        KP->>DB: invoke(trimmed)
+        Note right of DB: clearTimeout 上一个计时器，重排 700ms
+        DB->>KP: 到点回调
+        alt trimmed === validatedKeyRef.current
+            KP-->>KP: 跳过，不重复请求
+        else 新 key
+            KP->>KP: validatedKeyRef.current = trimmed
+            KP->>ST: validate()
+            ST->>ST: SET_KEY_STATUS(checking, '正在识别…')
+            ST->>API: validateKey(key)
+            API->>NX: GET /users/validate.json (apikey 头)
+            NX-->>API: ValidateResponse
+            API-->>ST: KeyValidationResult
+            ST->>ST: SET_KEY_STATUS(valid/invalid, ...)
+            ST-->>KP: 状态行「有效/Premium/Key 无效」；checking 态显示「识别中」
+        end
+    end
+    U->>KP: 点「清除密钥」
+    KP->>DB: cancel()；validatedKeyRef=''
+    KP->>ST: clearKey() → removeStoredKey
+    Note over KP,DB: 组件卸载时 useEffect cleanup 再 cancel() 一次，零计时器泄漏
+
+%% ② 加载模组 → 解析 Requirements/Notes → 说明翻译三态（R58/R59）
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant DI as ModIdInput
+    participant ST as AppStore
+    participant API as NexusApiClient
+    participant MP as modParser
+    participant RU as utils/requirements
+    participant NX as Nexus API
+    participant MC as ModCard
+    participant TS as translationService
+    participant TL as MyMemory
+    participant TT as Toast
+
+    U->>DI: 粘贴 ID → resolveMods()
+    ST->>API: fetchModInfo + fetchFiles (apikey 头)
+    API->>NX: GET mods/{id}.json + files.json
+    NX-->>API: Mod + ModFile[]
+    API-->>ST: Mod + ModFile[]
+    ST->>MP: buildParsedMod(id, meta, files)
+    MP->>MP: fullDescription = stripBBCode(meta.description) 全文
+    MP->>RU: parseRequirementsInfo(meta.description)
+    RU->>RU: extractRequirements（标题识别→下一标题截断→条目化→modId）
+    RU->>RU: extractNotes（Q4：Notes 链接同样可点击）
+    RU-->>MP: RequirementsInfo{source:'nexus-description'}
+    MP->>MP: prerequisites = 兼容投影(requirementsInfo)（不调 detectPrerequisites）
+    MP-->>ST: ParsedMod{requirementsInfo, fullDescription, plainSummary}
+    ST-->>MC: 渲染卡片（说明区读 fullDescription，可滚动；前置读 requirementsInfo）
+
+    U->>MC: 点「在线翻译」
+    MC->>MC: mode='online', loading=true
+    MC->>TS: translateText(fullDescription, 'zh-CN')
+    TS->>TS: splitSegments → 段级缓存命中过滤 → 串行 + 超时
+    loop 每个未命中分段
+        TS->>TL: GET /get?q=<段>&langpair=en|zh-CN（仅文本）
+        alt 成功
+            TL-->>TS: responseData.translatedText
+            TS->>TS: 写段级内存缓存
+        else 配额/限流/网络/解析失败
+            TL-->>TS: 错误响应或超时
+            TS-->>MC: throw TranslationError(code)
+        end
+    end
+    alt 全部成功
+        TS-->>MC: TranslationResult{text,segments,...}
+        MC->>MC: translatedText=text, mode='online', loading=false → 显示译文
+    else 任一分段失败
+        TS-->>MC: TranslationError
+        MC->>TT: translationErrorMessage(err)（Toast）
+        MC->>MC: iosHint=true 高亮「iOS 翻译」；mode 保持 'original'，原文不清空
+    end
+
+    U->>MC: 点「iOS 翻译」
+    MC->>MC: mode='ios'
+    MC->>MC: copyText(fullDescription)（原生剪贴板）
+    MC-->>U: 选中区 +「长按选中下方文字 → 翻译（iOS 系统翻译）」引导
+    U->>MC: 点「原文」
+    MC->>MC: mode='original' → 显示 fullDescription
+
+%% ③ 上传 zip → 递归 manifest → 更新检测（R60/R61）
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant UZ as UploadZone
+    participant ST as AppStore
+    participant ZS as zipService
+    participant FT as fsTree
+    participant DB as dbService
+    participant LMC as LocalModCard
+    participant US as updateService
+    participant API as NexusApiClient
+    participant NX as Nexus API(files.json only)
+
+    U->>UZ: 上传 folder-zip / 单包 zip
+    UZ->>ST: uploadFolderZip(file) / uploadSingleZips(files)
+    ST->>ZS: parseModsZip(file, mode, onProgress)
+    ZS->>ZS: JSZip.loadAsync → 按顶层目录拆根（跳系统目录）
+    ZS->>FT: buildTreeFromEntries → FSTreeNode[]（含子目录层级）
+    ZS->>ZS: findManifestPath(tree, APP_CONFIG.manifest.maxDepth)
+    Note right of ZS: BFS 根优先，深≤3，多候选取最浅+路径最短
+    alt 找到 manifest
+        ZS->>ZS: 解码 JSON → parseManifestObject → foundPath/depth
+    else 未找到
+        ZS->>ZS: manifest=null, reason=未找到有效的 manifest.json, depth=-1
+    end
+    ZS-->>ST: ModParseOutcome{mods(manifestFoundPath/manifestDepth), skipped,...}
+    ST->>DB: saveMod × N（Blob 结构化克隆，语义不变）
+    ST-->>UZ: Toast「已识别 manifest：{Name} v{Version}（于 {foundPath}）」/「未找到 manifest（已查找根目录及子目录），名称以文件夹名代替，无法自动检测更新」
+    UZ-->>U: 解析摘要行同步显示识别到/未识别到
+    LMC-->>U: 卡片显示 manifestFoundPath（子目录找到时附路径）
+
+    U->>LMC: 点「更新检测」
+    LMC->>ST: checkOneUpdate(id) / checkUpdates()
+    ST->>US: detectModUpdate(mod, apiKey)
+    alt manifest=null 或 Nexus 键为空
+        US-->>ST: unknown + UPDATE_MESSAGES.noManifest（不发请求）
+    else 有 Nexus id
+        loop 每个 modId（串行）
+            US->>API: fetchFiles(modId, apiKey)
+            API->>NX: GET .../files.json（绝无 download_link.json）
+            NX-->>API: ModFile[]
+            API-->>US: ModFile[]
+            US->>US: pickLatestFile: primary → Main/Update+时间 → 首项
+        end
+        alt files 全空
+            US-->>ST: unknown + UPDATE_MESSAGES.noFiles
+        else 网络/401/429
+            US-->>ST: unknown + formatError(err)
+        else 有文件
+            US->>US: decideUpdateStatus（版本优先/时间兜底/本地高不提示）
+            US-->>ST: latest「已是最新版」/ outdated「有新版本 vX」
+        end
+    end
+    ST->>DB: saveMod（写回检测结果，语义不变）
+    ST-->>LMC: 徽标刷新
+
+%% ④ 翻译本地模组名称（R64）
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant LMC as LocalModCard
+    participant TS as translationService
+    participant TT as Toast
+    participant DB as dbService
+
+    U->>LMC: 点「翻译名称」
+    alt mod.name 为空 / 已含中文（/[\u4e00-\u9fa5]/ 命中）
+        LMC-->>U: 跳过请求，保持原文
+    else 需要翻译
+        LMC->>LMC: translating=true
+        LMC->>TS: translateText(mod.name, 'zh-CN')
+        alt 成功
+            TS-->>LMC: TranslationResult{text}
+            LMC->>LMC: nameTranslated=text（局部 useState），显示「📁 中文名」
+            LMC-->>U: 再点按钮切回原文（两态切换）
+        else TranslationError
+            TS-->>LMC: code
+            LMC->>TT: translationErrorMessage(err)
+            LMC->>LMC: iosHint=true；显示「复制名称」+ 长按选中 → iOS 系统翻译引导
+            LMC->>LMC: copyText(mod.name)
+        end
+    end
+    Note over LMC,DB: 全程不 dispatch、不 REPLACE_LOCAL_MOD、不 saveMod、不写 manifest / localStorage；刷新后译文自然失效
+
+%% ⑤ 删除历史 Tab（R62，零残留）
+sequenceDiagram
+    autonumber
+    participant E as 工程师
+    participant TB as TabBar.tsx
+    participant AP as App.tsx
+    participant DM as types/domain.ts
+    participant HS as HistoryPanel.tsx
+    participant DL as 数据层(保留)
+    participant CI as npm run build / grep
+
+    E->>TB: 删 {key:'history'} 项 + TabIcon history 分支（3→2，flex-1 均分）
+    E->>AP: 删 HistoryPanel import + <HistoryPanel/> 分支，三元收敛为二元
+    E->>DM: TabKey 改为 'download' | 'workspace'
+    E->>HS: 删除文件
+    E->>DL: 【不动】state.history / ADD_HISTORY / CLEAR_HISTORY / utils/history.ts / storageKeys.history / exportService 历史导出
+    E->>CI: grep 'HistoryPanel|setTab(''history'')|key: ''history''|TabKey.*history' → 0
+    E->>CI: npm run build（tsc -b，noUnusedLocals/noUnusedParameters 通过）
+    E->>CI: 首屏仅「下载 / 工作区」两 Tab，切换与下载/工作区全流程回归
+    Note over DL: 下载仍写历史（只是无 UI 入口）；未来需要时可恢复 HistoryPanel 而不丢数据

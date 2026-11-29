@@ -1,0 +1,142 @@
+classDiagram
+    direction LR
+
+    class LocalMod {
+      +id: string
+      +name: string
+      +version: string
+      +manifest: Manifest|null
+      +nexusModIds: number[]
+      +fileTree: FSTreeNode[]
+      +rootFolder: string
+      +updateStatus: UpdateStatus
+      +checkError: string
+      +note?: string
+      +degraded?: boolean
+      +groupPath?: string
+      +lastCheckedAt: string|null
+    }
+    class Manifest {
+      +Name: string
+      +Version: string
+      +UpdateKeys: string[]
+      +UniqueID: string
+    }
+    class ModParseOutcome {
+      +mods: LocalMod[]
+      +skipped: SkipItem[]
+      +duplicateNames: string[]
+      +recognizedFolders: string[]
+      +groups: ManifestGroup[]
+    }
+    class ManifestLocation {
+      +manifestPath: string
+      +folderPath: string
+      +rootFolder: string
+      +groupPath: string
+      +manifest: Manifest
+    }
+    class ManifestGroup {
+      +parentPath: string
+      +parentName: string
+      +childIds: string[]
+    }
+    class PrecisePrerequisite {
+      +modId: number
+      +name: string
+      +url: string
+      +note?: string
+      +source: string
+    }
+    class KnownMod {
+      +modId: number|null
+      +name: string
+      +aliases: string[]
+      +note?: string
+      +isBaseline?: boolean
+    }
+    class UpdateDetectionResult {
+      +status: UpdateStatus
+      +updateInfo: UpdateInfo|null
+      +checkError: string
+      +note?: string
+      +degraded?: boolean
+    }
+    class SdvGlossaryEntry {
+      +en: string
+      +zh: string
+      +note?: string
+    }
+    class GitHubSettings {
+      +owner: string
+      +repo: string
+      +branch: string
+      +basePath: string
+      +status: string
+    }
+
+    class zipService {
+      <<module>>
+      +parseModsZip(file, mode, onProgress) ModParseOutcome
+      +findAllManifestLocations(entries) ManifestLocation[]
+      +splitTreeByManifests(items, locations) TreeSlice[]
+      +buildModFromLocation(loc, items, source) LocalMod
+      +findManifestPath(tree, maxDepth) ManifestLookup
+      +extractManifest(tree) ManifestParseResult
+      +buildTreeFromEntries(items, onProgress) FSTreeNode[]
+      +packTreeToZip(mods, onProgress) Blob
+    }
+    class updateService {
+      <<module>>
+      +extractNexusModIds(keys) number[]
+      +compareVersions(a, b) number
+      +pickLatestFile(files) ModFile
+      +decideUpdateStatus(local, latest, failedIds) UpdateDetectionResult
+      +detectModUpdate(local, apiKey) UpdateDetectionResult
+      +detectAllUpdates(mods, apiKey, onResult, force) Results
+    }
+    class precisePrerequisites {
+      <<module>>
+      +extractPrecisePrerequisites(desc, db) PrecisePrerequisite[]
+    }
+    class translationService {
+      <<module>>
+      +protectSdvTerms(text) ProtectedText
+      +applySdvGlossary(text, tokens?) string
+      +translateText(text, lang) TranslationResult
+      +translationErrorMessage(err) string
+    }
+    class useAppState {
+      <<react provider>>
+      +validate() Promise
+      -validateSilent(key) Promise
+      -validatedKeyRef: Ref~string~
+      -autoValidatedOnceRef: Ref~boolean~
+      -pushManifestToasts(mods, toast) void
+      +checkUpdates(force) Promise
+      +uploadFolderZip(file) Promise
+    }
+    class workspaceReducer {
+      <<module>>
+      +defaultGitHubSettings() GitHubSettings
+      +workspaceReducer(state, action) AppState
+    }
+
+    LocalMod "1" --> "0..1" Manifest : manifest
+    LocalMod "1" --> "*" PrecisePrerequisite : 派生
+    ModParseOutcome "1" --> "*" LocalMod : mods
+    ModParseOutcome "1" --> "*" ManifestGroup : groups
+    ManifestGroup "1" --> "*" LocalMod : childIds
+    ManifestLocation "1" --> "1" Manifest : manifest
+    zipService ..> ModParseOutcome : produces
+    zipService ..> ManifestLocation : finds
+    zipService ..> LocalMod : builds
+    updateService ..> UpdateDetectionResult : produces
+    updateService ..> LocalMod : reads
+    precisePrerequisites ..> PrecisePrerequisite : produces
+    precisePrerequisites ..> KnownMod : matches
+    translationService ..> SdvGlossaryEntry : uses
+    useAppState ..> updateService : calls
+    useAppState ..> zipService : calls
+    useAppState ..> workspaceReducer : dispatches
+    workspaceReducer ..> GitHubSettings : defaults
