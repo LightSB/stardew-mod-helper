@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * v34/R2 回归：大包导入 OOM 修复。
- *  1. 源码不再自己 arrayBuffer() 整包副本，改为 JSZip.loadAsync(file)；
+ *  1. 源码不再自己 arrayBuffer() 整包副本，改为 native 后端 withZipReader(file, ...)；
  *  2. manifest 预读一次写缓存，build 阶段复用，不再二次 blob→text→parse；
  *  3. 进度回调完整、正常包解析结果零变化、坏 manifest 失败隔离仍成立。
  */
@@ -44,10 +44,11 @@ async function zipToFile(entries: Record<string, string>, name = 'mods.zip'): Pr
 beforeEach(() => { probe.parseCalls.length = 0; });
 
 describe('v34/R2 · 去掉整包 arrayBuffer 副本', () => {
-  it('源码直接把 File 交给 JSZip，不再持有全量 buffer', () => {
+  it('源码直接把 File 交给 native 后端，不再持有全量 buffer', () => {
     const source = readFileSync(join(process.cwd(), 'src/services/zipService.ts'), 'utf-8');
     expect(source).not.toContain('await file.arrayBuffer()');
-    expect(source).toContain('JSZip.loadAsync(file)');
+    expect(source).not.toContain('JSZip.loadAsync(file)');
+    expect(source).toContain('withZipReader(file, async (zip) => {');
     expect(source).toContain('manifestCache.get(manifestItem.blob)');
     expect(source).toContain('items.length = 0');
   });

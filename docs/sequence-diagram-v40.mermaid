@@ -1,0 +1,108 @@
+sequenceDiagram
+  autonumber
+  actor U as 用户
+  participant UZ as UploadZone
+  participant S as useAppState
+  participant P as zipService（门面，签名冻结）
+  participant B as zipBackend（新增边界）
+  participant Z as zip.js native
+  participant D as IndexedDB
+
+  %% ==================== 导入：1GB+ 单包 ====================
+  rect rgb(235, 244, 255)
+  Note over U,D: 导入链路 parseModsZip(file, mode, onProgress)
+  U->>UZ: 选择 1GB+ 单个 zip
+  UZ->>S: uploadFolderZip(file) / uploadSingleZips([file])
+  S->>S: 大小阈值确认 + SET_UPLOAD_PROGRESS(reading)
+  S->>P: parseModsZip(file, mode, onProgress)
+  P->>S: onProgress reading 0/total=file.size「正在读取 zip 文件」
+  P->>B: withZipReader(file, callback)
+
+  B->>Z: new ZipReader(new BlobReader(file))
+  Note right of Z: Blob 按需范围读，压缩字节不进 JS 堆
+  B->>B: configureOnce(): maxWorkers=2, native 无 wasmURI
+  B-->>P: callback(ZipHandle)
+
+  P->>B: handle.listEntries()
+  B->>Z: getEntriesGenerator()
+  loop 每个中央目录条目
+    Z-->>B: {name, directory, uncompressedSize}
+    B->>B: 累加条目数/解压总量，超预算抛 ZipBudgetError
+  end
+  B-->>P: Map<归一化 path, 不透明 handle>
+  P->>S: onProgress reading file.size/total「读取完成」
+
+  P->>P: skeleton = 占位空 Blob[] + guessMime(path)
+  P->>P: findAllManifestLocations(skeleton) / splitTreeByManifests
+  P->>S: onProgress manifest 0/N「正在解析 manifest」
+
+  loop 每个 manifest 定位（仅极小文件）
+    P->>B: readBlob(handle)
+    B->>Z: entry.getData(new BlobWriter())
+    Z-->>B: Blob（Response.blob 流式落原生 Blob）
+    B-->>P: Blob
+    P->>P: parseJsoncManifest → manifestCache.set(blob, m)
+    Note right of P: 坏 manifest 不写缓存，留给 build 阶段抛错进 skipped
+  end
+
+  loop 每个分组 slice（逐组，不持有全包）
+    loop 组内认领条目
+      P->>B: readBlob(handle)
+      B->>Z: entry.getData(new BlobWriter())
+      Z-->>B: Blob
+      B-->>P: Blob
+      P->>P: items.push({path, blob, mime})
+      alt unzipCount % 20 == 0
+        P->>S: onProgress unzip「正在解压」
+      end
+    end
+    P->>P: buildModFromLocation（命中缓存，零二次解压）
+    alt 组装失败
+      P->>P: skipped.push(中文 reason / issueDetail)
+    end
+    P->>P: items.length=0; 释放预读 Blob
+    P->>S: onProgress manifest i/N
+  end
+  B->>Z: reader.close()（withZipReader finally）
+  P->>P: groups 聚合 + uniqueId/name 去重（口径不变）
+  P->>S: onProgress unzip total/total「解压完成」
+  P-->>S: ModParseOutcome {mods, skipped, groups...}
+
+  alt ZipBudgetError
+    P-->>S: skipped「压缩包超出限制：条目数或解压后总量过大」
+  else 其他解压错误/加密/损坏
+    P-->>S: skipped「无法解压：文件可能已加密或损坏」
+  end
+
+  loop 每个已解析包（逐包落库不变）
+    S->>S: analyzeModDedupe(workingMods, outcome.mods)
+    S->>D: deleteMod(old) / saveMod(winner)
+    S->>S: outcome.mods.length = 0
+  end
+  S->>S: SET_UPLOAD_PROGRESS done resultText「N 个模组」
+  S-->>U: 进度条 + toast
+  end
+
+  %% ==================== 导出：1GB+ 流式打包 ====================
+  rect rgb(238, 255, 238)
+  Note over S,U: 导出链路 packTreeToZip(mods, onProgress)
+  S->>P: packTreeToZip(selectedMods, onProgress)
+  P->>P: totalFiles 统计 + 重名 -2 后缀（不变）
+  P->>B: writeZip(items, onEntry)
+  B->>Z: new ZipWriter(new BlobWriter('application/zip'), {level:6})
+
+  loop 每个文件节点（遍历 fileTree）
+    B-->>P: onEntry(path)
+    P->>S: onProgress packing current/totalFiles「正在打包 X」
+    B->>Z: add(path, new BlobReader(blob), {level:6})
+    Note right of B: 不再 blobToBytes(node.data)，无整文件 Uint8Array
+  end
+
+  B->>Z: writer.close()
+  Z-->>B: Blob（流式，不驻留堆）
+  B-->>P: Blob
+  P->>S: onProgress packing 100/100「正在生成 zip」
+  P-->>S: Blob
+  S->>U: downloadBlobFile(blob, 'Mods.zip', 'application/zip')
+  S->>S: SET_PACK_PROGRESS done + 成功 toast
+  end

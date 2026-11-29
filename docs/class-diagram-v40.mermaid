@@ -1,0 +1,109 @@
+classDiagram
+  %% ===== 冻结门面：签名与行为不变 =====
+  class ZipService {
+    <<facade>>
+    +parseModsZip(file: File, mode: ZipMode, onProgress?: ProgressCallback) Promise~ModParseOutcome~
+    +packTreeToZip(mods: LocalMod[], onProgress?: ProgressCallback) Promise~Blob~
+    +buildModsZip(mods: LocalMod[], onProgress?: ProgressCallback) Promise~Blob~
+    +buildTreeFromEntries(items: FlatFileItem[], onProgress?: ProgressCallback) Promise~FSTreeNode[]~
+    +findManifestPath(fileTree: FSTreeNode[], maxDepth?: number) ManifestLookup
+    +extractManifest(fileTree: FSTreeNode[]) Promise~ManifestParseResult~
+    +parseManifestText(text: string) ManifestTextParse
+    +patchManifestName(text: string, name: string) string
+    +findAllManifestLocations(items: FlatFileItem[]) ManifestLocation[]
+    +splitTreeByManifests(items, locations) Slice[]
+    +buildModFromLocation(location, items, source) Promise~LocalMod~
+    +resolveModFolderName(mod: LocalMod) string
+  }
+
+  %% ===== 新增：唯一 zip.js 边界 =====
+  class ZipBackend {
+    <<module: zipBackend.ts>>
+    +configureOnce() void
+    +withZipReader(file: Blob, fn: (h: ZipHandle) Promise~T~) Promise~T~
+    +writeZip(items: Iterable~ZipWriteItem~, onEntry?: (path: string) void) Promise~Blob~
+  }
+  class ZipHandle {
+    +listEntries() AsyncGenerator~ZipEntryHandle~
+    +readBlob(handle: ZipEntryHandle) Promise~Blob~
+  }
+  class ZipEntryHandle {
+    <<opaque>>
+    +name: string
+    +directory: boolean
+    +uncompressedSize: number
+    +raw: unknown
+  }
+  class ZipWriteItem {
+    +path: string
+    +data: Blob
+  }
+  class ZipBudgetError {
+    +message: string
+  }
+  class ZipBudgets {
+    +MAX_ENTRIES: number
+    +MAX_TOTAL_UNCOMPRESSED: number
+    +MAX_ENTRY_UNCOMPRESSED: number
+    +maxWorkers: number
+  }
+
+  %% ===== 既有领域对象（不改） =====
+  class LiteFlatFileItem {
+    +path: string
+    +blob: Blob
+    +mime: string
+  }
+  class ManifestCache {
+    <<WeakMap~Blob,Manifest~>>
+    +get(blob) Manifest
+    +set(blob, manifest) void
+  }
+  class LocalMod {
+    +id: string
+    +name: string
+    +fileTree: FSTreeNode[]
+    +groupPath: string
+    +uniqueId: string
+  }
+  class ModParseOutcome {
+    +mods: LocalMod[]
+    +skipped: SkippedItem[]
+    +duplicateNames: string[]
+    +recognizedFolders: string[]
+    +groups: ModGroup[]
+  }
+  class UseAppState {
+    +uploadFolderZip(file) Promise~void~
+    +uploadSingleZips(files) Promise~void~
+    +downloadSelectedPack() Promise~void~
+  }
+  class ZipJsNative {
+    <<external: @zip.js/zip.js/index-native.js>>
+    +ZipReader
+    +BlobReader
+    +BlobWriter
+    +ZipWriter
+    +getEntriesGenerator()
+    +getData(writer)
+    +add(path, reader, options)
+  }
+  class JSZip {
+    <<external: devDependency only>>
+    +测试夹具与产物 oracle
+  }
+
+  %% ===== 关系 =====
+  ZipService --> ZipBackend : 唯一 I/O 出口，编排逻辑留在门面
+  ZipService --> ManifestCache : 预读命中，manifest 只解压一次
+  ZipService --> LiteFlatFileItem : skeleton / 逐组 items
+  ZipService --> ModParseOutcome : 返回
+  ModParseOutcome o-- LocalMod
+  ZipBackend --> ZipHandle : withZipReader 回调内有效
+  ZipBackend --> ZipWriteItem : 消费
+  ZipBackend ..> ZipBudgetError : throws（中文 message）
+  ZipBackend --> ZipBudgets : 枚举阶段校验
+  ZipHandle ..> ZipEntryHandle : yields（惰性）
+  ZipBackend --> ZipJsNative : 唯一 import 者
+  UseAppState --> ZipService : 公共 API 不变，零/最小改动
+  JSZip ..> ZipService : 仅测试构造输入，运行时无引用

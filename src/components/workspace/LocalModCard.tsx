@@ -19,6 +19,8 @@ interface LocalModCardProps {
   mod: LocalMod;
   /** 【v29】树内卡片所处层级；不传时保持原 app-card 外观，兼容树外调用。 */
   depth?: number;
+  /** 【v40】浏览来源：过滤态标记 search，关闭后回到过滤页原滚动位置；默认 library。 */
+  browseOrigin?: 'library' | 'search';
 }
 
 /**
@@ -26,7 +28,7 @@ interface LocalModCardProps {
  * R64/Q8：名称译文仅本会话局部 state，不 dispatch、不 saveMod、不写 manifest。
  * 勾选 / 翻译 / 检测 / 跳转 / 移除 handler 一律原样绑定；statusMeta 不白屏兜底保留。
  */
-export default function LocalModCard({ mod, depth }: LocalModCardProps) {
+export default function LocalModCard({ mod, depth, browseOrigin = 'library' }: LocalModCardProps) {
   const { state, actions } = useApp();
   const { pushToast } = useToast();
   const selected = state.selectedPackIds.includes(mod.id);
@@ -155,7 +157,7 @@ export default function LocalModCard({ mod, depth }: LocalModCardProps) {
         <button
           type="button"
           className="tap-target min-w-0 flex-1 rounded-xl px-2 py-1 text-left"
-          onClick={() => actions.openFolder(mod.id)}
+          onClick={() => actions.openFolder(mod.id, browseOrigin)}
           aria-label={`进入浏览 ${mod.name}`}
         >
           <span

@@ -676,7 +676,8 @@ describe('R1/R4b · LocalModLibrary 平铺与批量入口', () => {
     const rowSource = readFileSync(
       join(process.cwd(), 'src/components/workspace/FolderTreeNodeRow.tsx'), 'utf-8',
     );
-    expect(rowSource).toContain('<LocalModCard key={mod.id} mod={mod} depth={depth + 1} />');
+    expect(rowSource).toContain('<LocalModCard');
+    expect(rowSource).toContain('browseOrigin={browseOrigin}');
 
     mocks.state.localMods = [
       makeMod({ id: 'a', name: 'Alpha', updateStatus: 'latest' }),

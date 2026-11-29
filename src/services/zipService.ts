@@ -1,5 +1,12 @@
-import JSZip from 'jszip';
 import { APP_CONFIG } from '../config';
+import {
+  readBlob,
+  withZipReader,
+  writeZip,
+  ZipBudgetError,
+  type ZipEntryHandle,
+  type ZipWriteItem,
+} from './zipBackend';
 import type {
   FlatFileItem,
   FSTreeNode,
@@ -19,7 +26,7 @@ import {
   parseJsoncManifest,
   parseManifestObject as parseManifestObjectFromJsonc,
 } from '../utils/manifestJsonc';
-import { blobToBytes, buildTreeFromPaths, computeStats, guessMime, readBlobText } from '../utils/fsTree';
+import { buildTreeFromPaths, computeStats, guessMime, readBlobText } from '../utils/fsTree';
 import { extractNexusModIds } from './updateService';
 
 // v18：判定源下沉到 utils/manifestJsonc 后保持旧导入路径兼容。
@@ -32,6 +39,7 @@ const MANIFEST_NAME = /^manifest\.json$/i;
 /** 逐 slice catch：仅放行已知中文常量，其他一律中文兜底，绝不直取原生 error.message。 */
 const KNOWN_CHINESE_REASONS = new Set(['未找到 manifest.json']);
 const MANIFEST_FALLBACK_REASON = 'manifest.json 解析失败，请检查文件内容';
+const ZIP_BUDGET_REASON = '压缩包超出限制：条目数或解压后总量过大';
 
 /**
  * 【R70 / v34/R2】manifest 文本预读缓存：parseModsZip 阶段把每个 manifest blob 解析好放进 WeakMap，
@@ -274,14 +282,14 @@ export async function buildModFromLocation(
 }
 
 /**
- * 上传入口（R70 重写 / v38 OOM 修复）：File → JSZip.loadAsync → **只遍历目录**识别 manifest 分组
+ * 上传入口（R70 重写 / v38 OOM 修复 / v40 native 后端）：File → withZipReader → **只遍历目录**识别 manifest 分组
  * → 仅预读极小的 manifest.json → **逐组按需解压** → 逐模组组装 → 立即释放该组 Blob 引用 → 计算分组。
  *
  * 【v38 峰值内存修复】旧流程「先全量解压成 items → 再 splitTreeByManifests 出 slices」会让
  * items 与 slices 两层扁平清单同时持有全包 Blob（PNG/音频解压后常远大于压缩体积），是 iOS OOM 主因。
  * 新流程用极小的占位 Blob 构造 skeleton，完整复用 findAllManifestLocations / splitTreeByManifests
  * 的分组与父子归属口径（纯路径计算，零内容解压）；真实内容只在处理某一组时解压，峰值从
- * 「整包解压 Blob + items + slices」降为「JSZip 压缩字节 + 当前组 Blob」。
+ * 「整包解压 Blob + items + slices」降为「Blob 存储中的压缩数据 + 当前组 Blob」。
  *
  * 坏 manifest / 加密包进 skipped，已成功模组照常返回（失败隔离）；只读不改用户文件。
  * 进度阶段与文案、recognizedFolders / groups / duplicateNames 口径与旧版完全一致。
@@ -301,162 +309,167 @@ export async function parseModsZip(
   onProgress?.({ phase: 'reading', current: 0, total: file.size, message: '正在读取 zip 文件' });
 
   try {
-    // 【v34/R2】直接把 File/Blob 交给 JSZip：不再先 arrayBuffer() 造一份整包副本长期持有。
-    // JSZip 内部仍会读取整包字节（库必需），但源码不再同时持有 buffer + zip 两份全量数据。
-    const zip = await JSZip.loadAsync(file);
-    onProgress?.({ phase: 'reading', current: file.size, total: file.size, message: '读取完成' });
+    // 【v40】唯一 zip I/O 出口：native 后端惰性读中央目录，预算超限在解压前拦截。
+    await withZipReader(file, async (zip) => {
+      // withZipReader 返回回调时中央目录已枚举完毕，reading 进度一次置满（文案不变）。
+      onProgress?.({ phase: 'reading', current: file.size, total: file.size, message: '读取完成' });
 
-    // ① 只遍历目录元数据，不解压任何文件内容；建立「归一化路径 → entry」映射供后续按组解压。
-    type ZipEntry = (typeof zip.files)[string];
-    const entryByName = new Map<string, ZipEntry>();
-    for (const entry of Object.values(zip.files)) {
-      if (entry.dir) {
-        continue;
-      }
-      const path = normalizeEntryName(entry.name);
-      if (path.length === 0 || isSystemEntry(path)) {
-        continue;
-      }
-      entryByName.set(path, entry);
-    }
-    if (entryByName.size === 0) {
-      outcome.skipped.push({ name: file.name, reason: '压缩包内没有可识别的 manifest.json' });
-      return outcome;
-    }
-
-    // ② 用极小的占位 Blob 构造 skeleton，完整复用既有分组/归属逻辑（纯路径计算，零内容解压）。
-    const placeholderBlob = new Blob([]);
-    const skeleton: FlatFileItem[] = Array.from(entryByName.keys()).map((path) => ({
-      path,
-      blob: placeholderBlob,
-      mime: guessMime(path),
-    }));
-    const locations = findAllManifestLocations(skeleton);
-    if (locations.length === 0) {
-      outcome.skipped.push({ name: file.name, reason: '压缩包内没有可识别的 manifest.json' });
-      return outcome;
-    }
-    outcome.recognizedFolders = Array.from(
-      new Set(locations.map((location) => location.rootFolder).filter((name) => name.length > 0)),
-    );
-
-    // ③ 仅预读 manifest.json（体积极小）：每个只 parse 一次写入 manifestCache；
-    // 暂存其 Blob，组装该组时复用同一 Blob 引用——否则二次解压会产生新 Blob，WeakMap 缓存未命中
-    // 会导致 manifest 被 parse 两次。parse 失败静默，仍由 buildModFromLocation 解析并抛错进 skipped。
-    const manifestBlobByPath = new Map<string, Blob>();
-    for (const location of locations) {
-      const entry = entryByName.get(location.manifestPath);
-      if (!entry) {
-        continue;
-      }
-      const blob = await entry.async('blob');
-      manifestBlobByPath.set(location.manifestPath, blob);
-      try {
-        const result = parseJsoncManifest(await readBlobText(blob));
-        if (result.ok) {
-          manifestCache.set(blob, result.manifest);
+      // ① 只消费元数据句柄，不解压任何文件内容；建立「归一化路径 → handle」映射供后续按组解压。
+      const entryByName = new Map<string, ZipEntryHandle>();
+      for await (const entry of zip.listEntries()) {
+        if (entry.directory) {
+          continue;
         }
-      } catch {
-        // 坏 manifest 不写缓存，仍由 buildModFromLocation 解析并抛错，逐模组进 skipped
+        const path = normalizeEntryName(entry.name);
+        if (path.length === 0 || isSystemEntry(path)) {
+          continue;
+        }
+        entryByName.set(path, entry);
       }
-    }
+      if (entryByName.size === 0) {
+        outcome.skipped.push({ name: file.name, reason: '压缩包内没有可识别的 manifest.json' });
+        return;
+      }
 
-    const slices = splitTreeByManifests(skeleton, locations);
-    // skeleton 仅为分组用的占位清单，用完立即清空；真实 Blob 只在下方逐组按需解压。
-    skeleton.length = 0;
-    const totalEntries = entryByName.size;
-    let unzipCount = 0;
-    onProgress?.({ phase: 'manifest', current: 0, total: slices.length, message: '正在解析 manifest' });
-    for (let index = 0; index < slices.length; index += 1) {
-      const slice = slices[index];
-      const location = slice.location;
-      const prefix = location.folderPath.length > 0 ? `${location.folderPath}/` : '';
-      const items: FlatFileItem[] = [];
-      // ③-a 只解压本组认领的条目；manifest 复用预读 Blob（缓存命中、只 parse 一次）。
-      // 解压异常冒泡到最外层 catch → 整包「无法解压」，与旧「全量解压」口径一致。
-      for (const skeletonItem of slice.items) {
-        const originalPath = `${prefix}${skeletonItem.path}`;
-        const entry = entryByName.get(originalPath);
+      // ② 用极小的占位 Blob 构造 skeleton，完整复用既有分组/归属逻辑（纯路径计算，零内容解压）。
+      const placeholderBlob = new Blob([]);
+      const skeleton: FlatFileItem[] = Array.from(entryByName.keys()).map((path) => ({
+        path,
+        blob: placeholderBlob,
+        mime: guessMime(path),
+      }));
+      const locations = findAllManifestLocations(skeleton);
+      if (locations.length === 0) {
+        outcome.skipped.push({ name: file.name, reason: '压缩包内没有可识别的 manifest.json' });
+        skeleton.length = 0;
+        return;
+      }
+      outcome.recognizedFolders = Array.from(
+        new Set(locations.map((location) => location.rootFolder).filter((name) => name.length > 0)),
+      );
+
+      // ③ 仅预读 manifest.json（体积极小）：每个只 parse 一次写入 manifestCache；
+      // 暂存其 Blob，组装该组时复用同一 Blob 引用——否则二次解压会产生新 Blob，WeakMap 缓存未命中
+      // 会导致 manifest 被 parse 两次。parse 失败静默，仍由 buildModFromLocation 解析并抛错进 skipped。
+      const manifestBlobByPath = new Map<string, Blob>();
+      for (const location of locations) {
+        const entry = entryByName.get(location.manifestPath);
         if (!entry) {
           continue;
         }
-        const prefetchedBlob = manifestBlobByPath.get(originalPath);
-        const blob: Blob = prefetchedBlob ?? (await entry.async('blob'));
-        items.push({ path: skeletonItem.path, blob, mime: guessMime(skeletonItem.path) });
-        unzipCount += 1;
-        if (unzipCount % 20 === 0) {
-          onProgress?.({ phase: 'unzip', current: unzipCount, total: totalEntries, message: '正在解压' });
+        const blob = await readBlob(entry);
+        manifestBlobByPath.set(location.manifestPath, blob);
+        try {
+          const result = parseJsoncManifest(await readBlobText(blob));
+          if (result.ok) {
+            manifestCache.set(blob, result.manifest);
+          }
+        } catch {
+          // 坏 manifest 不写缓存，仍由 buildModFromLocation 解析并抛错，逐模组进 skipped
         }
       }
-      onProgress?.({ phase: 'unzip', current: unzipCount, total: totalEntries, message: '正在解压' });
-      // ③-b 逐模组组装；失败隔离到 skipped（保留 issueDetail / 中文 reason）。
-      try {
-        outcome.mods.push(await buildModFromLocation(location, items, mode));
-      } catch (error) {
-        // 【v16/R2-a】仅单 slice 失败有 location：补文件夹路径与失败文件路径；整包级失败仍留空。
-        // 【v18/R2-a/d】instanceof 取结构化 detail + 中文 reason；禁止直取原生 error.message。
-        let reason = MANIFEST_FALLBACK_REASON;
-        let issueDetail: ManifestIssueDetail | undefined;
-        if (error instanceof ManifestParseIssueError) {
-          reason = error.message;
-          issueDetail = error.detail;
-        } else if (error instanceof Error && KNOWN_CHINESE_REASONS.has(error.message)) {
-          reason = error.message;
+
+      const slices = splitTreeByManifests(skeleton, locations);
+      // skeleton 仅为分组用的占位清单，用完立即清空；真实 Blob 只在下方逐组按需解压。
+      skeleton.length = 0;
+      const totalEntries = entryByName.size;
+      let unzipCount = 0;
+      onProgress?.({ phase: 'manifest', current: 0, total: slices.length, message: '正在解析 manifest' });
+      for (let index = 0; index < slices.length; index += 1) {
+        const slice = slices[index];
+        const location = slice.location;
+        const prefix = location.folderPath.length > 0 ? `${location.folderPath}/` : '';
+        const items: FlatFileItem[] = [];
+        // ③-a 只解压本组认领的条目；manifest 复用预读 Blob（缓存命中、只 parse 一次）。
+        // 解压异常冒泡到最外层 catch → 整包「无法解压」，与旧「全量解压」口径一致。
+        for (const skeletonItem of slice.items) {
+          const originalPath = `${prefix}${skeletonItem.path}`;
+          const entry = entryByName.get(originalPath);
+          if (!entry) {
+            continue;
+          }
+          const prefetchedBlob = manifestBlobByPath.get(originalPath);
+          const blob: Blob = prefetchedBlob ?? (await readBlob(entry));
+          items.push({ path: skeletonItem.path, blob, mime: guessMime(skeletonItem.path) });
+          unzipCount += 1;
+          if (unzipCount % 20 === 0) {
+            onProgress?.({ phase: 'unzip', current: unzipCount, total: totalEntries, message: '正在解压' });
+          }
         }
-        outcome.skipped.push({
-          name: slice.location.rootFolder || file.name,
-          reason,
-          folderPath: slice.location.folderPath,
-          path: slice.location.manifestPath,
-          ...(issueDetail !== undefined ? { issueDetail } : {}),
+        onProgress?.({ phase: 'unzip', current: unzipCount, total: totalEntries, message: '正在解压' });
+        // ③-b 逐模组组装；失败隔离到 skipped（保留 issueDetail / 中文 reason）。
+        try {
+          outcome.mods.push(await buildModFromLocation(location, items, mode));
+        } catch (error) {
+          // 【v16/R2-a】仅单 slice 失败有 location：补文件夹路径与失败文件路径；整包级失败仍留空。
+          // 【v18/R2-a/d】instanceof 取结构化 detail + 中文 reason；禁止直取原生 error.message。
+          let reason = MANIFEST_FALLBACK_REASON;
+          let issueDetail: ManifestIssueDetail | undefined;
+          if (error instanceof ManifestParseIssueError) {
+            reason = error.message;
+            issueDetail = error.detail;
+          } else if (error instanceof Error && KNOWN_CHINESE_REASONS.has(error.message)) {
+            reason = error.message;
+          }
+          outcome.skipped.push({
+            name: slice.location.rootFolder || file.name,
+            reason,
+            folderPath: slice.location.folderPath,
+            path: slice.location.manifestPath,
+            ...(issueDetail !== undefined ? { issueDetail } : {}),
+          });
+        }
+        // ③-c 立即释放该组 Blob 引用：fileTree 已持有最终需要的 Blob，中间清单与
+        // manifestBlobByPath 都不再持有该组引用（坏 manifest 未进 fileTree，同样在此释放）。
+        items.length = 0;
+        manifestBlobByPath.delete(location.manifestPath);
+        onProgress?.({
+          phase: 'manifest',
+          current: index + 1,
+          total: slices.length,
+          message: '正在解析 manifest',
         });
       }
-      // ③-c 立即释放该组 Blob 引用：fileTree 已持有最终需要的 Blob，中间清单与
-      // manifestBlobByPath 都不再持有该组引用（坏 manifest 未进 fileTree，同样在此释放）。
-      items.length = 0;
-      manifestBlobByPath.delete(location.manifestPath);
-      onProgress?.({
-        phase: 'manifest',
-        current: index + 1,
-        total: slices.length,
-        message: '正在解析 manifest',
-      });
-    }
-    manifestBlobByPath.clear();
-    onProgress?.({ phase: 'unzip', current: totalEntries, total: totalEntries, message: '解压完成' });
+      manifestBlobByPath.clear();
+      onProgress?.({ phase: 'unzip', current: totalEntries, total: totalEntries, message: '解压完成' });
 
-    // groups：按 LocalMod.groupPath（父文件夹）聚合 childIds
-    const grouped = new Map<string, string[]>();
-    for (const mod of outcome.mods) {
-      const groupPath = mod.groupPath ?? '';
-      if (groupPath.length === 0) {
-        continue;
+      // groups：按 LocalMod.groupPath（父文件夹）聚合 childIds
+      const grouped = new Map<string, string[]>();
+      for (const mod of outcome.mods) {
+        const groupPath = mod.groupPath ?? '';
+        if (groupPath.length === 0) {
+          continue;
+        }
+        const childIds = grouped.get(groupPath) ?? [];
+        childIds.push(mod.id);
+        grouped.set(groupPath, childIds);
       }
-      const childIds = grouped.get(groupPath) ?? [];
-      childIds.push(mod.id);
-      grouped.set(groupPath, childIds);
-    }
-    outcome.groups = Array.from(grouped, ([parentPath, childIds]) => ({
-      parentPath,
-      parentName: parentPath.split('/').filter((segment) => segment.length > 0).pop() ?? parentPath,
-      childIds,
-    }));
+      outcome.groups = Array.from(grouped, ([parentPath, childIds]) => ({
+        parentPath,
+        parentName: parentPath.split('/').filter((segment) => segment.length > 0).pop() ?? parentPath,
+        childIds,
+      }));
 
-    const seenIds = new Set<string>();
-    const seenNames = new Set<string>();
-    for (const mod of outcome.mods) {
-      const duplicateById = mod.uniqueId.length > 0 && seenIds.has(mod.uniqueId);
-      const duplicateByName = seenNames.has(mod.name);
-      if (duplicateById || duplicateByName) {
-        outcome.duplicateNames.push(mod.name);
+      const seenIds = new Set<string>();
+      const seenNames = new Set<string>();
+      for (const mod of outcome.mods) {
+        const duplicateById = mod.uniqueId.length > 0 && seenIds.has(mod.uniqueId);
+        const duplicateByName = seenNames.has(mod.name);
+        if (duplicateById || duplicateByName) {
+          outcome.duplicateNames.push(mod.name);
+        }
+        if (mod.uniqueId.length > 0) {
+          seenIds.add(mod.uniqueId);
+        }
+        seenNames.add(mod.name);
       }
-      if (mod.uniqueId.length > 0) {
-        seenIds.add(mod.uniqueId);
-      }
-      seenNames.add(mod.name);
-    }
-  } catch {
-    outcome.skipped.push({ name: file.name, reason: '无法解压：文件可能已加密或损坏' });
+    });
+  } catch (error) {
+    // 【v40/共享约定】原生错误一律不外泄：预算错误单独分类，其余走既有中文兜底。
+    outcome.skipped.push({
+      name: file.name,
+      reason: error instanceof ZipBudgetError ? ZIP_BUDGET_REASON : '无法解压：文件可能已加密或损坏',
+    });
   }
   return outcome;
 }
@@ -595,8 +608,8 @@ export async function packTreeToZip(
   mods: LocalMod[],
   onProgress?: ProgressCallback,
 ): Promise<Blob> {
-  const zip = new JSZip();
   const used = new Map<string, number>();
+  const items: ZipWriteItem[] = [];
   const totalFiles = (Array.isArray(mods) ? mods : []).reduce(
     (sum, mod) => sum + computeStats(mod.fileTree).fileCount,
     0,
@@ -614,18 +627,18 @@ export async function packTreeToZip(
     used.set(baseFolder, suffix);
     used.set(folder, suffix);
 
-    const walk = async (nodes: FSTreeNode[], prefix: string): Promise<void> => {
+    const walk = (nodes: FSTreeNode[], prefix: string): void => {
       for (const node of nodes) {
         const relative = prefix.length > 0 ? `${prefix}/${node.name}` : node.name;
         if (node.kind === 'dir') {
-          await walk(node.children, relative);
+          walk(node.children, relative);
           continue;
         }
         if (!node.data) {
           continue;
         }
-        const bytes = await blobToBytes(node.data);
-        zip.file(`${folder}/${relative}`, bytes);
+        // 【v40】只传 Blob 引用给 native 后端，不再 blobToBytes 造整文件 Uint8Array 副本。
+        items.push({ path: `${folder}/${relative}`, data: node.data });
         done += 1;
         onProgress?.({
           phase: 'packing',
@@ -635,19 +648,18 @@ export async function packTreeToZip(
         });
       }
     };
-    await walk(mod.fileTree, '');
+    walk(mod.fileTree, '');
   }
 
-  return zip.generateAsync(
-    { type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } },
-    (metadata) =>
-      onProgress?.({
-        phase: 'packing',
-        current: Math.round(metadata.percent),
-        total: 100,
-        message: '正在生成 zip',
-      }),
-  );
+  const blob = await writeZip(items);
+  items.length = 0;
+  onProgress?.({
+    phase: 'packing',
+    current: 100,
+    total: 100,
+    message: '正在生成 zip',
+  });
+  return blob;
 }
 
 /** 向后兼容别名（v3 测试与既有调用）：内部直接 return packTreeToZip(...)。 */

@@ -148,7 +148,8 @@ describe('旧契约 · 已验证逻辑与隐私铁律不回退', () => {
     const treeRow = readSource('src/components/workspace/FolderTreeNodeRow.tsx');
     expect(library).not.toContain('groupLibraryHits');
     expect(library).toContain('FolderTreeNodeRow');
-    expect(treeRow).toContain('<LocalModCard key={mod.id} mod={mod} depth={depth + 1} />');
+    expect(treeRow).toContain('browseOrigin={browseOrigin}');
+    expect(treeRow).toContain('<LocalModCard');
     const appState = readSource('src/hooks/useAppState.tsx');
     expect(appState).toContain('writeManifest');
     const explorer = readSource('src/components/workspace/FileTreeExplorer.tsx');
@@ -161,7 +162,9 @@ describe('旧契约 · 已验证逻辑与隐私铁律不回退', () => {
       dependencies: Record<string, unknown>;
       devDependencies: Record<string, unknown>;
     };
-    expect(Object.keys(pkg.dependencies).sort()).toEqual(['jszip', 'react', 'react-dom']);
+    expect(Object.keys(pkg.dependencies).sort()).toEqual([
+      '@zip.js/zip.js', 'react', 'react-dom',
+    ]);
     expect(Object.keys(pkg.devDependencies)).toContain('vitest');
     expect(Object.keys(pkg.devDependencies)).not.toContain('@testing-library/react');
   });

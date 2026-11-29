@@ -36,6 +36,8 @@ export interface FolderTreeNodeRowProps {
   expandedOverrides: Record<string, boolean>;
   onToggleCheck: (node: FolderTreeNode) => void;
   onToggleExpand: (key: string) => void;
+  /** 【v40】浏览来源透传给模组卡片；过滤态用 search，未传时沿用 library。 */
+  browseOrigin?: 'library' | 'search';
 }
 
 /** Safari 支持时启用内容可见性优化，不支持时自动降级为普通渲染。 */
@@ -58,6 +60,7 @@ function FolderTreeNodeRowComponent({
   expandedOverrides,
   onToggleCheck,
   onToggleExpand,
+  browseOrigin = 'library',
 }: FolderTreeNodeRowProps): ReactElement {
   const checkboxRef = useRef<HTMLInputElement | null>(null);
   const checkState = getFolderCheckStateByModIds(node, checkedModIds ?? checkedKeys);
@@ -148,10 +151,16 @@ function FolderTreeNodeRowComponent({
               expandedOverrides={expandedOverrides}
               onToggleCheck={onToggleCheck}
               onToggleExpand={onToggleExpand}
+              browseOrigin={browseOrigin}
             />
           ))}
           {mods.map((mod) => (
-            <LocalModCard key={mod.id} mod={mod} depth={depth + 1} />
+            <LocalModCard
+              key={mod.id}
+              mod={mod}
+              depth={depth + 1}
+              browseOrigin={browseOrigin}
+            />
           ))}
         </div>
       )}

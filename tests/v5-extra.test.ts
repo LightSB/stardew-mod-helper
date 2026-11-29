@@ -622,9 +622,9 @@ describe('G/H. 历史 Tab 零残留 + 数据层完好 + 全局安全', () => {
     expect(allSrc).not.toMatch(/NO_FILES_MESSAGE/);
   });
 
-  it('G-2 TabKey 收敛为两项（无 history 成员）', () => {
+  it('G-2 TabKey 收敛为下载/工作区/设置三项（无 history 成员）', () => {
     const domain = readSrc('src/types/domain.ts');
-    expect(domain).toMatch(/export type TabKey = 'download' \| 'workspace';/);
+    expect(domain).toMatch(/export type TabKey = 'download' \| 'workspace' \| 'settings';/);
     expect(domain).not.toMatch(/TabKey[^;\n]*\|\s*'history'/);
   });
 
@@ -666,7 +666,7 @@ describe('G/H. 历史 Tab 零残留 + 数据层完好 + 全局安全', () => {
     expect(allSrc).not.toMatch(/\bTODO\b|\bFIXME\b/);
     const pkg = JSON.parse(readSrc('package.json')) as { dependencies: Record<string, string>; devDependencies: Record<string, string> };
     const allowed = new Set([
-      'jszip', 'react', 'react-dom', '@types/react', '@types/react-dom', '@vitejs/plugin-react',
+      '@zip.js/zip.js', 'jszip', 'react', 'react-dom', '@types/react', '@types/react-dom', '@vitejs/plugin-react',
       'autoprefixer', 'fake-indexeddb', 'jsdom', 'postcss', 'tailwindcss', 'typescript', 'vite',
       'vite-plugin-pwa', 'vitest',
     ]);

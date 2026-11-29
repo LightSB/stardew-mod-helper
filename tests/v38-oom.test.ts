@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * v38 · iOS Safari 大包导入 OOM 修复回归。
- *  1. 结构：先只读 zip.files 目录识别 manifest 分组，逐组按需解压，用完立即释放，
+ *  1. 结构：先只读 native 后端的中央目录识别 manifest 分组，逐组按需解压，用完立即释放，
  *     不再「先全量解压 items → 再 split slices」双层持有全包 Blob；
  *  2. 行为：manifest 与 unzip 阶段交错（边解压边组装），证明不是全量解压后再分组；
  *  3. 逐组性：manifest:1 回调前只解压第 1 组普通文件，manifest:2 后才是第 2 组，
@@ -11,7 +11,25 @@
 import JSZip from 'jszip';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const readProbe = vi.hoisted(() => ({ sink: [] as string[] }));
+
+vi.mock('../src/services/zipBackend', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/services/zipBackend')>();
+  return {
+    ...actual,
+    readBlob: async (handle: {
+      name: string;
+      directory: boolean;
+      uncompressedSize: number;
+      raw: unknown;
+    }): Promise<Blob> => {
+      readProbe.sink.push(`read:${handle.name}`);
+      return actual.readBlob(handle);
+    },
+  };
+});
 
 import { parseModsZip } from '../src/services/zipService';
 
@@ -35,26 +53,14 @@ async function zipToFile(entries: Record<string, string>, name = 'mods.zip'): Pr
   return new File([bytes as BlobPart], name, { type: 'application/zip' });
 }
 
-/**
- * 包裹 JSZip.loadAsync，记录每个 entry 的 async('blob') 调用顺序。
- * 仅用于测试观测，不改变真实解压行为。
- */
-function spyOnEntryAsync(sink: string[]): void {
-  const originalLoad = JSZip.loadAsync.bind(JSZip);
-  vi.spyOn(JSZip, 'loadAsync').mockImplementation(async (...args: unknown[]) => {
-    const zip = await (originalLoad as (...a: unknown[]) => Promise<JSZip>)(...args);
-    for (const entry of Object.values(zip.files)) {
-      const original = entry.async.bind(entry);
-      (entry as unknown as { async: unknown }).async = (type: string, ...rest: unknown[]) => {
-        if (type === 'blob') {
-          sink.push(`async:${entry.name}`);
-        }
-        return (original as (t: string, ...r: unknown[]) => Promise<Blob>)(type, ...rest);
-      };
-    }
-    return zip;
-  });
+/** 仅通过 zipBackend 的 readBlob 观测读取顺序，不触碰 zip.js API。 */
+function resetReadProbe(): void {
+  readProbe.sink.length = 0;
 }
+
+beforeEach(() => {
+  resetReadProbe();
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -63,13 +69,15 @@ afterEach(() => {
 describe('v38 · 分组逐批解压（结构回归）', () => {
   it('源码先读目录、逐组解压、及时释放，不再一次性全量解压 items', () => {
     const source = readFileSync(join(process.cwd(), 'src/services/zipService.ts'), 'utf-8');
-    // 整包副本依旧不持有；JSZip 仅 loadAsync(file) 一次。
+    // 整包副本依旧不持有；File 只交给 native 后端一次。
     expect(source).not.toContain('await file.arrayBuffer()');
-    expect(source).toContain('JSZip.loadAsync(file)');
+    expect(source).not.toContain('JSZip.loadAsync(file)');
+    expect(source).toContain('withZipReader(file, async (zip) => {');
     // ① 只遍历目录元数据
-    expect(source).toContain('Object.values(zip.files)');
+    expect(source).toContain('for await (const entry of zip.listEntries())');
     // ③ 逐组按需解压 + 及时释放
     expect(source).toContain('for (const skeletonItem of slice.items)');
+    expect(source).toContain('await readBlob(entry)');
     expect(source).toContain('items.length = 0');
     expect(source).toContain('manifestBlobByPath.clear()');
     // 旧版「全量解压成长驻 items」特征必须消失。
@@ -109,8 +117,7 @@ describe('v38 · 分组逐批解压（行为回归）', () => {
       'Pack/Beta/c.txt': 'c',
       'Pack/Beta/d.txt': 'd',
     });
-    const sequence: string[] = [];
-    spyOnEntryAsync(sequence);
+    const sequence = readProbe.sink;
     const outcome = await parseModsZip(file, 'folder-zip', (p) => {
       if (p.phase === 'manifest') {
         sequence.push(`manifest:${p.current}`);
@@ -126,7 +133,7 @@ describe('v38 · 分组逐批解压（行为回归）', () => {
     const isManifestAsync = (entry: string): boolean =>
       entry.toLowerCase().includes('manifest.json');
     const isFileAsync = (entry: string): boolean =>
-      entry.startsWith('async:') && !isManifestAsync(entry);
+      entry.startsWith('read:') && !isManifestAsync(entry);
 
     // manifest:1 之前的普通文件解压只来自 Alpha 组（预读阶段只解压 manifest 本身，已排除）。
     const beforeFirst = sequence.slice(0, idxManifest1).filter(isFileAsync);
@@ -145,8 +152,7 @@ describe('v38 · 分组逐批解压（行为回归）', () => {
       'Mods/B/manifest.json': manifest('Beta', 'beta.mod'),
       'Mods/B/patch.json': '{}',
     });
-    const asyncNames: string[] = [];
-    spyOnEntryAsync(asyncNames);
+    const asyncNames = readProbe.sink;
     const outcome = await parseModsZip(file, 'folder-zip');
     expect(outcome.mods).toHaveLength(2);
 

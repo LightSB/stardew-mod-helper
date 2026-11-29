@@ -1,10 +1,11 @@
 import { useMemo, useRef, useState } from 'react';
 import { APP_CONFIG } from '../../config';
 import { useApp } from '../../hooks/useAppState';
+import { useLibraryExportFormat } from '../../hooks/useLibraryExportFormat';
+import { useLibrarySearchFilter } from '../../hooks/useLibrarySearchFilter';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { useRestoreScroll } from '../../hooks/useRestoreScroll';
 import { useToast } from '../../hooks/useToast';
-import type { ExportFormat } from '../../services/exportService';
 import type { BatchSuffixSummary, FolderTreeUiState, LocalMod, SortMode } from '../../types/workspace';
 import { formatFileSize } from '../../utils/format';
 import {
@@ -39,14 +40,18 @@ const DEFAULT_FOLDER_TREE_UI: FolderTreeUiState = {
 /** 分段①：上传 + 范围检测 + 四态排序 + 真实层级文件夹树 + 模组卡片。 */
 export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
   const { state, actions } = useApp();
-  // 【v15/R1】关闭浏览后回到进入前的列表位置；浏览态下 enabled=false，不消费存档。
-  useRestoreScroll(state.libraryScrollY, state.explorer.modId === null, () =>
-    actions.setLibraryScrollY(0),
+  // 【v40】过滤态只在列表层裁剪显示，命中/自动勾选与旧搜索段共用同一 hook。
+  const { query, isFiltering, hitMods } = useLibrarySearchFilter();
+  // 【v15/R1 + v40】过滤态进入浏览标记 search，关闭后回到本页原过滤词与原滚动位置。
+  useRestoreScroll(
+    isFiltering ? state.librarySearchScrollY : state.libraryScrollY,
+    state.explorer.modId === null,
+    () => (isFiltering ? actions.setSearchScrollY(0) : actions.setLibraryScrollY(0)),
   );
   const { pushToast } = useToast();
   /** 【v24】按 ID 面板展开态持久化，重新启动工具保持一致。 */
   const [showIds, setShowIds] = useLocalStorage<boolean>(APP_CONFIG.storageKeys.showIds, false);
-  const [exportFormat, setExportFormat] = useState<ExportFormat>('md');
+  const [exportFormat, setExportFormat] = useLibraryExportFormat();
   const [batchSuffixOpen, setBatchSuffixOpen] = useState(false);
   /** 【v14】两个入口共用同一弹窗，仅作用范围不同；全改入口保持原行为。 */
   const [batchScope, setBatchScope] = useState<'all' | 'selected'>('all');
@@ -77,8 +82,12 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
   const sort: SortMode = state.librarySort ?? 'name';
   const folderTreeUi: FolderTreeUiState = state.folderTreeUi ?? DEFAULT_FOLDER_TREE_UI;
 
-  /** 【v23】树结构只随本地模组变化重建；排序/勾选/折叠仅改变展示与范围。 */
+  /** 【v23】检测范围始终基于全量树；过滤态只生成展示树，绝不参与检测口径。 */
   const tree = useMemo(() => buildFolderTree(state.localMods), [state.localMods]);
+  const displayTree = useMemo(
+    () => (isFiltering ? buildFolderTree(hitMods) : tree),
+    [isFiltering, hitMods, tree],
+  );
   const checkedKeys = useMemo(
     () => new Set(folderTreeUi.checkedFolderKeys),
     [folderTreeUi.checkedFolderKeys],
@@ -89,8 +98,8 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
   );
   /** 【v26/A2】检测与文件夹勾选框的点击语义只认 checkedFolderKeys 解析出的实际模组。 */
   const folderCheckedModIds = useMemo(
-    () => resolveCheckedModIdSet(tree, checkedKeys),
-    [tree, checkedKeys],
+    () => resolveCheckedModIdSet(displayTree, checkedKeys),
+    [displayTree, checkedKeys],
   );
   /**
    * 【v33】展示用三态集合 = 文件夹勾选解析集 ∪ 打包选中集。
@@ -106,8 +115,8 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
     [state.selectedPackIds],
   );
   const rootNodes = useMemo(
-    () => [...tree.roots].sort((a, b) => compareNodesBySort(a, b, sort)),
-    [tree.roots, sort],
+    () => [...displayTree.roots].sort((a, b) => compareNodesBySort(a, b, sort)),
+    [displayTree.roots, sort],
   );
 
   const handleToggleFolderCheck = (node: FolderTreeNode): void => {
@@ -151,6 +160,29 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
             </div>
           )}
 
+          {/* 【v40】旧搜索段过滤框内嵌为列表顶部过滤：关键词只裁剪显示，多 ID 走共享 hook 自动勾选。 */}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => actions.setLibraryQuery(event.target.value)}
+              placeholder="输入关键词，或粘贴多个模组 ID（空格/逗号分隔）"
+              aria-label="搜索模组库"
+              className="tap-target min-w-0 flex-1 rounded-xl border px-3 text-xs text-[var(--app-text)]"
+              style={{ borderColor: 'var(--app-border)', backgroundColor: 'var(--app-surface)' }}
+            />
+            {isFiltering && (
+              <button
+                type="button"
+                className="secondary-btn shrink-0 text-xs"
+                aria-label="清空搜索"
+                onClick={() => actions.setLibraryQuery('')}
+              >
+                清空
+              </button>
+            )}
+          </div>
+
           {!state.libraryHydrated ? (
             <div className="mt-3">
               <Skeleton count={2} />
@@ -193,7 +225,6 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                     onToggleIds={() => setShowIds((value) => !value)}
                     onExportFormatChange={(format) => setExportFormat(format)}
                     onExport={(format) => actions.exportLibrary(format)}
-                    onClear={() => actions.clearLocalLibrary()}
                     onBatchAppendSuffix={() => {
                       setBatchScope('all');
                       setBatchSuffixOpen(true);
@@ -220,7 +251,15 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                   <IdAutoSelect />
                 </div>
               )}
-              {state.localMods.length === 0 ? (
+              {isFiltering && hitMods.length === 0 ? (
+                <div className="mt-3">
+                  <EmptyState
+                    title="没有匹配的模组，换个关键词试试"
+                    description={query.length === 0 ? '先上传模组。' : undefined}
+                    illustration={false}
+                  />
+                </div>
+              ) : state.localMods.length === 0 ? (
                 <div className="mt-3">
                   <EmptyState
                     title="本地模组库还是空的"
@@ -243,11 +282,12 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                       expandedOverrides={folderTreeUi.expandedOverrides}
                       onToggleCheck={handleToggleFolderCheck}
                       onToggleExpand={(key) => actions.toggleFolderExpand(key)}
+                      browseOrigin={isFiltering ? 'search' : 'library'}
                     />
                   ))}
-                  {tree.ungrouped.subtreeModIds.length > 0 && (
+                  {displayTree.ungrouped.subtreeModIds.length > 0 && (
                     <FolderTreeNodeRow
-                      node={tree.ungrouped}
+                      node={displayTree.ungrouped}
                       depth={0}
                       sort={sort}
                       checkedKeys={checkedKeys}
@@ -257,6 +297,7 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                       expandedOverrides={folderTreeUi.expandedOverrides}
                       onToggleCheck={handleToggleFolderCheck}
                       onToggleExpand={(key) => actions.toggleFolderExpand(key)}
+                      browseOrigin={isFiltering ? 'search' : 'library'}
                     />
                   )}
                 </div>

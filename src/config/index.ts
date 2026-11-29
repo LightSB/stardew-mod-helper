@@ -38,6 +38,14 @@ export const APP_CONFIG = {
   },
   /** 【v15/R3】打包文件名前缀：最终固定 Mods.zip（无日期） */
   pack: { fileNamePrefix: 'Mods' },
+  /** 【v40】native zip 后端预算：零解压拦截解压炸弹，maxWorkers 限制 iOS 堆/线程峰值。 */
+  zip: {
+    maxEntries: 20000,
+    maxTotalUncompressed: 8 * 1024 * 1024 * 1024,
+    maxEntryUncompressed: 512 * 1024 * 1024,
+    maxWorkers: 2,
+    level: 6,
+  },
   /** 【v15/Q1】搜索分组通用容器段（大小写不敏感、多级剥离）唯一来源 */
   libraryGrouping: { genericContainerSegments: ['Mods'] },
   /** 【新增 Q10/R57】API Key 自动校验防抖（ms），组件禁止硬编码时长 */
@@ -88,6 +96,10 @@ export const APP_CONFIG = {
     folderExpandUi: 'sdmh.folderExpandUi',
     /** 【v24】全局字体模式 */
     fontMode: 'sdmh.fontMode',
+    /** 【v40】当前主导航页；非法值回退 download */
+    tab: 'sdmh.tab',
+    /** 【v40】设置页保存的库清单默认导出格式 */
+    libraryExportFormat: 'sdmh.libraryExportFormat',
   },
 } as const;
 

@@ -5,6 +5,7 @@
  * 纯本地实时过滤，零网络；关键词与多 ID 自动选中逻辑保持原样。
  */
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useLibrarySearchFilter } from '../../hooks/useLibrarySearchFilter';
 import { useApp } from '../../hooks/useAppState';
 import { useRestoreScroll } from '../../hooks/useRestoreScroll';
 import type { LocalMod } from '../../types/workspace';
@@ -17,12 +18,6 @@ import {
   UNGROUPED_FOLDER_KEY,
   type FolderTreeNode,
 } from '../../utils/folderTree';
-import {
-  parseIdListQuery,
-  searchLibrary,
-  searchLibraryByIds,
-  type LibraryHit,
-} from '../../utils/librarySearch';
 import EmptyState from '../ui/EmptyState';
 import FileTreeExplorer from './FileTreeExplorer';
 
@@ -243,56 +238,17 @@ export default function LibrarySearch({ onGoPack }: LibrarySearchProps) {
     actions.setSearchScrollY(0),
   );
 
-  // 【v25】粘贴 ID 列表（空格/逗号/换行/N 网链接）识别；普通关键词返回 null 走原逻辑。
-  const idQueryIds = useMemo(
-    () => parseIdListQuery(state.librarySearch.query),
-    [state.librarySearch.query],
-  );
-  const hits = useMemo<LibraryHit[]>(
-    // 【v16/R1】普通关键词仍走 searchLibrary 唯一入口；ID 列表改用命中集展示，
-    // 避免把 "1915,2400" 当作普通子串匹配导致命中模组不显示。匹配口径只在 utils/librarySearch.ts。
-    () =>
-      idQueryIds
-        ? searchLibraryByIds(state.localMods, idQueryIds)
-        : searchLibrary(state.localMods, { query: state.librarySearch.query }),
-    [state.localMods, state.librarySearch.query, idQueryIds],
-  );
+  // 【v40】命中口径与自动勾选下沉到共享 hook；本组件只保留原搜索段的渲染与交互。
+  const { hits, hitMods } = useLibrarySearchFilter();
 
   /** 【v26/B】树只由命中模组构建：未命中的兄弟模组不进树，勾选也只作用于命中范围。 */
-  const tree = useMemo(() => {
-    const byId = new Map(state.localMods.map((mod) => [mod.id, mod]));
-    const hitMods = hits
-      .map((hit) => byId.get(hit.id))
-      .filter((mod): mod is (typeof state.localMods)[number] => Boolean(mod));
-    return buildFolderTree(hitMods);
-  }, [hits, state.localMods]);
+  const tree = useMemo(() => buildFolderTree(hitMods), [hitMods]);
 
   const checkedModIds = useMemo(
     () => new Set<string>(state.selectedPackIds),
     [state.selectedPackIds],
   );
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set<string>());
-  const lastAutoSelectRef = useRef<string>('');
-  const selectByIds = actions.selectByIds;
-
-  // 【v25】仅当解析出的 ID 集合变化、且停止输入 250ms 后调用一次 selectByIds；
-  // 解析/匹配/ADD_SELECTED/持久化/toast 全部复用已有 action，避免逐字符输入重复弹窗。
-  useEffect(() => {
-    const currentQuery = state.librarySearch.query;
-    const signature = idQueryIds ? idQueryIds.join(',') : '';
-    if (signature.length === 0) {
-      lastAutoSelectRef.current = '';
-      return;
-    }
-    if (signature === lastAutoSelectRef.current) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      lastAutoSelectRef.current = signature;
-      selectByIds(currentQuery);
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [idQueryIds, state.librarySearch.query, selectByIds]);
 
   const toggleExpanded = (key: string): void => {
     setExpanded((previous) => {

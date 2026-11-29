@@ -198,7 +198,7 @@ describe('v16/R2-c/e · UploadZone 条件渲染与跨分段保留', () => {
     vi.unstubAllGlobals();
   });
 
-  it('有失败才显示面板，ProgressBar 下方；切到 library/pack 再回 local 仍在；关闭清数据', async () => {
+  it('有失败才显示面板，ProgressBar 下方；切到 pack 再回 local 仍在；关闭清数据', async () => {
     const mounted = await mountWorkspace();
     expect(panel(mounted.container)).toBeNull();
 
@@ -212,15 +212,13 @@ describe('v16/R2-c/e · UploadZone 条件渲染与跨分段保留', () => {
     expect(panel(mounted.container)).not.toBeNull();
     expect(current().state.lastParseIssues).toHaveLength(1);
 
-    // local → library → pack → local：AppState 不卸载，面板随 UploadZone 重挂载读回。
+    // 【v40】local → pack → local：搜索能力已并入 local，工作区仅两段。
     const tabs = Array.from(mounted.container.querySelectorAll('button[role="tab"]')) as HTMLElement[];
+    expect(tabs).toHaveLength(2);
     await act(async () => {
       tabs[1].click();
     });
     expect(panel(mounted.container)).toBeNull();
-    await act(async () => {
-      tabs[2].click();
-    });
     await act(async () => {
       tabs[0].click();
     });
@@ -265,7 +263,7 @@ describe('v16-regression · 过滤后整体勾选 / 单勾 / 浏览 / 去打包 
     vi.unstubAllGlobals();
   });
 
-  it('关键词过滤后整体勾选只选可见命中项，去打包计数一致；selectedPackIds 仍唯一', async () => {
+  it('关键词过滤只裁剪列表：可见模组可勾选并去打包，未命中模组不进列表、零网络', async () => {
     const mounted = await mountWorkspace();
     const zip = new JSZip();
     zip.file(
@@ -285,9 +283,7 @@ describe('v16-regression · 过滤后整体勾选 / 单勾 / 浏览 / 去打包 
     });
 
     const tabs = Array.from(mounted.container.querySelectorAll('button[role="tab"]')) as HTMLElement[];
-    await act(async () => {
-      tabs[1].click();
-    });
+    expect(tabs).toHaveLength(2);
 
     const fetchSpy = vi.fn();
     vi.stubGlobal('fetch', fetchSpy);
@@ -295,32 +291,32 @@ describe('v16-regression · 过滤后整体勾选 / 单勾 / 浏览 / 去打包 
       current().actions.setLibraryQuery('239');
     });
     expect(fetchSpy).toHaveBeenCalledTimes(0);
-    // 过滤后只剩 A239（含 manifest + note239.txt 两个文件），未命中兄弟不计入统计。
-    expect(mounted.container.textContent).toContain('1 个子模组 · 2 个文件');
+    expect(mounted.container.textContent).toContain('A239');
+    expect(mounted.container.textContent).not.toContain('B Mod');
 
+    // 本地库层级树默认展开顶层；展开命中模组文件夹后卡片才出现。
     await act(async () => {
-      findButton(mounted.container, '展开 合集').click();
+      findButton(mounted.container, '展开 A239').click();
     });
-    expect(mounted.container.querySelectorAll('input[aria-label^="勾选 "]')).toHaveLength(1);
-
-    const unitCheckbox = mounted.container.querySelector(
-      'input[aria-label="整体勾选 合集"]',
+    const packCheckbox = mounted.container.querySelector(
+      'input[aria-label="勾选 A239 Special 用于打包"]',
     ) as HTMLInputElement;
-    expect(unitCheckbox).not.toBeNull();
+    expect(packCheckbox).not.toBeNull();
     await act(async () => {
-      unitCheckbox.click();
+      packCheckbox.click();
     });
     expect(new Set(current().state.selectedPackIds).size).toBe(current().state.selectedPackIds.length);
     expect(current().state.selectedPackIds).toHaveLength(1);
+    expect(current().state.librarySearch.query).toBe('239');
 
-    const goPack = Array.from(mounted.container.querySelectorAll('button')).find((button) =>
-      (button.textContent ?? '').includes('去打包（已选 1）'),
+    const goPack = Array.from(mounted.container.querySelectorAll('button')).find(
+      (button) => button.textContent === '打包所选',
     );
     expect(goPack).toBeDefined();
     await act(async () => {
       goPack!.click();
     });
-    expect((tabs[2] as HTMLElement).getAttribute('aria-selected')).toBe('true');
+    expect((tabs[1] as HTMLElement).getAttribute('aria-selected')).toBe('true');
     expect(fetchSpy).toHaveBeenCalledTimes(0);
     await unmount(mounted);
   });
