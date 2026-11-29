@@ -1,5 +1,5 @@
-# 【v36】GitHub Pages 项目站点自动部署（仅准备，不执行）。
-# 仓库 Settings → Pages → Build and deployment → Source 需选择 "GitHub Actions"。
+# GitHub Pages 项目站点自动部署：push 到 main 即自动构建并发布。
+# Pages 来源已设为 GitHub Actions（build_type: workflow）。
 name: Deploy to GitHub Pages
 
 on:
