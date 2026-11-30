@@ -1,11 +1,13 @@
 /**
- * 【v46】Filza 手势：原生 touch + useRef，零新增依赖，兼容 iOS 15.4。
+ * 【v47/T04】Filza 手势：原生 touch + useRef，零新增依赖，兼容 iOS 15.4。
  *  - 左滑返回：屏幕左边缘起手 clientX≤30、ΔX≥60、|ΔY|<40、≤500ms、单指、列表区内、非编辑态；
  *    passive 监听，判定在 touchend，不 preventDefault，避免与纵向滚动 / 行内滑动冲突。
- *  - 长按：500ms 定时器，位移 >10px 取消，触发后置 suppressClick，吞掉随后的 click 一次。
+ *  - 长按：500ms 定时器，位移 >10px 取消，触发后置 suppressClick，吞掉随后的 click 一次；
+ *    ⓘ touch 起手由 FMNodeRow stopPropagation，杜绝双触发。
+ *  - enabled 切换（进入多选 / 搜索 / 菜单）时清理定时器与 suppressClick，避免下一次点击被吞。
  * 纯函数阈值判定单独导出，便于单测；左上角返回按钮为手势失败的兜底双通道。
  */
-import { useRef, type TouchEvent as ReactTouchEvent } from 'react';
+import { useEffect, useRef, type TouchEvent as ReactTouchEvent } from 'react';
 import type { VirtualNode } from '../types/workspace';
 
 export const FM_GESTURE = {
@@ -108,6 +110,17 @@ export default function useFMGesture(options: FMGestureOptions): FMGestureValue 
     }
     longPressKeyRef.current = '';
   };
+
+  // 【v47/T04】切换手势态时清理定时器；仅重新进入手势态时清 suppressClick，
+  // 菜单打开瞬间（enabled 变 false）必须保留抑制，否则长按后的首次 click 会误开文件。
+  useEffect(() => {
+    clearLongPress();
+    startRef.current = null;
+    if (enabled) {
+      suppressClickRef.current = false;
+    }
+    return undefined;
+  }, [enabled]);
 
   const listHandlers: FMGestureHandlers = {
     onTouchStart: (event) => {

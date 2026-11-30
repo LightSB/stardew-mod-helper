@@ -563,7 +563,9 @@ describe('I. 安全回归——删除项零残留 / 更新链只读 files.json /
     expect(registrations).toHaveLength(1);
     expect(registrations[0].path.endsWith(`${'main.tsx'}`)).toBe(true);
     const main = readFileSync(join(SRC_ROOT, 'main.tsx'), 'utf8');
-    expect(main).toContain('registerSW({ immediate: true })');
+    // 【v47/T01】强更需 onRegisteredSW 回调，registerSW 实参改为多行对象。
+    expect(main).toContain('registerSW({');
+    expect(main).toContain('immediate: true');
   });
 
   it('I3 删除项零残留：searchMods / search.json / SearchState / PendingDownload / ModSearch / SearchResultCard', () => {

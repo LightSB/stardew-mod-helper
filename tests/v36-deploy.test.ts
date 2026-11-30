@@ -39,7 +39,9 @@ describe('v36 · Vite / PWA 相对路径配置', () => {
   it('registerSW 仍由 virtual:pwa-register 自动处理 base，无需硬编码路径', () => {
     const main = read('src/main.tsx');
     expect(main).toContain("from 'virtual:pwa-register'");
-    expect(main).toContain('registerSW({ immediate: true })');
+    // 【v47/T01】registerSW 需接收 onRegisteredSW 回调做主动 update，实参改为多行对象。
+    expect(main).toContain('registerSW({');
+    expect(main).toContain('immediate: true');
     expect(main).not.toContain('/sw.js');
   });
 });

@@ -184,6 +184,10 @@ html[data-font='custom'] body {
   }
   .tree-row:hover { background: var(--chip-main-bg); }
 
+  /* ===== 【v47】z-index 层级规范（固化，禁止随意上调）=====
+     StatusBar z-40 top-0(+safe) < NavBar / TaskBar z-30 < TabBar z-40 fixed bottom-0 < Portal 菜单/模态 z-50 fixed inset-0。
+     遮罩层只在宿主渲染时存在（menuNode / importOpen / modal state），点击空白必须关闭。
+     body 无 padding-top、StatusBar 无 blur（v42 红线）。 */
   /* ===== 【v46】Filza 式交互：导航 / 行 / 任务栏 / 双底栏层级 ===== */
   /* 顶部第二行 sticky：紧贴 StatusBar 之下，z-30 < StatusBar 的 z-40；无 blur。 */
   .fm-nav-bar {
@@ -229,6 +233,13 @@ html[data-font='custom'] body {
     padding-bottom: calc(1.5rem + env(safe-area-inset-bottom));
   }
   .modal-scroll { @apply max-h-[45vh] overflow-y-auto; background: var(--app-surface); }
+
+  /* 【v47/T03】导入模态：Portal z-50，内容区独立滚动，报告面板由页面顶层常驻。 */
+  .fm-import-modal { @apply fixed inset-0 z-50 flex items-center justify-center px-4 py-6; }
+  .fm-import-modal .modal-scroll { max-height: calc(100vh - 7rem); }
+
+  /* 【v47/T04】不可用态仍可点击（可点 + toast），仅以视觉降级提示，不吞事件。 */
+  .fm-tap-disabled { cursor: pointer; }
 
   /* 【R59/R64】说明区：去截断、固定最大高度可滚动、便于 iOS 长按选中 */
   .desc-scroll {

@@ -1,0 +1,126 @@
+classDiagram
+    direction LR
+
+    %% ===== 既有数据模型（零改动，仅列被 UI 依赖部分）=====
+    class VirtualNode {
+        +NodeRef ref
+        +string name
+        +string kind
+        +boolean isMountPoint
+        +FSTreeNode source
+    }
+    class NodeRef {
+        +string modId
+        +string nodeId
+    }
+    class FMActions {
+        +fmToggleSelect(key, selected) void
+        +clearFMSelection() void
+        +fmCopy(items) void
+        +fmCut(items) void
+        +fmPaste(targetDir) Promise
+        +fmMove(source, targetDir) Promise
+        +fmCompress(refs) Promise
+    }
+    class FMSelection {
+        +string[] fmSelectedNodeKeys
+        %% 第五套：enumerable:false 不持久化；唯一写口 = useFMSelection
+    }
+
+    %% ===== 任务一：PWA 更新检测 =====
+    class AppUpdate {
+        <<module: utils/appUpdate.ts>>
+        +string APP_BUILD_STAMP
+        +string VERSION_URL
+        +fetchRemoteStamp(signal) Promise~string~
+        +stampMismatch(remote) boolean
+        +markReloadAttempted(stamp) boolean
+        +ensureLatest(reg) Promise~UpdateOutcome~
+    }
+    class UpdateOutcome {
+        <<type>>
+        +"updated" | "reload" | "none"
+    }
+    class ServiceWorkerRegistration {
+        <<Web API>>
+        +update() Promise
+        +waiting: ServiceWorker
+        +active: ServiceWorker
+    }
+    class VitePWAConfig {
+        <<vite.config.ts>>
+        +define.__APP_BUILD_STAMP__
+        +generateBundle() version.json
+        +workbox.globIgnores
+        +registerType: autoUpdate
+    }
+
+    %% ===== 任务二/四：多选状态机（唯一写入口）=====
+    class FMSelectPhase {
+        <<type>>
+        +"idle" | "selecting"
+    }
+    class useFMSelection {
+        <<hook>>
+        +FMSelectPhase phase
+        +boolean selectedCount
+        +isSelected(key) boolean
+        +enter() void
+        +exit() void
+        +toggle(key, on) void
+        +selectAll(keys) void
+        +invert(keys) void
+        +clear() void
+    }
+    class FMTaskBar {
+        +boolean multiSelectMode
+        +onSelect/onSort/onSearch/onUpload/onMore
+        +onPack/onPaste/onCompress
+        +onSelectAll/onInvert/onCopy/onCut/onMove/onClear/onDone
+        +showDisabledHint(btn) void
+    }
+    class FMNodeRow {
+        <<memo>>
+        +VirtualNode node
+        +boolean selected
+        +onToggleSelect(sel) void
+        +onOpen() void
+        +onLongPress() void
+        +onInfo() void
+    }
+    class useFMGesture {
+        +FMGestureHandlers listHandlers
+        +shouldSuppressClick() boolean
+        +resetSuppressClick() void
+        +isSwipeBack(start, end) boolean
+        +isLongPressMoveWithinTolerance(s, c) boolean
+    }
+
+    %% ===== 任务三：导入进菜单 =====
+    class FMImportDialog {
+        <<Portal modal>>
+        +boolean open
+        +onClose() void
+    }
+    class UploadZone {
+        +boolean showReports
+        +uploadFiles(files) void
+    }
+    class ReportPanels {
+        +ParseIssuesPanel issues
+        +DedupeReportPanel entries
+    }
+
+    %% ===== 关系 =====
+    VitePWAConfig ..> AppUpdate : 注入 stamp / version.json
+    AppUpdate ..> UpdateOutcome : 返回
+    AppUpdate --> ServiceWorkerRegistration : update() / SKIP_WAITING
+    useFMSelection --> FMSelectPhase : 持有
+    useFMSelection --> FMSelection : 唯一写入口
+    useFMSelection --> FMActions : 转调 toggle/clear
+    FMTaskBar --> useFMSelection : enter/exit/全选/反选/清空
+    FMNodeRow --> useFMSelection : toggle
+    FMNodeRow --> useFMGesture : suppressClick / 长按
+    FMNodeRow --> VirtualNode : 渲染
+    FMImportDialog *-- UploadZone : 承载
+    UploadZone --> ReportPanels : showReports=false 时父级渲染

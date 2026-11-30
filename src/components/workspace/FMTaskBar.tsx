@@ -1,7 +1,8 @@
 /**
- * 【v46】Filza 式底部图标任务栏：工作区页面内 sticky，位于全局 TabBar 之上（z-30 < z-40）。
- * 承载：选择 / 搜索 / 排序 / 上传 / 打包所选 / 更多操作 / 粘贴 / 压缩。
- * 「打包所选」保留 textContent 逐字不变，v40 断言零改；下载页不渲染本组件。
+ * 【v47】Filza 式底部图标任务栏：工作区页面内 sticky，位于全局 TabBar 之上（z-30 < z-40）。
+ * 常态承载：选择 / 搜索 / 排序 / 上传 / 打包所选 / 更多操作 / 粘贴 / 压缩；
+ * 多选态承载：全选 / 反选 / 复制 / 剪切 / 移动 / 压缩 / 清空勾选 / 完成。
+ * 「打包所选」textContent 逐字不变；disabled 改为「可点 + 明确 toast」，杜绝静默点不动。
  */
 import type { ReactElement } from 'react';
 import {
@@ -28,6 +29,18 @@ export interface FMTaskBarProps {
   onPack: () => void;
   onPaste: () => void;
   onCompress: () => void;
+  /** 【v47/T02】多选态 8 项；未传时对应按钮不渲染。 */
+  onSelectAll?: () => void;
+  onInvert?: () => void;
+  onCopy?: () => void;
+  onCut?: () => void;
+  onMove?: () => void;
+  onClear?: () => void;
+  onDone?: () => void;
+  canCopy?: boolean;
+  canMove?: boolean;
+  /** 【v47/T04】不可用态点击时给出明确提示，而不是 disabled 静默吞点击。 */
+  onDisabledHint?: (label: string) => void;
 }
 
 interface TaskButtonProps {
@@ -37,6 +50,7 @@ interface TaskButtonProps {
   active?: boolean;
   badge?: number;
   children: ReactElement;
+  onDisabledHint?: (label: string) => void;
 }
 
 function TaskButton({
@@ -46,16 +60,23 @@ function TaskButton({
   active = false,
   badge,
   children,
+  onDisabledHint,
 }: TaskButtonProps): ReactElement {
   return (
     <button
       type="button"
-      className={`fm-task-btn tap-target relative flex min-h-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[10px] leading-none transition ${
+      className={`fm-task-btn tap-target relative flex flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[10px] leading-none transition ${
         active ? 'bg-brand-500/15 text-brand-600' : 'text-[var(--app-muted)]'
-      } disabled:cursor-not-allowed disabled:opacity-40`}
-      onClick={onClick}
-      disabled={disabled}
+      } ${disabled ? 'fm-tap-disabled opacity-40' : ''}`}
       aria-label={label}
+      aria-disabled={disabled}
+      onClick={() => {
+        if (disabled) {
+          onDisabledHint?.(label);
+          return;
+        }
+        onClick();
+      }}
     >
       {children}
       <span className="whitespace-nowrap">{label}</span>
@@ -84,10 +105,51 @@ export default function FMTaskBar({
   onPack,
   onPaste,
   onCompress,
+  onSelectAll = () => undefined,
+  onInvert = () => undefined,
+  onCopy = () => undefined,
+  onCut = () => undefined,
+  onMove = () => undefined,
+  onClear = () => undefined,
+  onDone = () => undefined,
+  canCopy = false,
+  canMove = false,
+  onDisabledHint,
 }: FMTaskBarProps): ReactElement {
+  if (multiSelectMode) {
+    return (
+      <div className="fm-task-bar sticky z-30" aria-label="文件管理多选任务栏">
+        <TaskButton label="全选" onClick={onSelectAll} onDisabledHint={onDisabledHint}>
+          <SelectIcon className="h-5 w-5" />
+        </TaskButton>
+        <TaskButton label="反选" onClick={onInvert} onDisabledHint={onDisabledHint}>
+          <SortIcon className="h-5 w-5" />
+        </TaskButton>
+        <TaskButton label="复制" onClick={onCopy} disabled={!canCopy} onDisabledHint={onDisabledHint}>
+          <PasteIcon className="h-5 w-5" />
+        </TaskButton>
+        <TaskButton label="剪切" onClick={onCut} disabled={!canCopy} onDisabledHint={onDisabledHint}>
+          <PasteIcon className="h-5 w-5" />
+        </TaskButton>
+        <TaskButton label="移动" onClick={onMove} disabled={!canMove} onDisabledHint={onDisabledHint}>
+          <MoreIcon className="h-5 w-5" />
+        </TaskButton>
+        <TaskButton label="压缩" onClick={onCompress} disabled={!canCompress} onDisabledHint={onDisabledHint}>
+          <CompressIcon className="h-5 w-5" />
+        </TaskButton>
+        <TaskButton label="清空勾选" onClick={onClear} onDisabledHint={onDisabledHint}>
+          <SelectIcon className="h-5 w-5" />
+        </TaskButton>
+        <TaskButton label="完成" onClick={onDone} onDisabledHint={onDisabledHint}>
+          <SelectIcon className="h-5 w-5" />
+        </TaskButton>
+      </div>
+    );
+  }
+
   return (
     <div className="fm-task-bar sticky z-30" aria-label="文件管理任务栏">
-      <TaskButton label="选择" onClick={onSelect} active={multiSelectMode}>
+      <TaskButton label="选择" onClick={onSelect}>
         <SelectIcon className="h-5 w-5" />
       </TaskButton>
       <TaskButton label="搜索" onClick={onSearch}>
@@ -102,10 +164,21 @@ export default function FMTaskBar({
       <TaskButton label="打包所选" onClick={onPack}>
         <PackIcon className="h-5 w-5" />
       </TaskButton>
-      <TaskButton label="粘贴到此处" onClick={onPaste} disabled={!canPaste} badge={clipboardCount}>
+      <TaskButton
+        label="粘贴到此处"
+        onClick={onPaste}
+        disabled={!canPaste}
+        badge={clipboardCount}
+        onDisabledHint={onDisabledHint}
+      >
         <PasteIcon className="h-5 w-5" />
       </TaskButton>
-      <TaskButton label="压缩所选" onClick={onCompress} disabled={!canCompress}>
+      <TaskButton
+        label="压缩所选"
+        onClick={onCompress}
+        disabled={!canCompress}
+        onDisabledHint={onDisabledHint}
+      >
         <CompressIcon className="h-5 w-5" />
       </TaskButton>
       <TaskButton label="更多操作" onClick={onMore}>

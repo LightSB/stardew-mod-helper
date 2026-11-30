@@ -4,8 +4,13 @@ import ProgressBar from './ProgressBar';
 import ParseIssuesPanel from './ParseIssuesPanel';
 import DedupeReportPanel from './DedupeReportPanel';
 
+export interface UploadZoneProps {
+  /** 【v47/T03】父级顶层已常驻报告面板时传 false，避免模态内外双份渲染。默认 true 保持 v31/v6 契约。 */
+  showReports?: boolean;
+}
+
 /** 统一上传入口：多选取/拖 zip，1 个按 folder-zip、多个按 single-zip 解析；进度与失败明细保持原样。 */
-export default function UploadZone() {
+export default function UploadZone({ showReports = true }: UploadZoneProps) {
   const { state, actions } = useApp();
   const fileInput = useRef<HTMLInputElement>(null);
   const busy = state.uploadProgress !== null && state.uploadProgress.phase !== 'done';
@@ -71,15 +76,15 @@ export default function UploadZone() {
       </div>
 
       <ProgressBar progress={state.uploadProgress} />
-      {/* 【v16/R2-c】失败明细面板：ProgressBar 下方、仅在有失败项时渲染。 */}
-      {Array.isArray(state.lastParseIssues) && state.lastParseIssues.length > 0 && (
+      {/* 【v16/R2-c】失败明细面板：ProgressBar 下方、仅在有失败项时渲染；顶层常驻时由父级统一渲染。 */}
+      {showReports && Array.isArray(state.lastParseIssues) && state.lastParseIssues.length > 0 && (
         <ParseIssuesPanel
           issues={state.lastParseIssues}
           onClose={actions.clearParseIssues}
         />
       )}
       {/* 【v44】重复报告：上传区下方、失败面板之后；默认收起，只展示路径不改动库。 */}
-      {Array.isArray(state.dedupeLog) && state.dedupeLog.length > 0 && (
+      {showReports && Array.isArray(state.dedupeLog) && state.dedupeLog.length > 0 && (
         <DedupeReportPanel
           entries={state.dedupeLog}
           onClose={actions.clearDedupeLog}

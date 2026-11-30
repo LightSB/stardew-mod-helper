@@ -172,6 +172,8 @@ export interface AppActions {
   /* ===== 【v45】Filza 式应用内文件管理器：第五套会话态 ===== */
   fmNavigate(path: FMPath): void;
   fmToggleSelect(key: string, selected: boolean): void;
+  /** 【v47/T02】批量写第五套勾选：复用 reducer 既有 SET_FM_SELECTION，不新增 reducer action。 */
+  setFMSelection(keys: string[], selected: boolean): void;
   /** 【v45/P1】一次性清空全部 FM 勾选，不触碰其它四套勾选。 */
   clearFMSelection(): void;
   fmCopy(items: FMClipboardItem[]): void;
@@ -1119,6 +1121,17 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       return;
     }
     dispatch({ type: 'SET_FM_SELECTION', keys: [key], selected });
+  }, []);
+
+  /** 【v47/T02】批量第五套勾选：复用 reducer 既有 SET_FM_SELECTION（支持批量 keys）。 */
+  const setFMSelection = useCallback((keys: string[], selected: boolean): void => {
+    const safe = (Array.isArray(keys) ? keys : []).filter(
+      (key) => typeof key === 'string' && key.length > 0,
+    );
+    if (safe.length === 0) {
+      return;
+    }
+    dispatch({ type: 'SET_FM_SELECTION', keys: safe, selected });
   }, []);
 
   /** 【v45/P1】清空 FM 第五套勾选：复用 reducer 既有 CLEAR_FM_SELECTION，多选一次性归零。 */
@@ -2171,6 +2184,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       clearDedupeLog,
       fmNavigate,
       fmToggleSelect,
+      setFMSelection,
       clearFMSelection,
       fmCopy,
       fmCut,
@@ -2238,6 +2252,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       clearDedupeLog,
       fmNavigate,
       fmToggleSelect,
+      setFMSelection,
       clearFMSelection,
       fmCopy,
       fmCut,

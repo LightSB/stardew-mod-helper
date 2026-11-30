@@ -1,11 +1,9 @@
 /**
- * 【v46】Filza 干净文件行：蓝色文件夹 SVG + 完整名称（不截断） + 真实右侧信息 + ⓘ + ›。
- * 移除行内 7 个文字按钮与常显勾选框：勾选框仅在 multiSelectMode 下出现；
- * 长按 / ⓘ 统一弹菜单（回调父级），点击走既有 handleOpen 分派（父级 onOpen 已含 click 抑制）。
- * 禁用 emoji，全部内联 SVG（FMIcons，沿用 TabIcon 写法）。
+ * 【v47】Filza 干净文件行（memo）：蓝色文件夹 SVG + 完整名称 + 真实右侧信息 + ⓘ + ›。
+ * 勾选框与 ⓘ 的 touch/click 均 stopPropagation，杜绝长按与打开双触发；
  * 勾选只回调父级写 fmSelectedNodeKeys，绝不触碰其余四套勾选。
  */
-import type { ReactElement } from 'react';
+import { memo, type ReactElement } from 'react';
 import type { VirtualNode } from '../../types/workspace';
 import { formatDate, formatFileSize } from '../../utils/format';
 import { refToKey } from '../../utils/virtualFS';
@@ -37,7 +35,7 @@ function nodeMeta(node: VirtualNode): string {
   return `${children?.length ?? 0} 项`;
 }
 
-export default function FMNodeRow({
+function FMNodeRowImpl({
   node,
   selected,
   multiSelectMode,
@@ -62,7 +60,11 @@ export default function FMNodeRow({
       }}
     >
       {multiSelectMode && (
-        <label className="tap-target flex shrink-0 cursor-pointer items-center rounded-lg px-1">
+        <label
+          className="tap-target flex shrink-0 cursor-pointer items-center rounded-lg px-1"
+          onTouchStart={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
           <input
             type="checkbox"
             className="h-4 w-4 accent-brand-600"
@@ -90,8 +92,13 @@ export default function FMNodeRow({
       </button>
       <button
         type="button"
-        className="fm-row-info tap-target flex h-10 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--app-muted)]"
-        onClick={onInfo}
+        className="fm-row-info tap-target flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[var(--app-muted)]"
+        onTouchStart={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          // ⓘ 与长按共用菜单：阻断冒泡，避免手势层同时触发长按。
+          event.stopPropagation();
+          onInfo();
+        }}
         aria-label={`信息 ${node.name}`}
         title={`操作 ${node.name}`}
       >
@@ -103,3 +110,6 @@ export default function FMNodeRow({
     </li>
   );
 }
+
+const FMNodeRow = memo(FMNodeRowImpl);
+export default FMNodeRow;

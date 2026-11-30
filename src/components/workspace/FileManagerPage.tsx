@@ -1,14 +1,15 @@
 /**
- * 【v46】Filza 式应用内文件管理器主页面。
- * 布局：StatusBar（全局不动）→ FMNavBar（第二行 sticky）→ 文件列表（干净行 + 左滑返回 +
- * 长按/ⓘ 菜单）→ FMTaskBar（页面内 sticky，位于全局 TabBar 之上）。
+ * 【v47】Filza 式应用内文件管理器主页面。
+ * 布局：StatusBar（全局不动）→ FMNavBar（第二行 sticky）→ 搜索/报告/文件列表 →
+ * FMTaskBar（页面内 sticky，位于全局 TabBar 之上）。
  * 数据层零改动：虚拟根树、8 个 FM action、saveMods、packTreeToZip 全部复用；
  * 点击分派与 7 项操作文案逐字保留；五套勾选严格隔离——FM 只写 fmSelectedNodeKeys。
  */
-import { useMemo, useRef, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { APP_CONFIG } from '../../config';
 import { useApp } from '../../hooks/useAppState';
 import useFMGesture from '../../hooks/useFMGesture';
+import useFMSelection from '../../hooks/useFMSelection';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { useRestoreScroll } from '../../hooks/useRestoreScroll';
 import { useToast } from '../../hooks/useToast';
@@ -57,7 +58,9 @@ import EmptyState from '../ui/EmptyState';
 import Portal from '../ui/Portal';
 import BatchSuffixDialog from './BatchSuffixDialog';
 import Breadcrumb from './Breadcrumb';
+import DedupeReportPanel from './DedupeReportPanel';
 import FMClipboardBar from './FMClipboardBar';
+import FMImportDialog from './FMImportDialog';
 import FMNavBar from './FMNavBar';
 import FMNodeMenu from './FMNodeMenu';
 import FMNodeRow from './FMNodeRow';
@@ -70,8 +73,8 @@ import ImagePreviewDialog from './ImagePreviewDialog';
 import JsonEditDialog from './JsonEditDialog';
 import LibrarySearch from './LibrarySearch';
 import ManifestEditDialog from './ManifestEditDialog';
+import ParseIssuesPanel from './ParseIssuesPanel';
 import ProgressBar from './ProgressBar';
-import UploadZone from './UploadZone';
 
 interface FileManagerPageProps {
   /** 工具栏「打包所选」唤起独立浮层；浮层只读 selectedPackIds，与第五套零交叉。 */
@@ -96,6 +99,14 @@ interface PreviewState {
   message?: string;
 }
 
+/** 【v48/P2-2】FMNodeRow 四个行回调的引用集合；与 FMNodeRowProps 的回调签名保持一致。 */
+interface FMNodeRowCallbacks {
+  onToggleSelect: (selected: boolean) => void;
+  onOpen: () => void;
+  onLongPress: () => void;
+  onInfo: () => void;
+}
+
 const MANIFEST_BASENAME = /^manifest\.json$/i;
 const JSON_BASENAME = (name: string): boolean => name.toLowerCase().endsWith('.json');
 const READ_FAILURE = '文件内容读取失败，请稍后重试或重新上传该模组';
@@ -103,6 +114,16 @@ const DEFAULT_FOLDER_TREE_UI = {
   checkedFolderKeys: [] as string[],
   expandMode: 'default' as const,
   expandedOverrides: {} as Record<string, boolean>,
+};
+
+/** 【v47/T04】不可用态的可点提示文案：杜绝 disabled 静默吞点击。 */
+const DISABLED_HINTS: Record<string, string> = {
+  '粘贴到此处': '请先复制或剪切文件夹，再进入目标目录',
+  '压缩所选': '请先勾选要压缩的文件或文件夹',
+  '压缩': '请先勾选要压缩的文件或文件夹',
+  '复制': '请先勾选要复制的文件夹',
+  '剪切': '请先勾选要剪切的文件夹',
+  '移动': '请先勾选要移动的文件夹',
 };
 
 /** 深度命中 → 可下钻的虚拟路径；文件命中定位到其父目录，不改任何勾选。 */
@@ -172,10 +193,14 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const parentId: string | null = path.length > 0 ? path[path.length - 1].nodeId : null;
   const moveTargets = useMemo(() => collectMoveTargets(mods), [mods]);
 
+  // 【v47/T02】多选会话态：状态机是唯一写入口，phase 不进 WorkspaceState。
+  const selection = useFMSelection();
+  const multiSelectMode = selection.phase === 'selecting';
+
   // 【v46】UI 会话态：刷新即失，不进 WorkspaceState，不碰五套勾选。
   const [menuNode, setMenuNode] = useState<VirtualNode | null>(null);
   const [searchExpanded, setSearchExpanded] = useState(false);
-  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
 
   // 【v45】浏览位置与搜索位置各自独立；关闭浏览 / 退出搜索时各自恢复。
   useRestoreScroll(typeof nav.scrollY === 'number' ? nav.scrollY : 0, !browsing && !searchMode, () => undefined);
@@ -194,14 +219,25 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [moveSource, setMoveSource] = useState<NodeRef | null>(null);
   const [movePickerOpen, setMovePickerOpen] = useState(false);
-  // 【v45兼容】上传区默认展开：解析失败面板须在上传后立即可见（v16 契约）；
-  // 任务栏「上传」按钮仍可切换折叠，Filza 入口不丢。
-  const [uploadOpen, setUploadOpen] = useState(true);
   const [folderCheckOpen, setFolderCheckOpen] = useState(false);
   const [showIds, setShowIds] = useLocalStorage<boolean>(APP_CONFIG.storageKeys.showIds, false);
   const [exportFormat, setExportFormat] = useState<ExportFormat>('md');
   const [batchSuffixOpen, setBatchSuffixOpen] = useState(false);
   const [batchScope, setBatchScope] = useState<'all' | 'selected'>('all');
+
+  // 【v47/T01】「检查更新」手动入口的结果提示；真实检查由 main.tsx 监听 DOM 事件执行。
+  useEffect(() => {
+    const onNotice = (): void => {
+      pushToast('已检查更新；若界面未变化，请完全关闭应用后重开', 'info');
+    };
+    window.addEventListener('sdmh:update-notice', onNotice);
+    return () => window.removeEventListener('sdmh:update-notice', onNotice);
+  }, [pushToast]);
+
+  const handleCheckUpdate = (): void => {
+    pushToast('正在检查更新…', 'info');
+    window.dispatchEvent(new CustomEvent('sdmh:check-update'));
+  };
 
   /* ===== 既有功能入口所需派生数据（与 LocalModLibrary 同口径） ===== */
   const sort = state.librarySort ?? 'name';
@@ -261,13 +297,15 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   };
 
   /* ===== 第五套勾选与 FM 操作 ===== */
-  const isSelected = (ref: NodeRef): boolean => selectedKeys.includes(refToKey(ref));
+  const isSelected = (ref: NodeRef): boolean => selection.isSelected(refToKey(ref));
   const selectedRefs = selectedKeys
     .map((key) => parseRefKey(key))
     .filter((ref): ref is NodeRef => ref !== null && mods.some((mod) => mod.id === ref.modId));
   const copyableItems = selectedRefs
     .filter((ref) => ref.nodeId !== null)
     .map((ref) => ({ modId: ref.modId, nodeId: ref.nodeId as string }));
+  /** 全选 / 反选范围：当前可见列表（虚拟根允许 modId::@root 勾选）。 */
+  const visibleKeys = useMemo(() => children.map((node) => refToKey(node.ref)), [children]);
 
   const handleOpen = async (node: VirtualNode): Promise<void> => {
     if (node.kind === 'dir') {
@@ -443,7 +481,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     }
   };
 
-  /* ===== v46：导航 / 手势 / 菜单 / 多选会话态 ===== */
+  /* ===== v47：导航 / 手势 / 菜单 / 多选会话态 ===== */
   const navigateUp = (): void => {
     if (browsing) {
       actions.fmNavigate(path.slice(0, -1));
@@ -458,7 +496,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     return map;
   }, [children]);
 
-  const gestureEnabled = browsing && !multiSelectMode && !searchMode && menuNode === null;
+  const gestureEnabled = browsing && !multiSelectMode && !searchMode && menuNode === null && !importOpen;
   const { listHandlers, shouldSuppressClick, resetSuppressClick } = useFMGesture({
     enabled: gestureEnabled,
     onSwipeBack: navigateUp,
@@ -466,15 +504,75 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     nodeByKey: (key) => childByKey.get(key),
   });
 
+  /**
+   * 【v48/P2-2】FMNodeRow 四个回调稳定化：按行 key 缓存一次，后续 render 复用同一引用，
+   * 让 memo(FMNodeRow) 的浅比较真正命中（未变化的行不再重渲染，消除大列表卡顿）。
+   * 依赖走 ref 转发，回调内读到的始终是最新 state/action，无闭包陷阱。
+   */
+  const rowCallbacksRef = useRef<Map<string, FMNodeRowCallbacks>>(new Map());
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const suppressClickRef = useRef(shouldSuppressClick);
+  suppressClickRef.current = shouldSuppressClick;
+  const handleOpenRef = useRef(handleOpen);
+  handleOpenRef.current = handleOpen;
+  const childByKeyRef = useRef(childByKey);
+  childByKeyRef.current = childByKey;
+  const setMenuNodeRef = useRef(setMenuNode);
+  setMenuNodeRef.current = setMenuNode;
+
+  const getRowCallbacks = (node: VirtualNode): FMNodeRowCallbacks => {
+    const key = refToKey(node.ref);
+    const cached = rowCallbacksRef.current.get(key);
+    if (cached) {
+      return cached;
+    }
+    const callbacks: FMNodeRowCallbacks = {
+      onToggleSelect: (selected: boolean): void => {
+        selectionRef.current.toggle(key, selected);
+      },
+      onOpen: (): void => {
+        if (suppressClickRef.current()) {
+          return;
+        }
+        // 用当前 key 反查最新节点，避免缓存回调捕获到过期的 node（重命名 / 数据刷新）。
+        void handleOpenRef.current(childByKeyRef.current.get(key) ?? node);
+      },
+      onLongPress: (): void => {
+        setMenuNodeRef.current(childByKeyRef.current.get(key) ?? node);
+      },
+      onInfo: (): void => {
+        setMenuNodeRef.current(childByKeyRef.current.get(key) ?? node);
+      },
+    };
+    rowCallbacksRef.current.set(key, callbacks);
+    return callbacks;
+  };
+
   const openMoreMenu = (): void => {
     moreMenuRef.current?.querySelector<HTMLButtonElement>('[aria-label="更多操作"]')?.click();
   };
 
-  /** 节点操作回调：菜单 7 项与旧行内按钮共用同一口径，全部只写第五套勾选。 */
+  const handleDisabledHint = (label: string): void => {
+    pushToast(DISABLED_HINTS[label] ?? `${label} 暂不可用`, 'info');
+  };
+
+  const handleAddFile = (): void => {
+    fileInput.current?.click();
+  };
+
+  const handleAddFolder = (): void => {
+    const name = window.prompt('新文件夹名称');
+    if (name && name.trim().length > 0) {
+      actions.addFolderIntoNode(currentModId, parentId, name.trim());
+    }
+  };
+
+  /** 节点操作回调：菜单 7 项文案逐字不变，全部只写第五套勾选。 */
   const menuHandlersFor = (node: VirtualNode) => ({
     onSelect: () => {
-      actions.fmToggleSelect(refToKey(node.ref), true);
-      setMultiSelectMode(true);
+      selection.enter();
+      selection.toggle(refToKey(node.ref), true);
     },
     onCopy: node.ref.nodeId !== null && node.kind === 'dir'
       ? () => actions.fmCopy([{ modId: node.ref.modId, nodeId: node.ref.nodeId as string }])
@@ -489,23 +587,22 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     onDownload: node.kind === 'file' ? () => handleDownload(node) : undefined,
   });
 
-  const renderNode = (node: VirtualNode): ReactElement => (
-    <FMNodeRow
-      key={refToKey(node.ref)}
-      node={node}
-      selected={isSelected(node.ref)}
-      multiSelectMode={multiSelectMode}
-      onToggleSelect={(selected) => actions.fmToggleSelect(refToKey(node.ref), selected)}
-      onOpen={() => {
-        if (shouldSuppressClick()) {
-          return;
-        }
-        void handleOpen(node);
-      }}
-      onLongPress={() => setMenuNode(node)}
-      onInfo={() => setMenuNode(node)}
-    />
-  );
+  const renderNode = (node: VirtualNode): ReactElement => {
+    // 【v48/P2-2】同一 key 恒定复用回调引用，memo(FMNodeRow) 浅比较才能命中。
+    const callbacks = getRowCallbacks(node);
+    return (
+      <FMNodeRow
+        key={refToKey(node.ref)}
+        node={node}
+        selected={isSelected(node.ref)}
+        multiSelectMode={multiSelectMode}
+        onToggleSelect={callbacks.onToggleSelect}
+        onOpen={callbacks.onOpen}
+        onLongPress={callbacks.onLongPress}
+        onInfo={callbacks.onInfo}
+      />
+    );
+  };
 
   const currentName = crumbNames.length > 0 ? crumbNames[crumbNames.length - 1] : '全部文件';
   const parentName = crumbNames.length > 1 ? crumbNames[crumbNames.length - 2] : '全部文件';
@@ -520,23 +617,17 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         canGoUp={browsing}
         editActive={multiSelectMode}
         onBack={navigateUp}
-        onToggleEdit={() => setMultiSelectMode((value) => !value)}
+        onToggleEdit={() => {
+          if (multiSelectMode) {
+            selection.exit();
+          } else {
+            selection.enter();
+          }
+        }}
         onMore={openMoreMenu}
       />
 
       <div className="fm-body">
-        {/* 文案逐字保留：「收起上传 / 上传模组 zip」toggle；任务栏「上传」图标为 Filza 新增入口。 */}
-        <div className="flex justify-end px-1">
-          <button
-            type="button"
-            className="secondary-btn h-9 text-xs"
-            onClick={() => setUploadOpen((value) => !value)}
-            aria-expanded={uploadOpen}
-            aria-label={uploadOpen ? '收起上传' : '上传模组 zip'}
-          >
-            {uploadOpen ? '收起上传' : '上传模组 zip'}
-          </button>
-        </div>
         <FMSearchBar
           value={query}
           onChange={(value) => actions.setLibraryQuery(value)}
@@ -544,18 +635,42 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           onToggle={() => setSearchExpanded((value) => !value)}
         />
 
-        {/* 上传入口：任务栏「上传」与上方 toggle 均可切换；收起时不占 Filza 列表空间。 */}
-        {uploadOpen && (
-          <div className="mt-2" aria-label="上传本地模组区">
-            <UploadZone />
-          </div>
-        )}
-        {showIds && (
+        {/* 【v47/T03】按 ID 勾选跟随 showIds，仅在搜索面板展开时显示；多 ID 勾选口径逐字不变。 */}
+        {searchExpanded && showIds && (
           <div className="mt-2">
             <IdAutoSelect />
           </div>
         )}
+
         <ProgressBar progress={state.packProgress} />
+
+        {/* 【v47/T03】解析失败 / 重复报告顶层常驻：关导入模态后仍可见，且仅一份。 */}
+        {Array.isArray(state.lastParseIssues) && state.lastParseIssues.length > 0 && (
+          <div className="mt-2" aria-label="解析失败报告常驻区">
+            <ParseIssuesPanel issues={state.lastParseIssues} onClose={actions.clearParseIssues} />
+          </div>
+        )}
+        {Array.isArray(state.dedupeLog) && state.dedupeLog.length > 0 && (
+          <div className="mt-2" aria-label="重复报告常驻区">
+            <DedupeReportPanel entries={state.dedupeLog} onClose={actions.clearDedupeLog} />
+          </div>
+        )}
+
+        {/* 隐藏 file input：由「更多操作 → 添加文件」唤起，沿用既有 pickFilesIntoNode。 */}
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          className="hidden"
+          aria-label="选择要添加的文件"
+          onChange={(event) => {
+            const files = Array.from(event.target.files ?? []);
+            if (files.length > 0 && currentModId) {
+              void actions.pickFilesIntoNode(currentModId, parentId, files).catch(() => undefined);
+            }
+            event.target.value = '';
+          }}
+        />
 
         {/* 搜索模式：多 ID 自动勾选与关键词深度命中并存，两个滚动位置独立 */}
         {searchMode && !browsing && (
@@ -591,63 +706,10 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           </>
         )}
 
-        {/* 浏览模式：虚拟根 / 逐级下钻 */}
+        {/* 浏览模式：虚拟根 / 逐级下钻；旧 secondary-btn 按钮区已全部归位到导航栏/菜单/长按菜单。 */}
         {!searchMode || browsing ? (
           <section className="fm-list-section" aria-label="文件列表">
-            <div className="fm-list-actions flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                {browsing && (
-                  <button type="button" className="secondary-btn text-xs" onClick={handleCloseBrowse}>
-                    关闭浏览
-                  </button>
-                )}
-              </div>
-              {browsing && (
-                <div className="flex shrink-0 gap-2">
-                  <button type="button" className="secondary-btn text-xs" onClick={() => fileInput.current?.click()} disabled={!currentModId} aria-label="添加文件到当前目录">+ 文件</button>
-                  <button
-                    type="button"
-                    className="secondary-btn text-xs"
-                    disabled={!currentModId}
-                    aria-label="新建文件夹"
-                    onClick={() => {
-                      const name = window.prompt('新文件夹名称');
-                      if (name && name.trim().length > 0) {
-                        actions.addFolderIntoNode(currentModId, parentId, name.trim());
-                      }
-                    }}
-                  >
-                    + 文件夹
-                  </button>
-                  <input
-                    ref={fileInput}
-                    type="file"
-                    multiple
-                    className="hidden"
-                    onChange={(event) => {
-                      const files = Array.from(event.target.files ?? []);
-                      if (files.length > 0 && currentModId) {
-                        void actions.pickFilesIntoNode(currentModId, parentId, files).catch(() => undefined);
-                      }
-                      event.target.value = '';
-                    }}
-                  />
-                </div>
-              )}
-            </div>
-
             {browsing && <Breadcrumb path={path} names={crumbNames} onJump={handleJump} />}
-
-            {selectedRefs.length > 0 && (
-              <div className="fm-selection-bar mt-2 flex flex-wrap gap-2 rounded-xl px-3 py-2" style={{ backgroundColor: 'var(--app-surface)' }}>
-                <span className="min-w-0 flex-1 text-[11px] text-[var(--app-muted)]">已选 {selectedRefs.length} 项</span>
-                <button type="button" className="secondary-btn text-xs" onClick={() => actions.fmCopy(copyableItems)} disabled={copyableItems.length === 0}>复制</button>
-                <button type="button" className="secondary-btn text-xs" onClick={() => actions.fmCut(copyableItems)} disabled={copyableItems.length === 0}>剪切</button>
-                <button type="button" className="secondary-btn text-xs" onClick={() => openMovePicker(null)}>移动</button>
-                <button type="button" className="secondary-btn text-xs" onClick={handleCompress}>压缩</button>
-                <button type="button" className="secondary-btn text-xs" onClick={() => actions.clearFMSelection()} aria-label="清空文件勾选">清空勾选</button>
-              </div>
-            )}
 
             {browsing && (
               <FMClipboardBar
@@ -662,7 +724,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
               <div className="mt-3">
                 <EmptyState
                   title={browsing ? '此文件夹为空' : '本地模组库还是空的'}
-                  description={browsing ? '用上方按钮添加文件或新建文件夹。' : '上传 Mods 文件夹打包的 zip 开始管理。模组文件已保存在本机浏览器（IndexedDB），刷新后仍在。'}
+                  description={browsing ? '用「更多操作」添加文件或新建文件夹。' : '上传 Mods 文件夹打包的 zip 开始管理。模组文件已保存在本机浏览器（IndexedDB），刷新后仍在。'}
                   illustration={false}
                 />
               </div>
@@ -712,6 +774,14 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
             onCheckAll={doCheckAll}
             onCheckSelected={doCheckSelected}
             checkedFolderCount={checkedKeys.size}
+            onCheckUpdate={handleCheckUpdate}
+            onCloseBrowse={handleCloseBrowse}
+            canCloseBrowse={browsing}
+            onAddFile={handleAddFile}
+            onAddFolder={handleAddFolder}
+            canAddIntoNode={browsing && currentModId.length > 0}
+            onClearSelection={() => selection.clear()}
+            canClearSelection={selectedKeys.length > 0}
           />
         </div>
 
@@ -899,6 +969,9 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         />
       )}
 
+      {/* 导入模态：UploadZone 在模态内，报告面板在顶层常驻（无双份）。 */}
+      <FMImportDialog open={importOpen} onClose={() => setImportOpen(false)} />
+
       {/* 长按 / ⓘ 共用的节点操作菜单。 */}
       {menuNode && (
         <FMNodeMenu
@@ -917,14 +990,30 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         multiSelectMode={multiSelectMode}
         canPaste={browsing && clipboardCount > 0}
         canCompress={selectedRefs.length > 0}
-        onSelect={() => setMultiSelectMode((value) => !value)}
+        onSelect={() => {
+          if (multiSelectMode) {
+            selection.exit();
+          } else {
+            selection.enter();
+          }
+        }}
         onSort={() => actions.setLibrarySort(nextSortMode(sort))}
         onSearch={() => setSearchExpanded(true)}
-        onUpload={() => setUploadOpen((value) => !value)}
+        onUpload={() => setImportOpen(true)}
         onMore={openMoreMenu}
         onPack={onGoPack}
         onPaste={handlePaste}
         onCompress={handleCompress}
+        onSelectAll={() => selection.selectAll(visibleKeys)}
+        onInvert={() => selection.invert(visibleKeys)}
+        onCopy={() => actions.fmCopy(copyableItems)}
+        onCut={() => actions.fmCut(copyableItems)}
+        onMove={() => openMovePicker(null)}
+        onClear={() => selection.clear()}
+        onDone={() => selection.exit()}
+        canCopy={copyableItems.length > 0}
+        canMove={selectedRefs.length > 0}
+        onDisabledHint={handleDisabledHint}
       />
     </div>
   );

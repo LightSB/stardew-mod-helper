@@ -1,0 +1,81 @@
+%% v47 · 三条核心流程：PWA 更新检测 / 多选批量操作 / 导入进菜单
+
+%% ===== ① PWA 强制更新检测（iOS standalone 可靠触达）=====
+sequenceDiagram
+    autonumber
+    actor U as iPhone 主屏启动
+    participant M as main.tsx
+    participant R as registerSW / Workbox
+    participant AU as appUpdate.ts
+    participant SW as Service Worker
+    participant V as version.json (静态/no-store)
+
+    U->>M: 冷启动 / 从后台回前台(visibilitychange)
+    M->>R: registerSW({immediate:true, onRegisteredSW})
+    R->>SW: register() → onRegisteredSW(reg)
+    R->>R: autoUpdate 分支: activated(isUpdate)→reload()
+    M->>R: reg.update()（主动检查 sw.js）
+    M->>AU: fetchRemoteStamp() → fetch(VERSION_URL + ?t=now, cache:'no-store')
+    AU->>V: GET version.json（排除 precache，走网络）
+    V-->>AU: { stamp: remote }
+    AU->>AU: stampMismatch = remote !== APP_BUILD_STAMP
+    alt 版本不一致
+        AU->>AU: markReloadAttempted(remote) → sessionStorage
+        alt 本会话首次尝试
+            AU->>R: reg.update()
+            opt reg.waiting 存在（卡在 waiting）
+                AU->>SW: waiting.postMessage({type:'SKIP_WAITING'})
+                SW->>SW: skipWaiting + clientsClaim
+            end
+            SW-->>M: activated(isUpdate)
+            R->>M: window.location.reload()
+            M->>U: 加载新 chunk（新戳）
+            Note over M,V: 再次对比戳相等 → 停止，不重复 reload
+        else 已尝试过（防死循环）
+            AU-->>U: 不 reload，FMMoreMenu「检查更新」提示「完全关闭后重开」
+        end
+    else 版本一致
+        AU-->>U: 正常运行（旧缓存问题已解除）
+    end
+    Note over M,SW: 红线：API 响应绝不进 SW 缓存；版本检测仅走静态资源
+
+%% ===== ② 多选批量操作（状态机）=====
+stateDiagram-v2
+    [*] --> idle
+    idle --> selecting: 任务栏/导航栏/长按菜单 点「选择」→ enter()
+    selecting --> idle: 「完成」/退出 → exit() → clearFMSelection()
+    selecting --> selecting: 点勾选框 / 全选 selectAll / 反选 invert
+    selecting --> selecting: 批量复制/剪切/移动/压缩/打包
+    note right of selecting
+      仅写 fmSelectedNodeKeys（第五套）
+      打包只读 selectedPackIds
+      selectedPackIds / mod:id / selectedUpdateIds / checkedFolderKeys 零写入
+      phase 仅组件内 useState，不进 WorkspaceState，不持久化
+    end note
+    selecting --> idle: 清空勾选 clear()
+
+%% ===== ③ 导入进菜单（上传 + 报告常驻 + 按 ID 勾选收进搜索）=====
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant T as FMTaskBar / FMMoreMenu
+    participant D as FMImportDialog (Portal z-50)
+    participant Z as UploadZone
+    participant P as FileManagerPage 顶层报告区
+    participant S as FMSearchBar (展开)
+    participant I as IdAutoSelect
+
+    U->>T: 点「上传」或「导入模组压缩包」
+    T->>D: setImportOpen(true)
+    D->>Z: 渲染上传卡片（showReports=false，保留 testid/文案）
+    U->>Z: 选择 / 拖入 zip
+    Z->>Z: 单个→uploadFolderZip / 多个→uploadSingleZips
+    Z-->>P: state.lastParseIssues / dedupeLog 更新
+    P->>P: 顶层常驻渲染 ParseIssuesPanel + DedupeReportPanel
+    U->>D: 关闭模态（点空白 / 关闭按钮）
+    D-->>P: setImportOpen(false)
+    P-->>U: 报告面板仍可见（不随模态消失、且无双份）
+    U->>T: 点「搜索」→ 展开 FMSearchBar
+    T->>S: expanded=true（showIds 时含 IdAutoSelect）
+    S->>I: 按 ID 勾选面板在搜索区内可见
+    I-->>U: selectByIds 多 ID 自动勾选口径逐字不变
