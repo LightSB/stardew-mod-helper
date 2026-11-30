@@ -1,5 +1,5 @@
+import ApiKeyPanel from './components/ApiKeyPanel';
 import FloatingSelectionMenu from './components/FloatingSelectionMenu';
-import SettingsPanel from './components/SettingsPanel';
 import ModCard from './components/ModCard';
 import ModIdInput from './components/ModIdInput';
 import StatusBar from './components/StatusBar';
@@ -12,7 +12,7 @@ import { AppStoreProvider, useApp } from './hooks/useAppState';
 import { ToastProvider } from './hooks/useToast';
 
 function AppContent() {
-  const { state, actions } = useApp();
+  const { state } = useApp();
   const failedIds = Object.keys(state.loadErrors)
     .map(Number)
     .filter((id) => !state.mods.some((mod) => mod.modId === id));
@@ -24,23 +24,7 @@ function AppContent() {
       <main className="mx-auto w-full max-w-2xl space-y-4 px-4 pb-32 pt-4">
         {state.tab === 'download' ? (
           <>
-            <button
-              type="button"
-              onClick={() => actions.setTab('settings')}
-              aria-label="前往设置配置密钥"
-              className={`app-card flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs ${
-                state.keyStatus === 'valid'
-                  ? 'text-[var(--app-muted)]'
-                  : 'border-rose-500/50 bg-rose-500/10 font-semibold text-rose-400'
-              }`}
-            >
-              <span>
-                {state.keyStatus === 'valid'
-                  ? '密钥已就绪'
-                  : '密钥未配置或校验失败 · 前往设置'}
-              </span>
-              <span aria-hidden="true">›</span>
-            </button>
+            <ApiKeyPanel />
             <ModIdInput />
 
             {state.loadingIds.length > 0 && (
@@ -71,8 +55,6 @@ function AppContent() {
               />
             )}
           </>
-        ) : state.tab === 'settings' ? (
-          <SettingsPanel />
         ) : (
           <WorkspacePanel />
         )}

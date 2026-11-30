@@ -225,6 +225,7 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                     onToggleIds={() => setShowIds((value) => !value)}
                     onExportFormatChange={(format) => setExportFormat(format)}
                     onExport={(format) => actions.exportLibrary(format)}
+                    onClear={() => actions.clearLocalLibrary()}
                     onBatchAppendSuffix={() => {
                       setBatchScope('all');
                       setBatchSuffixOpen(true);

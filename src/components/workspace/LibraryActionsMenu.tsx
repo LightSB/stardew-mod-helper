@@ -33,7 +33,7 @@ export interface LibraryActionsMenuProps {
   onToggleIds: () => void;
   onExportFormatChange: (format: ExportFormat) => void;
   onExport: (format: ExportFormat) => void;
-  /** 【v40】清空本地库已迁到设置页；此处不再提供入口，其它菜单项顺序与行为不变。 */
+  onClear: () => void;
   /** 【v12/R4b】新增项均为可选：未传时不渲染批量行，旧调用点 DOM 契约零改动。 */
   onBatchAppendSuffix?: () => void;
   batchSuffixDisabled?: boolean;
@@ -103,6 +103,17 @@ function ExportIcon({ className }: IconProps): ReactElement {
       <path d="M12 3v12" strokeLinecap="round" />
       <path d="m8 11 4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M5 19h14" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function TrashIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true" className={className}>
+      <path d="M4 7h16" strokeLinecap="round" />
+      <path d="M9 7V5h6v2" strokeLinecap="round" />
+      <path d="M6 7l1 13h10l1-13" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M10 11v5M14 11v5" strokeLinecap="round" />
     </svg>
   );
 }
@@ -195,6 +206,7 @@ export default function LibraryActionsMenu({
   onToggleIds,
   onExportFormatChange,
   onExport,
+  onClear,
   onBatchAppendSuffix,
   batchSuffixDisabled = false,
   onBatchAppendSuffixSelected,
@@ -448,7 +460,12 @@ export default function LibraryActionsMenu({
               );
             })}
           </div>
-          {/* 【v40】清空本地库入口迁至设置页，确认流程与清理范围由 clearLocalLibrary 原样保留。 */}
+          <MenuRow
+            icon={TrashIcon}
+            title="清空本地库"
+            subtitle="不可恢复"
+            onClick={onClear}
+          />
           {/* 【v12/R4b】仅在父组件提供回调时渲染；不新增分隔线，保证旧 DOM 契约不变。 */}
           {onBatchAppendSuffix !== undefined && (
             <MenuRow

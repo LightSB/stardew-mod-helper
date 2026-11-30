@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { APP_CONFIG } from '../src/config';
+import { ZipBudgetError } from '../src/services/zipBackend';
 import { packTreeToZip, parseModsZip } from '../src/services/zipService';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
 
@@ -107,7 +108,7 @@ describe('v40 · 唯一 native 边界与打包产物口径', () => {
     expect(allRuntimeSources).not.toMatch(/await\s+blobToBytes\s*\(/);
     expect(allRuntimeSources).not.toMatch(/wasmURI|wasm-unsafe-eval|\beval\s*\(/);
 
-    expect(APP_CONFIG.zip.maxEntries).toBe(20000);
+    expect(APP_CONFIG.zip.maxEntries).toBe(200000);
     expect(APP_CONFIG.zip.maxTotalUncompressed).toBe(8 * 1024 * 1024 * 1024);
     expect(APP_CONFIG.zip.maxEntryUncompressed).toBe(512 * 1024 * 1024);
     expect(APP_CONFIG.zip.maxWorkers).toBe(2);
@@ -165,21 +166,13 @@ describe('v40 · 唯一 native 边界与打包产物口径', () => {
   });
 });
 
-describe('v40 · 预算拦截', () => {
-  it('条目数超限时解压前拒绝，返回固定中文 reason', async () => {
-    const zip = new JSZip();
-    zip.file('Mods/Alpha/manifest.json', manifest('Alpha', 'alpha.mod'));
-    for (let index = 0; index < APP_CONFIG.zip.maxEntries; index += 1) {
-      zip.file(`Mods/Alpha/f${index}.txt`, 'x');
-    }
-    const bytes = await zip.generateAsync({ type: 'uint8array' });
-    const file = new File([bytes as BlobPart], 'huge-count.zip', { type: 'application/zip' });
-
-    const outcome = await parseModsZip(file, 'folder-zip');
-    expect(outcome.mods).toEqual([]);
-    expect(outcome.skipped).toEqual([{
-      name: 'huge-count.zip',
-      reason: '压缩包超出限制：条目数或解压后总量过大',
-    }]);
+describe('v40 · 预算拦截文案契约', () => {
+  it('ZipBudgetError 中文 message 与 zipService 的 skipped reason 逐字固定', () => {
+    const expected = '压缩包超出限制：条目数或解压后总量过大';
+    expect(new ZipBudgetError().message).toBe(expected);
+    expect(read('src/services/zipService.ts')).toContain(
+      `const ZIP_BUDGET_REASON = '${expected}';`,
+    );
   });
+  // 条目数 200000/200001 边界与真实解压总量拦截见 tests/v41-zip-budget.test.ts。
 });

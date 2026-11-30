@@ -38,9 +38,9 @@ export const APP_CONFIG = {
   },
   /** 【v15/R3】打包文件名前缀：最终固定 Mods.zip（无日期） */
   pack: { fileNamePrefix: 'Mods' },
-  /** 【v40】native zip 后端预算：零解压拦截解压炸弹，maxWorkers 限制 iOS 堆/线程峰值。 */
+  /** 【v40/v41】native zip 后端预算：条目数只拦极端炸弹，解压总量按真实字节判定；maxWorkers 限制 iOS 堆/线程峰值。 */
   zip: {
-    maxEntries: 20000,
+    maxEntries: 200000,
     maxTotalUncompressed: 8 * 1024 * 1024 * 1024,
     maxEntryUncompressed: 512 * 1024 * 1024,
     maxWorkers: 2,

@@ -193,11 +193,6 @@ function normalizeStoredFontMode(value: unknown): FontMode {
   return value === 'custom' ? 'custom' : 'system';
 }
 
-/** 【v40】主导航持久化值必须过三态白名单；缺失/非法一律回 download。 */
-function normalizeStoredTab(value: unknown): TabKey {
-  return value === 'workspace' || value === 'settings' ? value : 'download';
-}
-
 /** 【v35】持久化的文件夹展开态：只含展开相关字段，绝不包含 checkedFolderKeys。 */
 export interface StoredFolderExpandUi {
   expandMode: FolderExpandMode;
@@ -257,7 +252,6 @@ function createInitialState(
   librarySort: SortMode = 'name',
   fontMode: FontMode = 'system',
   storedFolderExpandUi: StoredFolderExpandUi = DEFAULT_FOLDER_EXPAND_UI,
-  storedTab: TabKey = 'download',
 ): AppState {
   const folderExpandUi = normalizeStoredFolderExpandUi(storedFolderExpandUi);
   return {
@@ -275,7 +269,7 @@ function createInitialState(
     history: Array.isArray(history) ? history.slice(0, MAX_HISTORY) : [],
     theme: theme === 'dark' ? 'dark' : 'light',
     fontMode: normalizeStoredFontMode(fontMode),
-    tab: normalizeStoredTab(storedTab),
+    tab: 'download',
     ...createWorkspaceInitialState(),
     // 【v15/R1】两滚动字段显式声明为 0（会话内存，绝不持久化）。
     libraryScrollY: 0,
@@ -416,7 +410,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     APP_CONFIG.storageKeys.fontMode,
     'system',
   );
-  const [storedTab, setStoredTab] = useLocalStorage<TabKey>(APP_CONFIG.storageKeys.tab, 'download');
   // 【v35】文件夹展开态：与 librarySort 同一套 useLocalStorage → init → effect 写回模式。
   const [storedFolderExpandUi, setStoredFolderExpandUi] =
     useLocalStorage<StoredFolderExpandUi>(
@@ -434,7 +427,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       normalizeStoredSort(storedLibrarySort),
       normalizeStoredFontMode(storedFontMode),
       normalizeStoredFolderExpandUi(storedFolderExpandUi),
-      normalizeStoredTab(storedTab),
     ),
   );
   const { pushToast } = useToast();
@@ -472,10 +464,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     setStoredFontMode(state.fontMode);
     document.documentElement.dataset.font = state.fontMode;
   }, [setStoredFontMode, state.fontMode]);
-  // 【v40】主导航页持久化：切换 Tab 后刷新仍回到原页；无存储/非法值由 createInitialState 回 download。
-  useEffect(() => {
-    setStoredTab(state.tab);
-  }, [setStoredTab, state.tab]);
   // 【v35】展开态持久化：只写 expandMode + expandedOverrides，勾选态不落盘。
   // ref 去重避免 SET_FOLDER_CHECK 等只改勾选的动作触发无谓写入。
   useEffect(() => {

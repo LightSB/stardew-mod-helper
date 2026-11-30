@@ -17,8 +17,8 @@ export type DownloadKind = 'main' | 'chinese' | 'prerequisite';
 export type ThemeMode = 'dark' | 'light';
 /** 【v24】全局字体模式：系统字体 / 内置犬神志字体。 */
 export type FontMode = 'system' | 'custom';
-/** 【修改 R62 / v40】主导航三项，'history' 字面量彻底移除；新增设置页。 */
-export type TabKey = 'download' | 'workspace' | 'settings';
+/** 【修改 R62】TabKey 收敛为两项，'history' 字面量彻底移除 */
+export type TabKey = 'download' | 'workspace';
 /** 【新增】WorkspacePanel 三分段 key：v3 的 'search' 更名 'library' */
 export type WorkspaceSegment = 'local' | 'library' | 'pack';
 

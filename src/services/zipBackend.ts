@@ -2,8 +2,9 @@
  * v40 · zip.js native 唯一边界。
  *
  * 所有 zip.js API 只允许在本文件出现：上层只看到不透明 entry handle 与 Blob。
- * native 构建使用纯 JS 回退（无 WASM、无 eval），压缩数据留在 Blob 存储中按需读取，
- * 避免把整包读进 JS 堆；中央目录枚举阶段即完成解压炸弹预算校验。
+ * native 构建使用纯 JS 回退（无 WASM、无 eval），压缩数据留在 Blob 存储中按需读取；
+ * 中央目录只保留条目数极端保护，真正的解压预算在 Blob 落地后按真实字节判定，
+ * 避免把不可信的声明值（ZIP64 哨兵 / 流式写入的 0）当成解压炸弹误杀合法包。
  */
 import {
   BlobReader,
@@ -26,7 +27,7 @@ export interface ZipEntryHandle {
   readonly name: string;
   /** 中央目录标记的目录项。 */
   readonly directory: boolean;
-  /** 中央目录声明的解压后字节数；用于零解压预算校验。 */
+  /** 归一化后的声明字节数（哨兵/未知记 0，仅供参考，不参与预算判定）。 */
   readonly uncompressedSize: number;
   /** zip.js Entry；仅本文件解引用。 */
   readonly raw: unknown;
@@ -107,21 +108,63 @@ export class ZipBudgetError extends Error {
   }
 }
 
-/** 逐条目预算校验：条目数、单条目解压体积、全包解压总量。 */
-function assertBudget(entry: Entry, count: number, total: number): number {
+/**
+ * 声明值可信度归一化：非有限数、≤0、ZIP64 哨兵（0xFFFFFFFF / 0xFFFFFFFFFFFFFFFF）
+ * 一律视为「未知」并计 0。某些 zip 写入器（含 macOS / 老工具 / 流式写入）会把中央目录的
+ * uncompressedSize 填成哨兵或 0，zip.js native 读出的 Number 会虚高到约 4GiB；
+ * 因此声明值只作为参考信息透出，绝不用于预算硬拒绝。
+ */
+function normalizeDeclaredSize(value: unknown): number {
+  const declared = Number(value);
+  if (!Number.isFinite(declared) || declared <= 0) {
+    return 0;
+  }
+  // 32 位 ZIP64 哨兵 0xFFFFFFFF；64 位哨兵 0xFFFFFFFFFFFFFFFF 在 Number 下舍入为 2^64。
+  if (declared === 0xFFFFFFFF || declared >= 0xFFFFFFFFFFFFFFFE) {
+    return 0;
+  }
+  return declared;
+}
+
+/** 条目数极端保护：流式解压下条目数不是内存主因，仅拦截解压炸弹级别的规模。 */
+function assertBudget(entry: Entry, count: number): number {
   if (count > APP_CONFIG.zip.maxEntries) {
     throw new ZipBudgetError();
   }
-  const declared = Number(entry.uncompressedSize);
-  const size = Number.isFinite(declared) && declared > 0 ? declared : 0;
-  if (size > APP_CONFIG.zip.maxEntryUncompressed || total + size > APP_CONFIG.zip.maxTotalUncompressed) {
+  return normalizeDeclaredSize(entry.uncompressedSize);
+}
+
+/** 真实解压字节预算作用域：只随 withZipReader 回调存活，不进入公开接口。 */
+interface BudgetScope {
+  total: number;
+}
+const BUDGET_SCOPE: unique symbol = Symbol('zipBudgetScope');
+type BudgetedHandle = ZipEntryHandle & { readonly [BUDGET_SCOPE]?: BudgetScope };
+
+/**
+ * 真实字节累计：只有 Blob 真正解压出来后才计入预算。
+ * 单条超过 512MiB 的合法大贴图/音频仅提示不拒绝（真正硬门槛是全包总量 8GiB）；
+ * 总量超限抛固定中文 ZipBudgetError，由 zipService 归入既有中文 reason。
+ */
+function accountDecompressedBytes(handle: ZipEntryHandle, blob: Blob): void {
+  const scope = (handle as BudgetedHandle)[BUDGET_SCOPE];
+  if (scope === undefined) {
+    return;
+  }
+  if (blob.size > APP_CONFIG.zip.maxEntryUncompressed) {
+    console.warn(
+      `[zip] 条目 ${handle.name.slice(0, 120)} 解压后 ${blob.size} 字节，超过建议上限 ` +
+        `${APP_CONFIG.zip.maxEntryUncompressed} 字节；已保留该条目。`,
+    );
+  }
+  scope.total += blob.size;
+  if (scope.total > APP_CONFIG.zip.maxTotalUncompressed) {
     throw new ZipBudgetError();
   }
-  return size;
 }
 
 /**
- * 在回调内打开 zip：先惰性枚举中央目录并完成预算校验，再交出句柄。
+ * 在回调内打开 zip：只惰性枚举中央目录做条目数保护，再交出句柄。
  * reader.close() 放在 finally，保证异常路径也不残留资源。
  */
 export async function withZipReader<T>(
@@ -130,18 +173,19 @@ export async function withZipReader<T>(
 ): Promise<T> {
   const reader = new ZipReader(new BlobReader(file));
   const entries: ZipEntryHandle[] = [];
+  const budget: BudgetScope = { total: 0 };
   let count = 0;
-  let total = 0;
   try {
     for await (const entry of reader.getEntriesGenerator()) {
       count += 1;
-      total += assertBudget(entry, count, total);
+      const declaredSize = assertBudget(entry, count);
       entries.push({
         name: entry.filename,
         directory: entry.directory === true,
-        uncompressedSize: entry.uncompressedSize,
+        uncompressedSize: declaredSize,
         raw: entry,
-      });
+        [BUDGET_SCOPE]: budget,
+      } as ZipEntryHandle);
     }
 
     const handle: ZipHandle = {
@@ -170,6 +214,8 @@ export async function readBlob(handle: ZipEntryHandle): Promise<Blob> {
   if (!(blob instanceof Blob)) {
     throw new Error('无法解压：文件可能已加密或损坏');
   }
+  // 真实字节才是预算依据：声明哨兵不再误杀合法包，逐包落库流程零改动。
+  accountDecompressedBytes(handle, blob);
   return blob;
 }
 

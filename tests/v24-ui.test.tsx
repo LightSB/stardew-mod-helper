@@ -12,7 +12,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import SettingsPanel from '../src/components/SettingsPanel';
+import StatusBar from '../src/components/StatusBar';
 import LocalModLibrary from '../src/components/workspace/LocalModLibrary';
 import { APP_CONFIG } from '../src/config';
 import type { AppState } from '../src/types/domain';
@@ -215,10 +215,10 @@ describe('v24/R5 · 检测按钮形状与短文案', () => {
   });
 });
 
-describe('v24/R6 · 字体按钮与 CSS 契约（v40 移入设置页）', () => {
-  it('U5 设置页字体按钮按 fontMode 切换 aria-label / aria-pressed 并调用 setFontMode', async () => {
+describe('v24/R6 · StatusBar 字体按钮与 CSS 契约', () => {
+  it('U5 字体按钮按 fontMode 切换 aria-label / aria-pressed 并调用 setFontMode', async () => {
     mocks.state.fontMode = 'system';
-    await render(React.createElement(SettingsPanel));
+    await render(React.createElement(StatusBar));
     const systemButton = byLabel('切换到犬神志字体');
     expect(systemButton.getAttribute('aria-pressed')).toBe('false');
     await click(systemButton);
@@ -226,11 +226,9 @@ describe('v24/R6 · 字体按钮与 CSS 契约（v40 移入设置页）', () => 
     await cleanup();
 
     mocks.state.fontMode = 'custom';
-    await render(React.createElement(SettingsPanel));
-    // 分段按钮的 aria-pressed 表示「当前是否已选中该模式」，与旧单切换按钮语义不同。
-    expect(byLabel('切换到犬神志字体').getAttribute('aria-pressed')).toBe('true');
+    await render(React.createElement(StatusBar));
     const customButton = byLabel('切换到系统字体');
-    expect(customButton.getAttribute('aria-pressed')).toBe('false');
+    expect(customButton.getAttribute('aria-pressed')).toBe('true');
     await click(customButton);
     expect(mocks.actions.setFontMode).toHaveBeenLastCalledWith('system');
   });

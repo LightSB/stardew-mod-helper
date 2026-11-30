@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 /**
- * v40 · 合并工作区 + 三页导航 + 设置页回归：
- *  1. TabBar 三项顺序；下载页只读密钥条文案与跳转；
- *  2. 设置页外观/密钥/数据管理/关于分组，导出格式偏好落盘；
+ * v40 · 合并工作区 + 两页导航回归：
+ *  1. TabBar 两项顺序；下载页首屏 ApiKeyPanel；StatusBar 字体/主题按钮；
  *  3. 工作区两段，搜索框内嵌模组库；关键词只裁剪显示，多 ID 才自动选中；
  *  4. 过滤态浏览标记 search，关闭后原过滤词保留。
  */
@@ -10,11 +9,9 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
-import SettingsPanel from '../src/components/SettingsPanel';
 import StatusBar from '../src/components/StatusBar';
 import TabBar from '../src/components/TabBar';
 import WorkspacePanel from '../src/components/workspace/WorkspacePanel';
-import { APP_CONFIG } from '../src/config';
 import type { AppState } from '../src/types/domain';
 import type { LocalMod } from '../src/types/workspace';
 
@@ -32,7 +29,7 @@ const mocks = vi.hoisted(() => {
     userName: null as string | null, keyMessage: '',
     idsInput: '', mods: [], loadingIds: [], loadErrors: {}, selectedFiles: {}, includeChinese: {},
     history: [], theme: 'light' as 'light' | 'dark', fontMode: 'system' as 'system' | 'custom',
-    tab: 'download' as 'download' | 'workspace' | 'settings',
+    tab: 'download' as 'download' | 'workspace',
     localMods: [] as LocalMod[], selectedPackIds: [] as string[], selectedUpdateIds: [] as string[],
     librarySort: 'name' as const,
     folderTreeUi: { checkedFolderKeys: [] as string[], expandMode: 'all' as const, expandedOverrides: {} },
@@ -168,67 +165,41 @@ beforeEach(() => {
 
 afterEach(async () => { await cleanup(); });
 
-describe('v40 · 三页导航与下载页只读密钥条', () => {
-  it('主导航顺序为 下载 / 工作区 / 设置，默认状态仍可渲染', async () => {
+describe('v40 · 两页导航与下载页密钥卡片', () => {
+  it('主导航顺序为 下载 / 工作区，默认状态仍可渲染', async () => {
     await render(React.createElement(TabBar));
     const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
     expect(tabs.map((tab) => tab.getAttribute('aria-label'))).toEqual([
-      '切换到下载', '切换到工作区', '切换到设置',
+      '切换到下载', '切换到工作区',
     ]);
     expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
-      '下载', '工作区', '设置',
+      '下载', '工作区',
     ]);
-    await click(tabs[2]);
-    expect(mocks.actions.setTab).toHaveBeenCalledWith('settings');
+    await click(tabs[1]);
+    expect(mocks.actions.setTab).toHaveBeenCalledWith('workspace');
   });
 
-  it('下载页只读条文案逐字固定，点击只跳设置不写存储/不校验', async () => {
+  it('下载页首屏直接渲染 ApiKeyPanel，无只读密钥条/设置跳转', async () => {
     mocks.state.keyStatus = 'valid';
     await render(React.createElement(App));
-    expect(document.body.textContent).toContain('密钥已就绪');
-    expect(document.body.textContent).not.toContain('N 网 API Key');
-    await click(byLabel('前往设置配置密钥'));
-    expect(mocks.actions.setTab).toHaveBeenCalledWith('settings');
-    expect(mocks.actions.setKey).not.toHaveBeenCalled();
-    expect(mocks.actions.validate).not.toHaveBeenCalled();
-    await cleanup();
-
-    mocks.state.keyStatus = 'unset';
-    await render(React.createElement(App));
-    expect(document.body.textContent).toContain('密钥未配置或校验失败 · 前往设置');
+    expect(document.body.textContent).toContain('N 网 API Key');
+    expect(document.body.textContent).not.toContain('密钥未配置或校验失败 · 前往设置');
+    expect(document.querySelector('[aria-label="前往设置配置密钥"]')).toBeNull();
+    expect(mocks.actions.setTab).not.toHaveBeenCalled();
   });
 
-  it('状态栏保留标题与只读徽标，点击进设置', async () => {
+  it('StatusBar 保留标题、字体「文」与主题按钮，无密钥胶囊', async () => {
     mocks.state.keyStatus = 'valid';
     await render(React.createElement(StatusBar));
     expect(document.body.textContent).toContain('星露谷模组下载助手');
-    const badge = byLabel('密钥状态：密钥已验证，前往设置');
-    await click(badge);
-    expect(mocks.actions.setTab).toHaveBeenCalledWith('settings');
-  });
-});
-
-describe('v40 · 设置页分组', () => {
-  it('外观/密钥/数据管理/关于齐全，偏好写入 localStorage，清空入口复用原 actions', async () => {
-    await render(React.createElement(SettingsPanel));
-    for (const title of ['外观', '账户与密钥', '数据管理', '关于']) {
-      expect(document.querySelector(`[aria-label="${title}"]`)).not.toBeNull();
-    }
-    expect(document.body.textContent).toContain('N 网 API Key');
-    expect(document.body.textContent).toContain(`版本 ${APP_CONFIG.applicationVersion}`);
-    expect(document.body.textContent).toContain('不会上传到任何服务器');
-
+    expect(byLabel('切换到犬神志字体')).toBeTruthy();
+    expect(byLabel('切换到深色主题')).toBeTruthy();
+    expect(document.querySelector('[aria-label^="密钥状态"]')).toBeNull();
     await click(byLabel('切换到犬神志字体'));
     expect(mocks.actions.setFontMode).toHaveBeenCalledWith('custom');
     await click(byLabel('切换到深色主题'));
     expect(mocks.actions.setTheme).toHaveBeenCalledWith('dark');
-    await click(byLabel('默认导出格式 JSON'));
-    expect(JSON.parse(localStorage.getItem(APP_CONFIG.storageKeys.libraryExportFormat) ?? 'null'))
-      .toBe('json');
-    await click(byLabel('清空下载历史'));
-    expect(mocks.actions.clearHistory).toHaveBeenCalledTimes(1);
-    await click(byLabel('清空本地库'));
-    expect(mocks.actions.clearLocalLibrary).toHaveBeenCalledTimes(1);
+    expect(mocks.actions.setTab).not.toHaveBeenCalled();
   });
 });
 

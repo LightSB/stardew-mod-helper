@@ -119,28 +119,32 @@ describe('v28/R4 · 搜索页空态不显示插画', () => {
   });
 });
 
-describe('v28/R5 · 密钥状态徽标单点维护（v40 状态栏保留只读徽标）', () => {
-  it('StatusBar 显示同一徽标并点击进设置，字体/主题按钮已迁出', async () => {
+describe('v28/R5 · 密钥状态徽标移入 ApiKeyPanel', () => {
+  it('StatusBar 删除密钥徽标与跳转逻辑，字体/主题按钮保持可用', async () => {
     const source = read('src/components/StatusBar.tsx');
     expect(source).not.toContain('openKeySettings');
+    expect(source).not.toContain('密钥状态：');
     expect(source).not.toContain('api-key-panel');
     expect(source).not.toContain('scrollIntoView');
     expect(source).not.toContain('statusMeta');
-    expect(source).toContain('getKeyStatusBadge(state.keyStatus, state.tier)');
-    expect(source).toContain("actions.setTab('settings')");
-    expect(source).not.toContain('切换到犬神志字体');
-    expect(source).not.toContain('切换到深色主题');
+    expect(source).not.toContain('Premium 已验证');
 
     mocks.state.keyStatus = 'valid';
     mocks.state.tier = 'premium';
     await render(React.createElement(StatusBar));
-    expect(document.body.textContent).toContain('Premium 已验证');
+    expect(document.body.textContent).not.toContain('Premium 已验证');
+    expect(document.body.textContent).not.toContain('密钥已验证');
+    expect(document.querySelector('[aria-label^="密钥状态"]')).toBeNull();
 
-    const badge = byLabel('密钥状态：Premium 已验证，前往设置');
-    await click(badge);
-    expect(mocks.actions.setTab).toHaveBeenCalledWith('settings');
-    expect(mocks.actions.setFontMode).not.toHaveBeenCalled();
-    expect(mocks.actions.setTheme).not.toHaveBeenCalled();
+    const fontButton = byLabel('切换到犬神志字体');
+    const themeButton = byLabel('切换到深色主题');
+    expect(fontButton).toBeTruthy();
+    expect(themeButton).toBeTruthy();
+    await click(fontButton);
+    expect(mocks.actions.setFontMode).toHaveBeenCalledWith('custom');
+    await click(themeButton);
+    expect(mocks.actions.setTheme).toHaveBeenCalledWith('dark');
+    expect(mocks.actions.setTab).not.toHaveBeenCalled();
   });
 
   it('卡片标题行右侧状态 chip 紧邻「仅存本机」；纯展示、不可点击跳转', async () => {
