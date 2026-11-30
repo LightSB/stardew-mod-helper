@@ -21,7 +21,7 @@ function AppContent() {
   return (
     <div className="min-h-screen">
       <StatusBar />
-      <main className="mx-auto w-full max-w-2xl space-y-4 px-4 pb-32 pt-4">
+      <main className="mx-auto w-full max-w-2xl space-y-4 px-4 pb-40 pt-4">
         {state.tab === 'download' ? (
           <>
             <ApiKeyPanel />

@@ -1,11 +1,14 @@
 /**
- * 【v45】Filza 式应用内文件管理器主页面。
- * 虚拟根聚合全部 LocalMod（含普通文件夹 / 散文件虚拟夹）+ 面包屑下钻 + 双模式搜索 +
- * 第五套独立勾选 + 复制/剪切/粘贴/移动/压缩；既有功能入口统一收进「更多操作」。
+ * 【v46】Filza 式应用内文件管理器主页面。
+ * 布局：StatusBar（全局不动）→ FMNavBar（第二行 sticky）→ 文件列表（干净行 + 左滑返回 +
+ * 长按/ⓘ 菜单）→ FMTaskBar（页面内 sticky，位于全局 TabBar 之上）。
+ * 数据层零改动：虚拟根树、8 个 FM action、saveMods、packTreeToZip 全部复用；
+ * 点击分派与 7 项操作文案逐字保留；五套勾选严格隔离——FM 只写 fmSelectedNodeKeys。
  */
 import { useMemo, useRef, useState, type ReactElement } from 'react';
 import { APP_CONFIG } from '../../config';
 import { useApp } from '../../hooks/useAppState';
+import useFMGesture from '../../hooks/useFMGesture';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { useRestoreScroll } from '../../hooks/useRestoreScroll';
 import { useToast } from '../../hooks/useToast';
@@ -55,8 +58,11 @@ import Portal from '../ui/Portal';
 import BatchSuffixDialog from './BatchSuffixDialog';
 import Breadcrumb from './Breadcrumb';
 import FMClipboardBar from './FMClipboardBar';
+import FMNavBar from './FMNavBar';
+import FMNodeMenu from './FMNodeMenu';
 import FMNodeRow from './FMNodeRow';
 import FMSearchBar from './FMSearchBar';
+import FMTaskBar from './FMTaskBar';
 import FMMoreMenu from './FMMoreMenu';
 import FolderTreeNodeRow from './FolderTreeNodeRow';
 import IdAutoSelect from './IdAutoSelect';
@@ -142,7 +148,7 @@ function collectMoveTargets(mods: LocalMod[]): Array<{ ref: NodeRef; label: stri
 }
 
 /**
- * 工作区唯一页面：浏览 / 搜索 / 操作共用一处工具栏与第五套勾选。
+ * 工作区唯一页面：浏览 / 搜索 / 操作共用一处任务栏与第五套勾选。
  */
 export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const { state, actions } = useApp();
@@ -166,6 +172,11 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const parentId: string | null = path.length > 0 ? path[path.length - 1].nodeId : null;
   const moveTargets = useMemo(() => collectMoveTargets(mods), [mods]);
 
+  // 【v46】UI 会话态：刷新即失，不进 WorkspaceState，不碰五套勾选。
+  const [menuNode, setMenuNode] = useState<VirtualNode | null>(null);
+  const [searchExpanded, setSearchExpanded] = useState(false);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+
   // 【v45】浏览位置与搜索位置各自独立；关闭浏览 / 退出搜索时各自恢复。
   useRestoreScroll(typeof nav.scrollY === 'number' ? nav.scrollY : 0, !browsing && !searchMode, () => undefined);
   useRestoreScroll(
@@ -175,6 +186,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   );
 
   const fileInput = useRef<HTMLInputElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const checkingTotalRef = useRef(0);
   const [manifestEdit, setManifestEdit] = useState<EditState | null>(null);
   const [jsonEdit, setJsonEdit] = useState<EditState | null>(null);
@@ -182,6 +194,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [moveSource, setMoveSource] = useState<NodeRef | null>(null);
   const [movePickerOpen, setMovePickerOpen] = useState(false);
+  // 【v45兼容】上传区默认展开：解析失败面板须在上传后立即可见（v16 契约）；
+  // 任务栏「上传」按钮仍可切换折叠，Filza 入口不丢。
   const [uploadOpen, setUploadOpen] = useState(true);
   const [folderCheckOpen, setFolderCheckOpen] = useState(false);
   const [showIds, setShowIds] = useLocalStorage<boolean>(APP_CONFIG.storageKeys.showIds, false);
@@ -429,226 +443,284 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     }
   };
 
+  /* ===== v46：导航 / 手势 / 菜单 / 多选会话态 ===== */
+  const navigateUp = (): void => {
+    if (browsing) {
+      actions.fmNavigate(path.slice(0, -1));
+    }
+  };
+
+  const childByKey = useMemo(() => {
+    const map = new Map<string, VirtualNode>();
+    for (const node of children) {
+      map.set(refToKey(node.ref), node);
+    }
+    return map;
+  }, [children]);
+
+  const gestureEnabled = browsing && !multiSelectMode && !searchMode && menuNode === null;
+  const { listHandlers, shouldSuppressClick, resetSuppressClick } = useFMGesture({
+    enabled: gestureEnabled,
+    onSwipeBack: navigateUp,
+    onLongPress: (node) => setMenuNode(node),
+    nodeByKey: (key) => childByKey.get(key),
+  });
+
+  const openMoreMenu = (): void => {
+    moreMenuRef.current?.querySelector<HTMLButtonElement>('[aria-label="更多操作"]')?.click();
+  };
+
+  /** 节点操作回调：菜单 7 项与旧行内按钮共用同一口径，全部只写第五套勾选。 */
+  const menuHandlersFor = (node: VirtualNode) => ({
+    onSelect: () => {
+      actions.fmToggleSelect(refToKey(node.ref), true);
+      setMultiSelectMode(true);
+    },
+    onCopy: node.ref.nodeId !== null && node.kind === 'dir'
+      ? () => actions.fmCopy([{ modId: node.ref.modId, nodeId: node.ref.nodeId as string }])
+      : undefined,
+    onCut: node.ref.nodeId !== null && node.kind === 'dir'
+      ? () => actions.fmCut([{ modId: node.ref.modId, nodeId: node.ref.nodeId as string }])
+      : undefined,
+    onMove: node.kind === 'dir' && !node.isMountPoint ? () => openMovePicker(node.ref) : undefined,
+    onCompress: () => actions.fmCompress([node.ref]),
+    onRename: !node.isMountPoint ? () => handleRename(node) : undefined,
+    onDelete: !node.isMountPoint ? () => handleDelete(node) : undefined,
+    onDownload: node.kind === 'file' ? () => handleDownload(node) : undefined,
+  });
+
   const renderNode = (node: VirtualNode): ReactElement => (
     <FMNodeRow
       key={refToKey(node.ref)}
       node={node}
       selected={isSelected(node.ref)}
+      multiSelectMode={multiSelectMode}
       onToggleSelect={(selected) => actions.fmToggleSelect(refToKey(node.ref), selected)}
-      onOpen={() => void handleOpen(node)}
-      onCopy={node.ref.nodeId !== null && node.kind === 'dir' ? () => actions.fmCopy([{ modId: node.ref.modId, nodeId: node.ref.nodeId as string }]) : undefined}
-      onCut={node.ref.nodeId !== null && node.kind === 'dir' ? () => actions.fmCut([{ modId: node.ref.modId, nodeId: node.ref.nodeId as string }]) : undefined}
-      onMove={node.kind === 'dir' && !node.isMountPoint ? () => openMovePicker(node.ref) : undefined}
-      onCompress={() => actions.fmCompress([node.ref])}
-      onRename={!node.isMountPoint ? () => handleRename(node) : undefined}
-      onDelete={!node.isMountPoint ? () => handleDelete(node) : undefined}
-      onDownload={node.kind === 'file' ? () => handleDownload(node) : undefined}
+      onOpen={() => {
+        if (shouldSuppressClick()) {
+          return;
+        }
+        void handleOpen(node);
+      }}
+      onLongPress={() => setMenuNode(node)}
+      onInfo={() => setMenuNode(node)}
     />
   );
 
-  const toolbar = (
-    <div className="mt-3 grid grid-cols-3 gap-2">
-      <button type="button" className="secondary-btn h-11 truncate px-2 text-[11px]" disabled={checking} onClick={doCheckAll}>
-        {checking ? `检测中 ${checkingDone}/${checkingTotal}` : '检测全部'}
-      </button>
-      <button type="button" className="primary-btn h-11 truncate px-2 text-[11px]" onClick={onGoPack}>
-        打包所选
-      </button>
-      <FMMoreMenu
-        sort={sort}
-        exportFormat={exportFormat}
-        showIds={showIds}
-        onToggleSort={() => actions.setLibrarySort(nextSortMode(sort))}
-        onToggleIds={() => setShowIds((value) => !value)}
-        onExportFormatChange={setExportFormat}
-        onExport={(format) => actions.exportLibrary(format)}
-        onClear={() => actions.clearLocalLibrary()}
-        onBatchAppendSuffix={() => { setBatchScope('all'); setBatchSuffixOpen(true); }}
-        batchSuffixDisabled={mods.length === 0}
-        onBatchAppendSuffixSelected={() => { setBatchScope('selected'); setBatchSuffixOpen(true); }}
-        selectedCount={state.selectedPackIds.length}
-        selectedSuffixDisabled={mods.length === 0 || state.selectedPackIds.length === 0}
-        onCopyOutdatedIds={() => void actions.copyOutdatedIds()}
-        outdatedCount={collectOutdatedModIds(mods).length}
-        onExpandAll={() => actions.setFolderExpandMode('all')}
-        onCollapseAll={() => actions.setFolderExpandMode('none')}
-        dedupeEntries={state.dedupeLog ?? []}
-        onClearDedupe={actions.clearDedupeLog}
-        onCheckAll={doCheckAll}
-        onCheckSelected={doCheckSelected}
-        checkedFolderCount={checkedKeys.size}
-      />
-    </div>
-  );
-
-  const selectionBar = selectedRefs.length > 0 && (
-    <div className="mt-2 flex flex-wrap gap-2 rounded-xl px-3 py-2" style={{ backgroundColor: 'var(--app-surface)' }}>
-      <span className="min-w-0 flex-1 text-[11px] text-[var(--app-muted)]">已选 {selectedRefs.length} 项</span>
-      <button type="button" className="secondary-btn text-xs" onClick={() => actions.fmCopy(copyableItems)} disabled={copyableItems.length === 0}>复制</button>
-      <button type="button" className="secondary-btn text-xs" onClick={() => actions.fmCut(copyableItems)} disabled={copyableItems.length === 0}>剪切</button>
-      <button type="button" className="secondary-btn text-xs" onClick={() => openMovePicker(null)}>移动</button>
-      <button type="button" className="secondary-btn text-xs" onClick={handleCompress}>压缩</button>
-      <button type="button" className="secondary-btn text-xs" onClick={actions.clearFMSelection} aria-label="清空文件勾选">清空勾选</button>
-    </div>
-  );
+  const currentName = crumbNames.length > 0 ? crumbNames[crumbNames.length - 1] : '全部文件';
+  const parentName = crumbNames.length > 1 ? crumbNames[crumbNames.length - 2] : '全部文件';
+  const clipboardCount = Array.isArray(clipboard?.items) ? clipboard?.items.length ?? 0 : 0;
 
   return (
-    <div className="space-y-4" aria-label="文件管理器">
-      <section className="app-card p-4" aria-label="文件管理">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-semibold text-[var(--app-text)]">文件管理</h2>
-            <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--app-muted)]">
-              共 {mods.length} 个模组与文件夹 · {formatFileSize(mods.reduce((sum, mod) => sum + (Number(mod.totalSize) || 0), 0) / 1024)}
-              {selectedRefs.length > 0 ? ` · 已选 ${selectedRefs.length} 项` : ''}
-            </p>
-          </div>
-          <button type="button" className="secondary-btn shrink-0 text-xs" onClick={() => setUploadOpen((value) => !value)} aria-expanded={uploadOpen}>
+    <div className="fm-page" aria-label="文件管理器">
+      <FMNavBar
+        crumbNames={crumbNames}
+        currentName={currentName}
+        parentName={parentName}
+        canGoUp={browsing}
+        editActive={multiSelectMode}
+        onBack={navigateUp}
+        onToggleEdit={() => setMultiSelectMode((value) => !value)}
+        onMore={openMoreMenu}
+      />
+
+      <div className="fm-body">
+        {/* 文案逐字保留：「收起上传 / 上传模组 zip」toggle；任务栏「上传」图标为 Filza 新增入口。 */}
+        <div className="flex justify-end px-1">
+          <button
+            type="button"
+            className="secondary-btn h-9 text-xs"
+            onClick={() => setUploadOpen((value) => !value)}
+            aria-expanded={uploadOpen}
+            aria-label={uploadOpen ? '收起上传' : '上传模组 zip'}
+          >
             {uploadOpen ? '收起上传' : '上传模组 zip'}
           </button>
         </div>
+        <FMSearchBar
+          value={query}
+          onChange={(value) => actions.setLibraryQuery(value)}
+          expanded={searchExpanded}
+          onToggle={() => setSearchExpanded((value) => !value)}
+        />
 
+        {/* 上传入口：任务栏「上传」与上方 toggle 均可切换；收起时不占 Filza 列表空间。 */}
         {uploadOpen && (
-          <div className="mt-3">
+          <div className="mt-2" aria-label="上传本地模组区">
             <UploadZone />
           </div>
         )}
-
-        <div className="mt-3">
-          <FMSearchBar value={query} onChange={(value) => actions.setLibraryQuery(value)} />
-        </div>
-
-        {toolbar}
-
         {showIds && (
-          <div className="mt-3">
+          <div className="mt-2">
             <IdAutoSelect />
           </div>
         )}
-
         <ProgressBar progress={state.packProgress} />
-      </section>
 
-      {/* 搜索模式：多 ID 自动勾选与关键词深度命中并存，两个滚动位置独立 */}
-      {searchMode && !browsing && (
-        <>
-          <LibrarySearch
-            embedded
-            onGoPack={onGoPack}
-            onOpenMod={(id) => actions.fmNavigate([{ modId: id, nodeId: null }])}
-          />
-          {deepHits.length > 0 && (
-            <section className="app-card p-4" aria-label="深度命中">
-              <h3 className="text-sm font-semibold text-[var(--app-text)]">文件与文件夹命中</h3>
-              <p className="mt-1 text-[11px] text-[var(--app-muted)]">
-                {deepHits.length > 30 ? '命中较多，仅显示前 30 条，请收窄关键词。' : `${deepHits.length} 处命中（仅定位，不参与打包勾选）`}
-              </p>
-              <ul className="mt-2 space-y-1">
-                {deepHits.slice(0, 30).map((hit) => (
-                  <li key={`${hit.modId}:${hit.nodeId}`}>
-                    <button
-                      type="button"
-                      className="tap-target flex w-full min-w-0 flex-col items-start rounded-lg px-2 py-1 text-left"
-                      onClick={() => handleDeepHit(hit)}
-                      aria-label={`定位到 ${hit.name}`}
-                    >
-                      <span className="w-full truncate text-xs text-[var(--app-text)]">{hit.name}</span>
-                      <span className="w-full truncate text-[11px] text-[var(--app-muted)]">{hit.path}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-        </>
-      )}
+        {/* 搜索模式：多 ID 自动勾选与关键词深度命中并存，两个滚动位置独立 */}
+        {searchMode && !browsing && (
+          <>
+            <LibrarySearch
+              embedded
+              onGoPack={onGoPack}
+              onOpenMod={(id) => actions.fmNavigate([{ modId: id, nodeId: null }])}
+            />
+            {deepHits.length > 0 && (
+              <section className="app-card p-4" aria-label="深度命中">
+                <h3 className="text-sm font-semibold text-[var(--app-text)]">文件与文件夹命中</h3>
+                <p className="mt-1 text-[11px] text-[var(--app-muted)]">
+                  {deepHits.length > 30 ? '命中较多，仅显示前 30 条，请收窄关键词。' : `${deepHits.length} 处命中（仅定位，不参与打包勾选）`}
+                </p>
+                <ul className="mt-2 space-y-1">
+                  {deepHits.slice(0, 30).map((hit) => (
+                    <li key={`${hit.modId}:${hit.nodeId}`}>
+                      <button
+                        type="button"
+                        className="tap-target flex w-full min-w-0 flex-col items-start rounded-lg px-2 py-1 text-left"
+                        onClick={() => handleDeepHit(hit)}
+                        aria-label={`定位到 ${hit.name}`}
+                      >
+                        <span className="w-full truncate text-xs text-[var(--app-text)]">{hit.name}</span>
+                        <span className="w-full truncate text-[11px] text-[var(--app-muted)]">{hit.path}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+          </>
+        )}
 
-      {/* 浏览模式：虚拟根 / 逐级下钻 */}
-      {!searchMode || browsing ? (
-        <section className="app-card p-4" aria-label="文件列表">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-              <button
-                type="button"
-                className="secondary-btn text-xs"
-                disabled={!browsing}
-                onClick={() => handleJump(path.length - 2)}
-                aria-label="返回上级目录"
-              >
-                ← 返回上级
-              </button>
+        {/* 浏览模式：虚拟根 / 逐级下钻 */}
+        {!searchMode || browsing ? (
+          <section className="fm-list-section" aria-label="文件列表">
+            <div className="fm-list-actions flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                {browsing && (
+                  <button type="button" className="secondary-btn text-xs" onClick={handleCloseBrowse}>
+                    关闭浏览
+                  </button>
+                )}
+              </div>
               {browsing && (
-                <button type="button" className="secondary-btn text-xs" onClick={handleCloseBrowse}>
-                  关闭浏览
-                </button>
+                <div className="flex shrink-0 gap-2">
+                  <button type="button" className="secondary-btn text-xs" onClick={() => fileInput.current?.click()} disabled={!currentModId} aria-label="添加文件到当前目录">+ 文件</button>
+                  <button
+                    type="button"
+                    className="secondary-btn text-xs"
+                    disabled={!currentModId}
+                    aria-label="新建文件夹"
+                    onClick={() => {
+                      const name = window.prompt('新文件夹名称');
+                      if (name && name.trim().length > 0) {
+                        actions.addFolderIntoNode(currentModId, parentId, name.trim());
+                      }
+                    }}
+                  >
+                    + 文件夹
+                  </button>
+                  <input
+                    ref={fileInput}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(event) => {
+                      const files = Array.from(event.target.files ?? []);
+                      if (files.length > 0 && currentModId) {
+                        void actions.pickFilesIntoNode(currentModId, parentId, files).catch(() => undefined);
+                      }
+                      event.target.value = '';
+                    }}
+                  />
+                </div>
               )}
             </div>
-            {browsing && (
-              <div className="flex shrink-0 gap-2">
-                <button type="button" className="secondary-btn text-xs" onClick={() => fileInput.current?.click()} disabled={!currentModId} aria-label="添加文件到当前目录">+ 文件</button>
-                <button
-                  type="button"
-                  className="secondary-btn text-xs"
-                  disabled={!currentModId}
-                  aria-label="新建文件夹"
-                  onClick={() => {
-                    const name = window.prompt('新文件夹名称');
-                    if (name && name.trim().length > 0) {
-                      actions.addFolderIntoNode(currentModId, parentId, name.trim());
-                    }
-                  }}
-                >
-                  + 文件夹
-                </button>
-                <input
-                  ref={fileInput}
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={(event) => {
-                    const files = Array.from(event.target.files ?? []);
-                    if (files.length > 0 && currentModId) {
-                      void actions.pickFilesIntoNode(currentModId, parentId, files).catch(() => undefined);
-                    }
-                    event.target.value = '';
-                  }}
-                />
+
+            {browsing && <Breadcrumb path={path} names={crumbNames} onJump={handleJump} />}
+
+            {selectedRefs.length > 0 && (
+              <div className="fm-selection-bar mt-2 flex flex-wrap gap-2 rounded-xl px-3 py-2" style={{ backgroundColor: 'var(--app-surface)' }}>
+                <span className="min-w-0 flex-1 text-[11px] text-[var(--app-muted)]">已选 {selectedRefs.length} 项</span>
+                <button type="button" className="secondary-btn text-xs" onClick={() => actions.fmCopy(copyableItems)} disabled={copyableItems.length === 0}>复制</button>
+                <button type="button" className="secondary-btn text-xs" onClick={() => actions.fmCut(copyableItems)} disabled={copyableItems.length === 0}>剪切</button>
+                <button type="button" className="secondary-btn text-xs" onClick={() => openMovePicker(null)}>移动</button>
+                <button type="button" className="secondary-btn text-xs" onClick={handleCompress}>压缩</button>
+                <button type="button" className="secondary-btn text-xs" onClick={() => actions.clearFMSelection()} aria-label="清空文件勾选">清空勾选</button>
               </div>
             )}
-          </div>
 
-          {browsing && <Breadcrumb path={path} names={crumbNames} onJump={handleJump} />}
-
-          {selectionBar}
-
-          {browsing && (
-            <FMClipboardBar
-              clipboard={clipboard}
-              onPaste={handlePaste}
-              onClear={actions.fmClearClipboard}
-              disabled={!currentModId}
-            />
-          )}
-
-          {children.length === 0 ? (
-            <div className="mt-3">
-              <EmptyState
-                title={browsing ? '此文件夹为空' : '本地模组库还是空的'}
-                description={browsing ? '用上方按钮添加文件或新建文件夹。' : '上传 Mods 文件夹打包的 zip 开始管理。模组文件已保存在本机浏览器（IndexedDB），刷新后仍在。'}
-                illustration={false}
+            {browsing && (
+              <FMClipboardBar
+                clipboard={clipboard}
+                onPaste={handlePaste}
+                onClear={actions.fmClearClipboard}
+                disabled={!currentModId}
               />
-            </div>
-          ) : (
-            <ul className="mt-3 space-y-1" style={{ borderLeft: '2px solid var(--app-border)' }}>
-              {children.map(renderNode)}
-            </ul>
-          )}
+            )}
 
-          <p className="mt-3 text-[11px] leading-relaxed text-[var(--app-muted)]">
-            此处的增删改名即打包源，所见即所得；修改会自动保存到本机浏览器。
-          </p>
-        </section>
-      ) : null}
+            {children.length === 0 ? (
+              <div className="mt-3">
+                <EmptyState
+                  title={browsing ? '此文件夹为空' : '本地模组库还是空的'}
+                  description={browsing ? '用上方按钮添加文件或新建文件夹。' : '上传 Mods 文件夹打包的 zip 开始管理。模组文件已保存在本机浏览器（IndexedDB），刷新后仍在。'}
+                  illustration={false}
+                />
+              </div>
+            ) : (
+              <ul className="fm-node-list mt-2" {...listHandlers}>
+                {children.map(renderNode)}
+              </ul>
+            )}
+
+            <p className="fm-list-hint mt-3 text-[11px] leading-relaxed text-[var(--app-muted)]">
+              此处的增删改名即打包源，所见即所得；修改会自动保存到本机浏览器。
+            </p>
+          </section>
+        ) : null}
+
+        {/* 精简操作条：检测全部 / 更多（FMMoreMenu 宿主，文案逐字不变，入口全部可达）。 */}
+        <div className="fm-more-anchor mt-3" ref={moreMenuRef}>
+          <button
+            type="button"
+            className="secondary-btn h-10 text-xs"
+            disabled={checking}
+            onClick={doCheckAll}
+            aria-label="检测全部"
+          >
+            {checking ? `检测中 ${checkingDone}/${checkingTotal}` : '检测全部'}
+          </button>
+          <FMMoreMenu
+            sort={sort}
+            exportFormat={exportFormat}
+            showIds={showIds}
+            onToggleSort={() => actions.setLibrarySort(nextSortMode(sort))}
+            onToggleIds={() => setShowIds((value) => !value)}
+            onExportFormatChange={setExportFormat}
+            onExport={(format) => actions.exportLibrary(format)}
+            onClear={() => actions.clearLocalLibrary()}
+            onBatchAppendSuffix={() => { setBatchScope('all'); setBatchSuffixOpen(true); }}
+            batchSuffixDisabled={mods.length === 0}
+            onBatchAppendSuffixSelected={() => { setBatchScope('selected'); setBatchSuffixOpen(true); }}
+            selectedCount={state.selectedPackIds.length}
+            selectedSuffixDisabled={mods.length === 0 || state.selectedPackIds.length === 0}
+            onCopyOutdatedIds={() => void actions.copyOutdatedIds()}
+            outdatedCount={collectOutdatedModIds(mods).length}
+            onExpandAll={() => actions.setFolderExpandMode('all')}
+            onCollapseAll={() => actions.setFolderExpandMode('none')}
+            dedupeEntries={state.dedupeLog ?? []}
+            onClearDedupe={actions.clearDedupeLog}
+            onCheckAll={doCheckAll}
+            onCheckSelected={doCheckSelected}
+            checkedFolderCount={checkedKeys.size}
+          />
+        </div>
+
+        {/* 模组库统计（原文件管理标题信息，文案保留）。 */}
+        <p className="fm-summary mt-2 text-[11px] leading-relaxed text-[var(--app-muted)]">
+          共 {mods.length} 个模组与文件夹 · {formatFileSize(mods.reduce((sum, mod) => sum + (Number(mod.totalSize) || 0), 0) / 1024)}
+          {selectedRefs.length > 0 ? ` · 已选 ${selectedRefs.length} 项` : ''}
+        </p>
+      </div>
 
       {/* ===== 复用既有弹窗：唯一写入口 writeManifest / writeTextFile ===== */}
       {manifestEdit && (
@@ -826,6 +898,34 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           onConfirm={handleBatchSuffix}
         />
       )}
+
+      {/* 长按 / ⓘ 共用的节点操作菜单。 */}
+      {menuNode && (
+        <FMNodeMenu
+          node={menuNode}
+          onClose={() => {
+            resetSuppressClick();
+            setMenuNode(null);
+          }}
+          {...menuHandlersFor(menuNode)}
+        />
+      )}
+
+      {/* Filza 图标任务栏：sticky 于全局 TabBar 之上，仅工作区渲染。 */}
+      <FMTaskBar
+        clipboardCount={clipboardCount}
+        multiSelectMode={multiSelectMode}
+        canPaste={browsing && clipboardCount > 0}
+        canCompress={selectedRefs.length > 0}
+        onSelect={() => setMultiSelectMode((value) => !value)}
+        onSort={() => actions.setLibrarySort(nextSortMode(sort))}
+        onSearch={() => setSearchExpanded(true)}
+        onUpload={() => setUploadOpen((value) => !value)}
+        onMore={openMoreMenu}
+        onPack={onGoPack}
+        onPaste={handlePaste}
+        onCompress={handleCompress}
+      />
     </div>
   );
 }

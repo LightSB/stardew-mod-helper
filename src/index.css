@@ -184,6 +184,37 @@ html[data-font='custom'] body {
   }
   .tree-row:hover { background: var(--chip-main-bg); }
 
+  /* ===== 【v46】Filza 式交互：导航 / 行 / 任务栏 / 双底栏层级 ===== */
+  /* 顶部第二行 sticky：紧贴 StatusBar 之下，z-30 < StatusBar 的 z-40；无 blur。 */
+  .fm-nav-bar {
+    @apply flex min-h-[48px] items-center border-b px-1;
+    border-color: var(--app-border);
+    background-color: var(--app-surface);
+  }
+  .fm-body { @apply px-1 pt-2; }
+
+  /* Filza 列表：分隔线风格，整行可点，选中态高亮。 */
+  .fm-node-list { @apply overflow-hidden rounded-xl; border: 1px solid var(--app-border); }
+  .fm-row {
+    @apply min-h-[52px] border-b px-1.5;
+    border-color: var(--app-border);
+  }
+  .fm-row:last-child { @apply border-b-0; }
+  .fm-row:hover { background: var(--chip-main-bg); }
+  .fm-row--selected { background: var(--chip-main-bg); }
+  .fm-folder-icon { @apply flex shrink-0 items-center justify-center; }
+  .fm-list-section { @apply mt-2; }
+
+  /* 页面内任务栏：吸附于全局 TabBar（z-40 / 56px + 安全区）正上方，二者物理不重叠。 */
+  .fm-task-bar {
+    @apply sticky mx-auto mt-3 flex items-stretch gap-0.5 rounded-2xl border p-1.5;
+    bottom: calc(56px + env(safe-area-inset-bottom));
+    z-index: 30;
+    border-color: var(--app-border);
+    background-color: var(--app-surface);
+    box-shadow: 0 -6px 18px -14px rgba(15, 23, 42, 0.25);
+  }
+
   /* 【v4】面包屑：可横向滚动的长路径 */
   .breadcrumb {
     @apply mt-3 flex min-h-[44px] items-center gap-1 overflow-x-auto rounded-xl px-2 no-scrollbar;

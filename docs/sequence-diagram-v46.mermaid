@@ -1,0 +1,97 @@
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant G as useFMGesture
+    participant P as FileManagerPage
+    participant N as FMNavBar
+    participant R as FMNodeRow
+    participant M as FMNodeMenu
+    participant T as FMTaskBar
+    participant F as FMSearchBar
+    participant S as useAppState(既有)
+    participant V as VirtualFS(纯函数)
+
+    %% ===== ① 左滑返回 =====
+    rect rgb(235, 245, 255)
+    Note over U,G: ① 屏幕左边缘右滑返回（iOS 式）
+    U->>G: touchstart(clientX≤30, 列表区内, enabled)
+    G->>G: 记录 startX/startY/t，启动计时
+    U->>G: touchmove（|ΔY|<40 才继续跟踪）
+    U->>G: touchend
+    G->>G: 判 ΔX≥60 ∧ |ΔY|<40 ∧ ≤500ms ∧ 单指
+    alt 命中返回手势
+        G->>P: onSwipeBack() → navigateUp()
+        P->>S: fmNavigate(path.slice(0,-1))
+        S->>S: SET_FM_NAV（会话态，returnPath 不动）
+        S-->>P: 重渲染父目录列表
+    else 未命中（误触/滚动）
+        G-->>P: 无动作，保持当前目录
+    end
+    end
+
+    %% ===== ② 长按 / ③ ⓘ 菜单 =====
+    rect rgb(240, 250, 240)
+    Note over U,M: ② 长按 或 ③ 点 ⓘ → 同一菜单
+    U->>R: 长按 500ms（位移<10px）
+    R->>G: onLongPress(e)
+    G->>P: setMenuNode(ref) + suppressClick=true
+    P->>M: 渲染菜单（7 项按节点类型过滤）
+    U->>M: 点「复制/剪切/移动/压缩/改名/下载/删除」
+    alt 复制/剪切
+        M->>S: fmCopy/fmCut(items)【仅第五套】
+    else 移动
+        M->>S: fmMove(source, targetDir)【单事务】
+    else 压缩
+        M->>S: fmCompress(refs)【zip.js 流式】
+    else 改名/删除/下载
+        M->>S: renameNode/deleteNode/downloadBlobFile（既有 handler）
+    end
+    M->>P: onClose() → setMenuNode(null)
+    Note over R,P: 随后的 click 被 suppressClick 吞掉并复位，避免误打开
+    end
+
+    %% ===== ④ 底部任务栏 =====
+    rect rgb(255, 248, 235)
+    Note over U,T: ④ Filza 图标任务栏（工作区页面内，TabBar 之上）
+    U->>T: 点 选择/排序/搜索/上传/更多/打包/粘贴
+    alt 选择
+        T->>P: 切 multiSelectMode → 行内显示勾选框
+    else 排序
+        T->>S: setLibrarySort(nextSortMode(sort))
+    else 搜索
+        T->>P: setSearchExpanded(true)
+    else 上传
+        T->>P: fileInput.click() → pickFilesIntoNode
+    else 更多
+        T->>P: 打开 FMMoreMenu（既有功能入口，文案逐字不变）
+    else 打包所选
+        T->>P: onGoPack() → PackPanel 浮层（只读 selectedPackIds）
+    else 粘贴
+        T->>S: fmPaste({modId, nodeId:parentId})
+    end
+    end
+
+    %% ===== ⑤ 搜索展开 =====
+    rect rgb(245, 240, 255)
+    Note over U,V: ⑤ 顶部搜索展开（多 ID 自动勾选 + 深度命中原样）
+    U->>N: 点搜索图标
+    N->>P: setSearchExpanded(true) → F 展开
+    U->>F: 输入关键词 / 粘贴多 ID
+    F->>P: onChange(query)
+    P->>V: parseIdListQuery(query)
+    alt 多 ID 模式
+        P->>P: 250ms 防抖 selectByIds → selectedPackIds
+        P-->>U: 空态「未找到匹配模组，找到 N 个文件夹」
+    else 关键词模式
+        P->>V: findDeepNodeHits(mods, q)（仅定位不勾选）
+        V-->>P: DeepNodeHit[]（前 30 条）
+    end
+    end
+
+    %% ===== ⑥ 顶部返回栏按钮（手势兜底双通道）=====
+    rect rgb(240, 240, 240)
+    Note over U,N: ⑥ 左上角 ‹上级（手势失败兜底）
+    U->>N: 点 ‹上级目录名
+    N->>P: onBack() → navigateUp()（与左滑同一函数）
+    P->>S: fmNavigate(path.slice(0,-1))
+    end

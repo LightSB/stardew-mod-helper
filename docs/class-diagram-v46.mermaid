@@ -1,0 +1,127 @@
+classDiagram
+    direction LR
+
+    %% ===== 既有数据模型（零改动，仅列出被 UI 依赖的部分）=====
+    class VirtualNode {
+        +NodeRef ref
+        +string name
+        +string kind
+        +boolean isMountPoint
+        +number size
+        +string mime
+        +FSTreeNode source
+        +LocalMod mod
+    }
+    class NodeRef {
+        +string modId
+        +string nodeId
+    }
+    class FMActions {
+        +fmNavigate(path) void
+        +fmToggleSelect(key, selected) void
+        +fmCopy(items) void
+        +fmCut(items) void
+        +fmPaste(targetDir) Promise
+        +fmMove(source, targetDir) Promise
+        +fmCompress(refs) Promise
+        +fmClearClipboard() void
+    }
+    class FMSelection {
+        +string[] fmSelectedNodeKeys
+        %% 第五套：refToKey 带 modId:: 前缀，与其余四套零连线
+    }
+
+    %% ===== 本轮新增 UI 组件（只做渲染与事件转发）=====
+    class FMNavBar {
+        +string[] crumbNames
+        +boolean canGoUp
+        +boolean editActive
+        +onBack() void
+        +onToggleSearch() void
+        +onToggleEdit() void
+        +onMore() void
+    }
+    class FMTaskBar {
+        +number clipboardCount
+        +boolean multiSelectMode
+        +boolean canPaste
+        +boolean canCompress
+        +onSelect() void
+        +onSort() void
+        +onSearch() void
+        +onUpload() void
+        +onMore() void
+        +onPack() void
+        +onPaste() void
+        +onCompress() void
+    }
+    class FMNodeMenu {
+        +VirtualNode node
+        +onClose() void
+        +onCopy() void
+        +onCut() void
+        +onMove() void
+        +onCompress() void
+        +onRename() void
+        +onDelete() void
+        +onDownload() void
+    }
+    class FMNodeRow {
+        +VirtualNode node
+        +boolean selected
+        +boolean multiSelectMode
+        +onToggleSelect(s) void
+        +onOpen() void
+        +onLongPress() void
+        +onInfo() void
+    }
+    class FMIcons {
+        +folder() SVG
+        +file() SVG
+        +info() SVG
+        +chevron() SVG
+        +taskIcons() SVG
+    }
+    class useFMGesture {
+        +boolean enabled
+        +Ref~Touch~ start
+        +onSwipeBack() void
+        +onLongPress(e) void
+    }
+    class FileManagerPage {
+        +NodeRef menuNode
+        +boolean searchExpanded
+        +boolean multiSelectMode
+        +Ref~boolean~ suppressClick
+        +navigateUp() void
+        +renderNode(node) ReactElement
+        %% 复用既有 handleOpen 分派与 7 个 handler
+    }
+
+    %% ===== 会话态（组件内 useState / useRef，不进 reducer、不持久化）=====
+    class UISessionState {
+        <<component state>>
+        +NodeRef menuNode
+        +boolean searchExpanded
+        +boolean multiSelectMode
+        +Ref~boolean~ suppressClick
+    }
+
+    %% ===== 关系 =====
+    FileManagerPage --> FMNavBar : 渲染/接收 onBack
+    FileManagerPage --> FMTaskBar : 渲染/转调 action
+    FileManagerPage --> FMNodeRow : 列表渲染
+    FileManagerPage --> FMNodeMenu : setMenuNode 后渲染
+    FileManagerPage --> useFMGesture : enabled + 回调
+    FileManagerPage --> FMIcons : 图标引用
+    FileManagerPage --> UISessionState : 持有
+    FMNodeRow --> FMIcons : 蓝文件夹/ⓘ/›
+    FMNodeMenu ..> FMActions : 事件转发（7 handler）
+    FMTaskBar ..> FMActions : 事件转发（粘贴/压缩/打包）
+    FMNavBar ..> FileManagerPage : onBack → navigateUp
+    useFMGesture ..> FileManagerPage : onSwipeBack/onLongPress
+    FileManagerPage ..> FMActions : navigateUp → fmNavigate
+    FMNodeRow --> FMSelection : 勾选只回调第五套
+    FMNodeMenu ..> FMSelection : 仅写第五套，零串套
+    note for FMSelection "与 selectedPackIds / mod: / selectedUpdateIds / checkedFolderKeys 无任何连线"
+    note for UISessionState "刷新即失；不进入 WorkspaceState；不影响五套勾选"
