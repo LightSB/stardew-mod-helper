@@ -7,10 +7,10 @@ export default function StatusBar() {
 
   return (
     <header
-      className="sticky top-0 z-40 border-b backdrop-blur-xl"
+      className="sticky top-0 z-40 border-b"
       style={{
         borderColor: 'var(--app-border)',
-        backgroundColor: state.theme === 'dark' ? 'rgba(15, 23, 42, 0.82)' : 'rgba(255, 255, 255, 0.82)',
+        backgroundColor: state.theme === 'dark' ? 'var(--app-bg)' : 'var(--app-surface)',
         paddingTop: 'env(safe-area-inset-top)',
       }}
     >

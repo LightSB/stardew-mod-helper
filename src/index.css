@@ -90,7 +90,7 @@
     color: var(--app-text);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    padding-top: env(safe-area-inset-top);
+    /* 顶部安全区由 sticky header 自身承担，避免与 body 双重叠加产生空白。 */
     padding-right: env(safe-area-inset-right);
     padding-bottom: env(safe-area-inset-bottom);
     padding-left: env(safe-area-inset-left);
