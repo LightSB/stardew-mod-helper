@@ -1,20 +1,16 @@
 import { useState } from 'react';
 import { useApp } from '../../hooks/useAppState';
-import type { WorkspaceSegment } from '../../types/domain';
-import LibrarySearch from './LibrarySearch';
-import LocalModLibrary from './LocalModLibrary';
+import FileManagerPage from './FileManagerPage';
 import PackPanel from './PackPanel';
 
-const segments: Array<{ key: WorkspaceSegment; label: string }> = [
-  { key: 'local', label: '本地模组库' },
-  { key: 'library', label: '模组库搜索' },
-  { key: 'pack', label: '打包所选' },
-];
-
-/** 工作区容器：三分段（局部 state，不进全局 reducer）+ 全局 Key 状态提示（R32/R48）。 */
+/**
+ * 【v45】工作区从三分段（本地库 / 模组库搜索 / 打包所选）改为：
+ * 统一文件管理器主页面 + 工具栏唤起的「打包所选」独立浮层。
+ * 全局 Key 状态提示与全部既有文案保持不变；底部两 Tab 结构由 App / TabBar 负责。
+ */
 export default function WorkspacePanel() {
   const { state } = useApp();
-  const [segment, setSegment] = useState<WorkspaceSegment>('local');
+  const [packOpen, setPackOpen] = useState(false);
 
   return (
     <div className="space-y-4">
@@ -27,32 +23,14 @@ export default function WorkspacePanel() {
         </div>
       )}
 
-      <div role="tablist" aria-label="工作区分段" className="app-card flex gap-1 p-1">
-        {segments.map((item) => {
-          const active = segment === item.key;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setSegment(item.key)}
-              className={`tap-target min-w-0 flex-1 rounded-xl px-2 text-center text-[11px] font-semibold transition sm:text-xs ${
-                active ? 'bg-brand-500/15 text-brand-500' : 'text-[var(--app-muted)]'
-              }`}
-            >
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
+      <FileManagerPage onGoPack={() => setPackOpen(true)} />
 
-      {segment === 'local' ? (
-        <LocalModLibrary onGoPack={() => setSegment('pack')} />
-      ) : segment === 'library' ? (
-        <LibrarySearch onGoPack={() => setSegment('pack')} />
-      ) : (
-        <PackPanel onGoLocal={() => setSegment('local')} />
+      {packOpen && (
+        <PackPanel
+          overlay
+          onGoLocal={() => setPackOpen(false)}
+          onClose={() => setPackOpen(false)}
+        />
       )}
     </div>
   );

@@ -3,6 +3,8 @@ import type { DedupeLogEntry } from './dedupeLog';
 // 引入 v4 工作区类型
 import type {
   ExplorerState,
+  FMClipboard,
+  FMNavState,
   FolderTreeUiState,
   LibrarySearchState,
   LocalMod,
@@ -223,4 +225,10 @@ export interface AppState {
   lastParseIssues: SkippedItem[];
   /** 【v44】最近一次导入的重复报告；纯会话内存，绝不持久化。 */
   dedupeLog: DedupeLogEntry[];
+  /** 【v45】FM 导航会话态；第五套命名空间，绝不持久化。 */
+  fmNav: FMNavState;
+  /** 【v45】FM 单一剪贴板；会话内存，HYDRATE_LIBRARY 重置。 */
+  fmClipboard: FMClipboard | null;
+  /** 【v45】FM 第五套勾选；元素为 refToKey(ref)，与其他四套零交叉。 */
+  fmSelectedNodeKeys: string[];
 }

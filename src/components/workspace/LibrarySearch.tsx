@@ -28,6 +28,10 @@ import FileTreeExplorer from './FileTreeExplorer';
 
 interface LibrarySearchProps {
   onGoPack: () => void;
+  /** 【v45】嵌入 FileManagerPage 时隐藏自身标题/搜索框/浏览切换，只保留搜索树与既有文案。 */
+  embedded?: boolean;
+  /** 【v45】嵌入时由 FM 接管「浏览模组」，实现关闭浏览回原位；不传则沿用 openFolder。 */
+  onOpenMod?: (id: string) => void;
 }
 
 interface SearchTreeRowProps {
@@ -241,11 +245,11 @@ function SearchTreeRow({
 }
 
 /** 分段②：模组库本地搜索 → 文件夹单元 → 勾选 / 浏览；纯本地实时过滤，零网络。 */
-export default function LibrarySearch({ onGoPack }: LibrarySearchProps) {
+export default function LibrarySearch({ onGoPack, embedded = false, onOpenMod }: LibrarySearchProps) {
   const { state, actions } = useApp();
 
-  // 【v15/R1-d】搜索页位置独立存档；浏览态下本组件卸载，关闭后重挂载首帧前恢复。
-  useRestoreScroll(state.librarySearchScrollY, state.explorer.modId === null, () =>
+  // 【v15/R1-d】搜索页位置独立存档；嵌入 FM 时由父页面统一控制滚动恢复。
+  useRestoreScroll(state.librarySearchScrollY, !embedded && state.explorer.modId === null, () =>
     actions.setSearchScrollY(0),
   );
 
@@ -333,7 +337,7 @@ export default function LibrarySearch({ onGoPack }: LibrarySearchProps) {
     actions.setPackSelect(node.subtreeModIds, !fullyChecked);
   };
 
-  if (state.explorer.modId !== null) {
+  if (!embedded && state.explorer.modId !== null) {
     return <FileTreeExplorer />;
   }
 
@@ -344,27 +348,31 @@ export default function LibrarySearch({ onGoPack }: LibrarySearchProps) {
   return (
     <div className="space-y-4">
       <section className="app-card p-4" aria-label="模组库搜索">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[var(--app-text)]">模组库搜索</h2>
-          <p className="text-[11px] text-[var(--app-muted)]">
-            零网络请求 · {totalCount} 个文件夹 · 共 {hits.length} 个命中模组
-          </p>
-        </div>
-        <p className="mt-1 text-xs leading-relaxed text-[var(--app-muted)]">
-          从已上传模组中按名称、作者、UniqueID、文件夹名、UpdateKeys、Nexus ID 与模组内文件名/路径模糊匹配；点击文件夹可展开，点击模组直接进入浏览编辑；粘贴多个模组 ID 将自动勾选命中的本地模组。
-        </p>
+        {!embedded && (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-[var(--app-text)]">模组库搜索</h2>
+              <p className="text-[11px] text-[var(--app-muted)]">
+                零网络请求 · {totalCount} 个文件夹 · 共 {hits.length} 个命中模组
+              </p>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--app-muted)]">
+              从已上传模组中按名称、作者、UniqueID、文件夹名、UpdateKeys、Nexus ID 与模组内文件名/路径模糊匹配；点击文件夹可展开，点击模组直接进入浏览编辑；粘贴多个模组 ID 将自动勾选命中的本地模组。
+            </p>
 
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <input
-            type="search"
-            value={state.librarySearch.query}
-            onChange={(event) => actions.setLibraryQuery(event.target.value)}
-            placeholder="输入关键词，或粘贴多个模组 ID（空格/逗号分隔）"
-            aria-label="搜索模组库"
-            className="tap-target min-w-0 flex-1 rounded-xl border px-3 text-xs text-[var(--app-text)]"
-            style={{ borderColor: 'var(--app-border)', backgroundColor: 'var(--app-surface)' }}
-          />
-        </div>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                value={state.librarySearch.query}
+                onChange={(event) => actions.setLibraryQuery(event.target.value)}
+                placeholder="输入关键词，或粘贴多个模组 ID（空格/逗号分隔）"
+                aria-label="搜索模组库"
+                className="tap-target min-w-0 flex-1 rounded-xl border px-3 text-xs text-[var(--app-text)]"
+                style={{ borderColor: 'var(--app-border)', backgroundColor: 'var(--app-surface)' }}
+              />
+            </div>
+          </>
+        )}
 
         {folderOnlyHint.length > 0 && (
           <p className="mt-2 text-[11px] leading-relaxed text-[var(--app-muted)]" role="status">
@@ -392,7 +400,7 @@ export default function LibrarySearch({ onGoPack }: LibrarySearchProps) {
                 onToggleExpand={toggleExpanded}
                 onToggleFolder={toggleFolder}
                 onToggleMod={(id) => actions.togglePackSelect(id)}
-                onOpenMod={(id) => actions.openFolder(id, 'search')}
+                onOpenMod={(id) => (onOpenMod ? onOpenMod(id) : actions.openFolder(id, 'search'))}
               />
             ))}
             {hasUngrouped && (
@@ -404,7 +412,7 @@ export default function LibrarySearch({ onGoPack }: LibrarySearchProps) {
                 onToggleExpand={toggleExpanded}
                 onToggleFolder={toggleFolder}
                 onToggleMod={(id) => actions.togglePackSelect(id)}
-                onOpenMod={(id) => actions.openFolder(id, 'search')}
+                onOpenMod={(id) => (onOpenMod ? onOpenMod(id) : actions.openFolder(id, 'search'))}
               />
             )}
           </ul>

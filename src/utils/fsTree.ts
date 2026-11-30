@@ -268,6 +268,46 @@ export function insertFolder(
   return insertInto(tree, parentId, { ...node, kind: 'dir', children: node.children ?? [], size: 0, data: undefined });
 }
 
+/**
+ * 【v45】在 parentId（null=mod 根）下插入已有节点，返回新树（不可变）。
+ * 与 insertFile/insertFolder 的区别：不改写 kind/children、不按同名过滤、nodeId 原样保留
+ * ——跨包移动的安全前提；同名规整由调用方先走 virtualFS.uniqueName，绝不静默覆盖。
+ */
+export function insertNode(tree: FSTreeNode[], parentId: string | null, node: FSTreeNode): FSTreeNode[] {
+  const safeTree = Array.isArray(tree) ? tree : [];
+  if (parentId === null) {
+    return sortNodes([...safeTree, node]);
+  }
+  let changed = false;
+  const next = safeTree.map((current): FSTreeNode => {
+    if (current.nodeId === parentId && current.kind === 'dir') {
+      changed = true;
+      return { ...current, children: sortNodes([...(Array.isArray(current.children) ? current.children : []), node]) };
+    }
+    if (current.kind === 'dir') {
+      const children = insertNode(Array.isArray(current.children) ? current.children : [], parentId, node);
+      if (children !== current.children) {
+        changed = true;
+        return { ...current, children };
+      }
+    }
+    return current;
+  });
+  return changed ? next : safeTree;
+}
+
+/**
+ * 【v45】整棵子树克隆：所有节点（含根）重生成 nodeId，避免同包复制出现重复 ID。
+ * data 仅共享 Blob 引用，绝不读取/复制字节，符合 OOM 红线。
+ */
+export function cloneSubtree(node: FSTreeNode): FSTreeNode {
+  return {
+    ...node,
+    nodeId: makeNodeId(),
+    children: Array.isArray(node?.children) ? node.children.map((child) => cloneSubtree(child)) : [],
+  };
+}
+
 /** 按 nodeId 改名（只改 name，不动 nodeId/children）。 */
 export function renameNode(tree: FSTreeNode[], nodeId: string, name: string): FSTreeNode[] {
   return tree.map((current): FSTreeNode => {

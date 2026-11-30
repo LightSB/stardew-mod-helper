@@ -1,0 +1,114 @@
+%% v45 Filza 式应用内文件管理器 — 四条核心链路
+%% 说明：单个 .mermaid 文件按 Mermaid 语法只能含一个图；本文以四个分节给出，
+%%      主文档 docs/system_design-v45.md 第 4 节已逐条内嵌可渲染版本。
+
+%% ============================================================
+%% 1) 浏览下钻
+%% ============================================================
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant P as FileManagerPage
+    participant V as VirtualFS
+    participant S as useAppState
+    participant R as workspaceReducer
+
+    U->>P: 点击挂载点 / 文件夹
+    P->>V: listVirtualChildren(fmNav.path, localMods)
+    V->>V: resolveRef → 取 mod.fileTree / fsTree.listChildren
+    V-->>P: VirtualNode[]（含 isMountPoint 标记）
+    P->>S: fmNavigate([...path, ref])
+    S->>R: SET_FM_NAV（记录 scrollY / returnPath）
+    P->>P: 渲染面包屑 + 目录列表
+    U->>P: 点击文件
+    alt manifest.json
+        P->>P: ManifestEditDialog → writeManifest
+    else .json
+        P->>P: JsonEditDialog → writeTextFile
+    else 图片/文本
+        P->>P: ImagePreviewDialog / 文本预览
+    else 二进制
+        P->>P: 下载弹窗
+    end
+
+%% ============================================================
+%% 2) 复制粘贴
+%% ============================================================
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant P as FileManagerPage
+    participant S as useAppState
+    participant V as VirtualFS
+    participant D as dbService
+    participant R as workspaceReducer
+
+    U->>P: 勾选节点 → 复制（或剪切）
+    P->>S: fmCopy(items) / fmCut(items)
+    S->>R: SET_FM_CLIPBOARD {mode, items}【会话态】
+    U->>P: 进入目标文件夹 → 粘贴
+    P->>S: fmPaste(targetDir)
+    S->>V: 逐 item: resolveRef → cloneSubtree → uniqueName
+    V-->>S: changedMods[]（源、目标两棵新树）
+    S->>D: saveMods(changedMods)【单事务】
+    alt onabort / onerror
+        D-->>S: reject
+        S-->>P: {ok:false, SAVE_FAILED}（零 dispatch，UI 不变）
+    else oncomplete
+        D-->>S: resolve
+        S->>R: REPLACE_LOCAL_MODS + CLEAR_FM_SELECTION
+        opt mode==='cut'
+            S->>R: SET_FM_CLIPBOARD null
+        end
+    end
+
+%% ============================================================
+%% 3) 移动
+%% ============================================================
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant P as FileManagerPage
+    participant S as useAppState
+    participant V as VirtualFS
+    participant D as dbService
+    participant R as workspaceReducer
+
+    U->>P: 选中 → 移动 → 选目标文件夹
+    P->>S: fmMove(source, targetDir)
+    S->>V: isInSubtree(source, targetDir, localMods)?
+    alt 移入自身子树
+        V-->>S: true
+        S-->>P: {ok:false, SELF_SUBTREE}（零落库、零 dispatch）
+    else 合法
+        S->>V: findNode → deleteNode → uniqueName → insertNode
+        V-->>S: changedMods[]
+        S->>D: saveMods(changedMods)【单事务】
+        alt 事务失败
+            D-->>S: reject → S 保持旧 state（原子回滚）
+        else 成功
+            D-->>S: resolve
+            S->>R: REPLACE_LOCAL_MODS + CLEAR_FM_SELECTION
+        end
+    end
+
+%% ============================================================
+%% 4) 压缩
+%% ============================================================
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant P as FileManagerPage
+    participant S as useAppState
+    participant V as VirtualFS
+    participant Z as packTreeToZip(zip.js 流式)
+    participant R as workspaceReducer
+
+    U->>P: 勾选节点 → 压缩
+    P->>S: fmCompress(refs)
+    S->>V: 逐 ref resolveRef → FSTreeNode[]（仅所选子树）
+    S->>R: SET_PACK_PROGRESS {phase:'packing'}
+    S->>Z: packTreeToZip(nodes, progressCb)【逐条目流式】
+    Z-->>S: Blob（真实字节预算，不整包入内存）
+    S->>S: download(blob, name.zip) + SET_PACK_PROGRESS done
+    S-->>P: ProgressBar 完成态，复用既有打包文案

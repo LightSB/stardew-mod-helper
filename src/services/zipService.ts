@@ -677,20 +677,35 @@ export function buildPackFileName(_now: Date = new Date()): string {
   return `${APP_CONFIG.pack.fileNamePrefix}.zip`;
 }
 
-/** 【签名与行为保留】递归打包 FSTreeNode；重名 -2 后缀去重不变。 */
+/**
+ * 递归打包 FSTreeNode；重名 -2 后缀去重不变。
+ * 【v45/P2】wrapRootFolder 默认 true（packSelected 等既有调用逐字不变）；
+ * 传 false 时不再额外套一层 rootFolder，而是以每个伪 mod 的顶层节点自身为根：
+ * 目录 → `Docs/a.txt`，单文件 → `a.txt`；顶层同名仍走 -2 去重。
+ * 【P3】可选 modWrapFlags 按伪 mod 逐项指定是否包裹 rootFolder，用于同一次压缩混合勾选
+ * 挂载点与子目录的场景；未传或某项非 boolean 时回落到 wrapRootFolder，既有调用零变化。
+ */
 export async function packTreeToZip(
   mods: LocalMod[],
   onProgress?: ProgressCallback,
+  wrapRootFolder = true,
+  modWrapFlags?: boolean[],
 ): Promise<Blob> {
   const used = new Map<string, number>();
   const items: ZipWriteItem[] = [];
-  const totalFiles = (Array.isArray(mods) ? mods : []).reduce(
+  const list = Array.isArray(mods) ? mods : [];
+  const totalFiles = list.reduce(
     (sum, mod) => sum + computeStats(mod.fileTree).fileCount,
     0,
   );
   let done = 0;
 
-  for (const mod of Array.isArray(mods) ? mods : []) {
+  for (let modIndex = 0; modIndex < list.length; modIndex += 1) {
+    const mod = list[modIndex];
+    // 逐 mod 标志优先；缺省项沿用原有整批布尔，保持旧签名与旧行为。
+    const shouldWrap = Array.isArray(modWrapFlags) && typeof modWrapFlags[modIndex] === 'boolean'
+      ? modWrapFlags[modIndex]
+      : wrapRootFolder;
     const baseFolder = resolveModFolderName(mod);
     let folder = baseFolder;
     let suffix = used.get(baseFolder) ?? 1;
@@ -701,9 +716,12 @@ export async function packTreeToZip(
     used.set(baseFolder, suffix);
     used.set(folder, suffix);
 
-    const walk = (nodes: FSTreeNode[], prefix: string): void => {
-      for (const node of nodes) {
-        const relative = prefix.length > 0 ? `${prefix}/${node.name}` : node.name;
+    const walk = (nodes: FSTreeNode[], prefix: string, topOverride?: string): void => {
+      for (let index = 0; index < nodes.length; index += 1) {
+        const node = nodes[index];
+        // 不套 rootFolder 时，用去重后的 folder 名替换首个顶层节点名，保留 -2 语义。
+        const name = index === 0 && topOverride !== undefined ? topOverride : node.name;
+        const relative = prefix.length > 0 ? `${prefix}/${name}` : name;
         if (node.kind === 'dir') {
           walk(node.children, relative);
           continue;
@@ -712,7 +730,7 @@ export async function packTreeToZip(
           continue;
         }
         // 【v40】只传 Blob 引用给 native 后端，不再 blobToBytes 造整文件 Uint8Array 副本。
-        items.push({ path: `${folder}/${relative}`, data: node.data });
+        items.push({ path: shouldWrap ? `${folder}/${relative}` : relative, data: node.data });
         done += 1;
         onProgress?.({
           phase: 'packing',
@@ -722,7 +740,7 @@ export async function packTreeToZip(
         });
       }
     };
-    walk(mod.fileTree, '');
+    walk(mod.fileTree, '', shouldWrap ? undefined : folder);
   }
 
   const blob = await writeZip(items);

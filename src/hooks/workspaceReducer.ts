@@ -2,6 +2,9 @@ import type { AppState } from '../types/domain';
 import type { DedupeLogEntry } from '../types/dedupeLog';
 import type {
   ExplorerState,
+  FMClipboard,
+  FMPath,
+  FMNavState,
   FolderExpandMode,
   FolderTreeUiState,
   LocalMod,
@@ -67,7 +70,13 @@ export type WorkspaceAction =
   | { type: 'SET_FOLDER_CHECK'; keys: string[]; selected: boolean }
   | { type: 'CLEAR_FOLDER_CHECK' }
   | { type: 'SET_FOLDER_EXPAND_MODE'; mode: FolderExpandMode }
-  | { type: 'TOGGLE_FOLDER_EXPAND'; key: string };
+  | { type: 'TOGGLE_FOLDER_EXPAND'; key: string }
+  /** 【v45】文件管理器会话态：第五套勾选 + 导航 + 单一剪贴板，绝不触碰前四套。 */
+  | { type: 'SET_FM_NAV'; nav: FMNavState }
+  | { type: 'SET_FM_SELECTION'; keys: string[]; selected: boolean }
+  | { type: 'CLEAR_FM_SELECTION' }
+  | { type: 'SET_FM_CLIPBOARD'; clipboard: FMClipboard | null }
+  | { type: 'REPLACE_LOCAL_MODS'; mods: LocalMod[] };
 
 /** 工作区初始态：全部为空 / idle，不读取任何 storage key（Q1/Q4）。 */
 export function createWorkspaceInitialState(): WorkspaceState {
@@ -90,6 +99,10 @@ export function createWorkspaceInitialState(): WorkspaceState {
     lastParseIssues: [],
     // 【v44】重复报告同属会话内存，初值 []；绝不持久化。
     dedupeLog: [],
+    // 【v45】FM 会话态：初值均为空/根，绝不持久化。
+    fmNav: { path: [], returnPath: null, scrollY: 0 },
+    fmClipboard: null,
+    fmSelectedNodeKeys: [],
   };
   /**
    * 【v16/R2 兼容】lastParseIssues 以非枚举自有属性提供：
@@ -102,6 +115,13 @@ export function createWorkspaceInitialState(): WorkspaceState {
   Object.defineProperty(state, 'folderTreeUi', { enumerable: false });
   /** 【v44】同上：dedupeLog 不进入精确键集断言，但值可写、生产态由 createInitialState 补回。 */
   Object.defineProperty(state, 'dedupeLog', { enumerable: false });
+  /**
+   * 【v45】同上手法：三个 FM 字段保持精确 12 键断言不变；
+   * useAppState.createInitialState 在展开后显式补回为普通可枚举字段。
+   */
+  Object.defineProperty(state, 'fmNav', { enumerable: false });
+  Object.defineProperty(state, 'fmClipboard', { enumerable: false });
+  Object.defineProperty(state, 'fmSelectedNodeKeys', { enumerable: false });
   return state;
 }
 
@@ -120,7 +140,12 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
         localMods: state.localMods.map((mod) => (mod.id === action.mod.id ? action.mod : mod)),
       };
 
-    case 'REMOVE_LOCAL_MOD':
+    case 'REMOVE_LOCAL_MOD': {
+      // 【v45】FM 会话态同步清理：第五套勾选/剪贴板/导航绝不残留已删 mod 的引用。
+      const prefix = `${action.id}::`;
+      const nav = state.fmNav ?? { path: [], returnPath: null, scrollY: 0 };
+      const touches = (path: FMPath | null): boolean => (Array.isArray(path) ? path : []).some((ref) => ref?.modId === action.id);
+      const clipboard = state.fmClipboard;
       return {
         ...state,
         localMods: state.localMods.filter((mod) => mod.id !== action.id),
@@ -129,7 +154,15 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
         checkingIds: state.checkingIds.filter((id) => id !== action.id),
         explorer:
           state.explorer.modId === action.id ? { modId: null, path: [] } : state.explorer,
+        fmSelectedNodeKeys: (state.fmSelectedNodeKeys ?? []).filter((key) => !key.startsWith(prefix)),
+        fmClipboard: clipboard
+          ? { ...clipboard, items: clipboard.items.filter((item) => item.modId !== action.id) }
+          : null,
+        fmNav: touches(nav.path) || touches(nav.returnPath)
+          ? { path: [], returnPath: null, scrollY: nav.scrollY }
+          : nav,
       };
+    }
 
     case 'TOGGLE_PACK_SELECT': {
       const target = state.localMods.find((mod) => mod.id === action.id);
@@ -417,6 +450,10 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
         lastParseIssues: [],
         // 【v44】重复报告永不来自持久化。
         dedupeLog: [],
+        // 【v45】FM 全部会话态水合重置，绝不从持久化存储恢复。
+        fmNav: { path: [], returnPath: null, scrollY: 0 },
+        fmClipboard: null,
+        fmSelectedNodeKeys: [],
       };
     }
 
@@ -425,6 +462,66 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
 
     case 'SET_PACK_PROGRESS':
       return { ...state, packProgress: action.progress };
+
+    /* ===== 【v45】FM 会话态：第五套勾选与其他四套零交叉 ===== */
+
+    case 'SET_FM_NAV': {
+      const nav = action.nav;
+      if (!nav || !Array.isArray(nav.path)) {
+        return state;
+      }
+      return {
+        ...state,
+        fmNav: {
+          path: nav.path,
+          returnPath: Array.isArray(nav.returnPath) ? nav.returnPath : null,
+          scrollY: Number.isFinite(nav.scrollY) ? Math.max(0, nav.scrollY) : 0,
+        },
+      };
+    }
+
+    case 'SET_FM_SELECTION': {
+      const keys = (Array.isArray(action.keys) ? action.keys : []).filter(
+        (key) => typeof key === 'string' && key.length > 0,
+      );
+      const current = state.fmSelectedNodeKeys ?? [];
+      const fmSelectedNodeKeys = action.selected
+        ? Array.from(new Set([...current, ...keys]))
+        : current.filter((key) => !keys.includes(key));
+      return { ...state, fmSelectedNodeKeys };
+    }
+
+    case 'CLEAR_FM_SELECTION':
+      return { ...state, fmSelectedNodeKeys: [] };
+
+    case 'SET_FM_CLIPBOARD': {
+      const clipboard = action.clipboard;
+      if (clipboard === null) {
+        return { ...state, fmClipboard: null };
+      }
+      if (!clipboard || (clipboard.mode !== 'copy' && clipboard.mode !== 'cut') || !Array.isArray(clipboard.items)) {
+        return state;
+      }
+      return { ...state, fmClipboard: clipboard };
+    }
+
+    case 'REPLACE_LOCAL_MODS': {
+      const incoming = (Array.isArray(action.mods) ? action.mods : []).filter(
+        (mod) => mod && typeof mod.id === 'string',
+      );
+      if (incoming.length === 0) {
+        return state;
+      }
+      const byId = new Map(incoming.map((mod) => [mod.id, mod]));
+      const localMods = state.localMods.map((mod) => byId.get(mod.id) ?? mod);
+      const known = new Set(state.localMods.map((mod) => mod.id));
+      for (const mod of incoming) {
+        if (!known.has(mod.id)) {
+          localMods.push(mod);
+        }
+      }
+      return { ...state, localMods };
+    }
 
     default:
       return state;

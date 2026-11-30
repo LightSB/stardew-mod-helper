@@ -3,14 +3,18 @@ import { useApp } from '../../hooks/useAppState';
 import type { LocalMod } from '../../types/workspace';
 import { formatFileSize } from '../../utils/format';
 import { computeStats } from '../../utils/fsTree';
+import Portal from '../ui/Portal';
 import ProgressBar from './ProgressBar';
 
 interface PackPanelProps {
   onGoLocal: () => void;
+  /** 【v45】浮层模式：只改变容器，不改变任何按钮 / 确认 / Toast 文案。 */
+  overlay?: boolean;
+  onClose?: () => void;
 }
 
 /** 分段③：只保留"打包所选"+二次确认+进度（R43/R44；待下载清单随 R48 删除）。 */
-export default function PackPanel({ onGoLocal }: PackPanelProps) {
+export default function PackPanel({ onGoLocal, overlay = false, onClose }: PackPanelProps) {
   const { state, actions } = useApp();
   const [confirming, setConfirming] = useState(false);
   const selectedIds = new Set(state.selectedPackIds);
@@ -31,7 +35,7 @@ export default function PackPanel({ onGoLocal }: PackPanelProps) {
     void actions.packSelected();
   };
 
-  return (
+  const panel = (
     <section className="app-card p-4" aria-label="打包所选">
       <h2 className="text-sm font-semibold text-[var(--app-text)]">打包所选</h2>
       <p className="mt-1 text-xs leading-relaxed text-[var(--app-muted)]">
@@ -81,6 +85,27 @@ export default function PackPanel({ onGoLocal }: PackPanelProps) {
       )}
 
       <ProgressBar progress={state.packProgress} />
+      {overlay && (
+        <button
+          type="button"
+          className="secondary-btn mt-3 w-full text-xs"
+          onClick={onClose}
+          aria-label="关闭打包浮层"
+        >
+          关闭浮层
+        </button>
+      )}
     </section>
+  );
+
+  if (!overlay) {
+    return panel;
+  }
+  return (
+    <Portal>
+      <div className="modal-mask" role="dialog" aria-modal="true" aria-label="打包所选浮层">
+        <div className="modal-scroll w-full max-w-md">{panel}</div>
+      </div>
+    </Portal>
   );
 }

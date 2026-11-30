@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => {
       bump();
     }),
     selectByIds: vi.fn(),
+    fmNavigate: vi.fn(),
     setLibraryScrollY: vi.fn(), setSearchScrollY: vi.fn(),
     openFolder: vi.fn(), closeFolder: vi.fn(), navigateInto: vi.fn(), navigateUp: vi.fn(),
     uploadFolderZip: vi.fn(async () => undefined), uploadSingleZips: vi.fn(async () => undefined),
@@ -203,23 +204,23 @@ describe('v40 · 两页导航与下载页密钥卡片', () => {
   });
 });
 
-describe('v40 · 三段独立工作区', () => {
-  it('三段导航：本地模组库 / 模组库搜索 / 打包所选；搜索框在搜索段内', async () => {
+describe('v40 · 统一文件管理器工作区（v45 三段收敛）', () => {
+  it('工作区为单一文件管理器；「打包所选」由工具栏唤起独立浮层', async () => {
     await render(React.createElement(WorkspacePanel));
-    const segmentTabs = Array.from(document.querySelectorAll('[aria-label="工作区分段"] [role="tab"]'));
-    expect(segmentTabs.map((tab) => tab.textContent?.trim())).toEqual([
-      '本地模组库', '模组库搜索', '打包所选',
-    ]);
-
-    await click(segmentTabs[1]);
+    expect(document.querySelector('[aria-label="文件管理器"]')).toBeTruthy();
     expect(byLabel('搜索模组库')).toBeTruthy();
-    expect(document.querySelector('[aria-label="模组库搜索"]')).toBeTruthy();
+    expect(document.querySelector('[aria-label="工作区分段"]')).toBeNull();
+
+    const packButton = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === '打包所选',
+    );
+    expect(packButton).toBeTruthy();
+    await click(packButton!);
+    expect(document.querySelector('[aria-label="打包所选浮层"]')).toBeTruthy();
   });
 
-  it('搜索段关键词只裁剪显示，不写勾选、不触发多 ID 自动选中', async () => {
+  it('关键词只裁剪显示，不写勾选、不触发多 ID 自动选中', async () => {
     await render(React.createElement(WorkspacePanel));
-    const segmentTabs = Array.from(document.querySelectorAll('[aria-label="工作区分段"] [role="tab"]'));
-    await click(segmentTabs[1]);
 
     const input = byLabel('搜索模组库') as HTMLInputElement;
     await typeInto(input, 'Alpha');
@@ -230,20 +231,18 @@ describe('v40 · 三段独立工作区', () => {
     expect(mocks.state.selectedUpdateIds).toEqual([]);
   });
 
-  it('搜索段进入浏览标记 search，过滤词保持原样', async () => {
+  it('搜索结果进入浏览仍标记 search，过滤词保持原样', async () => {
     await act(async () => {
       mocks.actions.setLibraryQuery('Alpha');
     });
     await render(React.createElement(WorkspacePanel));
-    const segmentTabs = Array.from(document.querySelectorAll('[aria-label="工作区分段"] [role="tab"]'));
-    await click(segmentTabs[1]);
 
     const expand = document.querySelector('[aria-label^="展开 "]') as HTMLElement;
     if (expand) await click(expand);
     const browse = document.querySelector('[aria-label^="浏览 "]') as HTMLElement;
     expect(browse).not.toBeNull();
     await click(browse);
-    expect(mocks.actions.openFolder).toHaveBeenCalledWith('m1', 'search');
+    expect(mocks.actions.fmNavigate).toHaveBeenCalledWith([{ modId: 'm1', nodeId: null }]);
     expect(mocks.state.librarySearch.query).toBe('Alpha');
   });
 });

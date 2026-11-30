@@ -47,6 +47,13 @@ export interface LibraryActionsMenuProps {
   /** 【v23】文件夹树全部展开/折叠；未传回调时不渲染，旧 DOM 契约不变。 */
   onExpandAll?: () => void;
   onCollapseAll?: () => void;
+  /** 【v45】重复报告入口；未传回调时不渲染，旧 DOM 契约不变。 */
+  onShowDedupe?: () => void;
+  dedupeCount?: number;
+  /** 【v45】检测范围入口（全部 / 所选文件夹）；未传回调时不渲染，旧 DOM 契约不变。 */
+  onCheckAll?: () => void;
+  onCheckSelected?: () => void;
+  checkedFolderCount?: number;
 }
 
 /** 格式说明：竖排每行的副标题，点选仅切换、不导出。 */
@@ -216,6 +223,11 @@ export default function LibraryActionsMenu({
   outdatedCount = 0,
   onExpandAll,
   onCollapseAll,
+  onShowDedupe,
+  dedupeCount = 0,
+  onCheckAll,
+  onCheckSelected,
+  checkedFolderCount = 0,
 }: LibraryActionsMenuProps): ReactElement {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -360,6 +372,31 @@ export default function LibraryActionsMenu({
           }}
         >
           {/* 操作组 */}
+          {/* 【v45】检测全部 / 检测所选：口径沿用 LocalModLibrary，未传回调时不渲染。 */}
+          {onCheckAll !== undefined && (
+            <MenuRow
+              icon={ExpandIcon}
+              title="检测全部"
+              subtitle="检测所有真实模组"
+              ariaLabel="检测全部"
+              onClick={() => {
+                setOpen(false);
+                onCheckAll();
+              }}
+            />
+          )}
+          {onCheckSelected !== undefined && (
+            <MenuRow
+              icon={ExpandIcon}
+              title="检测所选"
+              subtitle={checkedFolderCount > 0 ? `已选 ${checkedFolderCount} 个文件夹` : '按文件夹勾选范围'}
+              ariaLabel="检测所选"
+              onClick={() => {
+                setOpen(false);
+                onCheckSelected();
+              }}
+            />
+          )}
           <MenuRow
             icon={IdCheckIcon}
             title="按 ID 勾选"
@@ -380,6 +417,21 @@ export default function LibraryActionsMenu({
               onClick={() => {
                 setOpen(false);
                 onCopyOutdatedIds();
+              }}
+            />
+          )}
+          {/* 【v45】重复报告入口：未传回调时不渲染，旧 DOM 契约不变。 */}
+          {onShowDedupe !== undefined && (
+            <MenuRow
+              icon={CopyOutdatedIcon}
+              title="重复报告"
+              subtitle={dedupeCount > 0 ? `${dedupeCount} 处重复（查看详情）` : '暂无重复报告'}
+              checked={false}
+              disabled={dedupeCount === 0}
+              ariaLabel="重复报告"
+              onClick={() => {
+                setOpen(false);
+                onShowDedupe();
               }}
             />
           )}

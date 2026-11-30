@@ -76,6 +76,35 @@ export function saveMod(mod: LocalMod): Promise<void> {
   );
 }
 
+/**
+ * 【v45】跨包移动/复制的单事务原子写：一个 readwrite 事务内 put 全部变更模组。
+ * 任一 put 失败由 onabort/onerror 统一 reject，调用方据此零 dispatch（UI 保持旧态）。
+ * 绝不循环 saveMod（多事务无法回滚）。
+ */
+export function saveMods(mods: LocalMod[]): Promise<void> {
+  const safeMods = Array.isArray(mods) ? mods : [];
+  if (safeMods.length === 0) {
+    return Promise.resolve();
+  }
+  return openDB().then(
+    (db) =>
+      new Promise<void>((resolve, reject) => {
+        try {
+          const transaction = db.transaction(STORE_MODS, 'readwrite');
+          const store = transaction.objectStore(STORE_MODS);
+          for (const mod of safeMods) {
+            store.put(mod);
+          }
+          transaction.oncomplete = () => resolve();
+          transaction.onerror = () => reject(transaction.error ?? new Error('本地数据库操作失败'));
+          transaction.onabort = () => reject(transaction.error ?? new Error('本地数据库操作失败'));
+        } catch (error) {
+          reject(error);
+        }
+      }),
+  );
+}
+
 /** 读取全部本地模组（顺序按 addedAt 由调用方排序）。 */
 export async function loadAllMods(): Promise<LocalMod[]> {
   const mods = await withStore<unknown[]>(STORE_MODS, 'readonly', (store) => store.getAll());

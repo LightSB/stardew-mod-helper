@@ -48,10 +48,15 @@ import type {
 } from '../types/domain';
 import type {
   BatchSuffixSummary,
+  FMClipboardItem,
+  FMPath,
+  FMNavState,
+  FMOpResult,
   FolderExpandMode,
   FolderTreeUiState,
   FSTreeNode,
   LocalMod,
+  NodeRef,
   ProgressInfo,
   ProgressTarget,
   SkippedItem,
@@ -62,6 +67,12 @@ import type {
 } from '../types/workspace';
 import { isRealMod } from '../types/workspace';
 import { copyText, downloadBlobFile } from '../utils/download';
+import {
+  isInSubtree,
+  mountPointName,
+  pathDisplayNames,
+  uniqueName,
+} from '../utils/virtualFS';
 import { formatError } from '../utils/errors';
 import { classifyDedupe } from '../utils/modDedupe';
 import { collectOutdatedModIds } from '../utils/outdatedMods';
@@ -157,6 +168,18 @@ export interface AppActions {
   clearParseIssues(): void;
   /** 【v44】清空重复报告（面板「关闭」入口）；仅内存，不持久化。 */
   clearDedupeLog(): void;
+
+  /* ===== 【v45】Filza 式应用内文件管理器：第五套会话态 ===== */
+  fmNavigate(path: FMPath): void;
+  fmToggleSelect(key: string, selected: boolean): void;
+  /** 【v45/P1】一次性清空全部 FM 勾选，不触碰其它四套勾选。 */
+  clearFMSelection(): void;
+  fmCopy(items: FMClipboardItem[]): void;
+  fmCut(items: FMClipboardItem[]): void;
+  fmClearClipboard(): void;
+  fmMove(source: NodeRef, targetDir: NodeRef): Promise<FMOpResult>;
+  fmPaste(targetDir: NodeRef): Promise<FMOpResult>;
+  fmCompress(refs: NodeRef[]): Promise<void>;
 }
 
 type LegacyAction =
@@ -248,6 +271,12 @@ function pushManifestToasts(
   }
 }
 
+/** 【v45】树变更后重算统计，其他 LocalMod 字段原样沿用。 */
+function withUpdatedStats(mod: LocalMod, fileTree: FSTreeNode[]): LocalMod {
+  const stats = fsTree.computeStats(fileTree);
+  return { ...mod, fileTree, fileCount: stats.fileCount, totalSize: stats.totalSize };
+}
+
 function createInitialState(
   apiKey: string,
   history: HistoryEntry[],
@@ -282,6 +311,10 @@ function createInitialState(
     lastParseIssues: [],
     // 【v44】重复报告同为会话态，展开后显式补回为普通可枚举字段。
     dedupeLog: [],
+    // 【v45】FM 会话态三个字段同样是展开时丢失的非枚举字段，生产态显式补回。
+    fmNav: { path: [], returnPath: null, scrollY: 0 },
+    fmClipboard: null,
+    fmSelectedNodeKeys: [],
     // 【v23/v35】同上：folderTreeUi 在生产态恢复为普通可枚举字段；
     // 展开态由持久化入参注入，勾选态仍恒为空（勾选永不持久化）。
     folderTreeUi: {
@@ -1061,6 +1094,282 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const clearDedupeLog = useCallback((): void => {
     dispatch({ type: 'CLEAR_DEDUPE_LOG' });
   }, []);
+
+  /* ===== 【v45】Filza 式文件管理器：命令层 ===== */
+
+  /** 从虚拟根首次下钻时记录 returnPath / scrollY，供「关闭浏览」回原位；更深层导航不覆盖。 */
+  const fmNavigate = useCallback((path: FMPath): void => {
+    const current = stateRef.current.fmNav ?? { path: [], returnPath: null, scrollY: 0 };
+    const nextPath = Array.isArray(path) ? path : [];
+    const currentPath = Array.isArray(current.path) ? current.path : [];
+    const enteringFromRoot = currentPath.length === 0 && nextPath.length > 0;
+    const nav: FMNavState = {
+      path: nextPath,
+      returnPath: enteringFromRoot ? currentPath : (current.returnPath ?? null),
+      scrollY: enteringFromRoot && typeof window !== 'undefined'
+        ? Math.max(0, window.scrollY)
+        : (Number.isFinite(current.scrollY) ? current.scrollY : 0),
+    };
+    dispatch({ type: 'SET_FM_NAV', nav });
+  }, []);
+
+  /** 第五套勾选：key 为 refToKey(ref)，只写 fmSelectedNodeKeys。 */
+  const fmToggleSelect = useCallback((key: string, selected: boolean): void => {
+    if (typeof key !== 'string' || key.length === 0) {
+      return;
+    }
+    dispatch({ type: 'SET_FM_SELECTION', keys: [key], selected });
+  }, []);
+
+  /** 【v45/P1】清空 FM 第五套勾选：复用 reducer 既有 CLEAR_FM_SELECTION，多选一次性归零。 */
+  const clearFMSelection = useCallback((): void => {
+    dispatch({ type: 'CLEAR_FM_SELECTION' });
+  }, []);
+
+  const setFMClipboard = useCallback(
+    (mode: 'copy' | 'cut', items: FMClipboardItem[]): void => {
+      const safe = (Array.isArray(items) ? items : []).filter(
+        (item) => item && typeof item.modId === 'string' && typeof item.nodeId === 'string' && item.nodeId.length > 0,
+      );
+      if (safe.length === 0) {
+        pushToast('请先勾选要操作的项目', 'error');
+        return;
+      }
+      dispatch({ type: 'SET_FM_CLIPBOARD', clipboard: { mode, items: safe } });
+      pushToast(`${mode === 'cut' ? '剪切' : '复制'} ${safe.length} 项`, 'success');
+    },
+    [pushToast],
+  );
+
+  const fmCopy = useCallback(
+    (items: FMClipboardItem[]): void => setFMClipboard('copy', items),
+    [setFMClipboard],
+  );
+  const fmCut = useCallback(
+    (items: FMClipboardItem[]): void => setFMClipboard('cut', items),
+    [setFMClipboard],
+  );
+  const fmClearClipboard = useCallback((): void => {
+    dispatch({ type: 'SET_FM_CLIPBOARD', clipboard: null });
+  }, []);
+
+  /**
+   * FM 唯一的落库出口：先 await saveMods 单事务，成功后才 dispatch；
+   * 事务失败零 dispatch，UI 保持旧态（天然回滚）。
+   */
+  const commitFMMods = useCallback(
+    async (changed: LocalMod[], clearClipboard = false): Promise<boolean> => {
+      if (changed.length === 0) {
+        return true;
+      }
+      try {
+        await dbService.saveMods(changed);
+      } catch {
+        pushToast('本地保存失败，刷新后可能丢失', 'info');
+        return false;
+      }
+      dispatch({ type: 'REPLACE_LOCAL_MODS', mods: changed });
+      dispatch({ type: 'CLEAR_FM_SELECTION' });
+      if (clearClipboard) {
+        dispatch({ type: 'SET_FM_CLIPBOARD', clipboard: null });
+      }
+      return true;
+    },
+    [pushToast],
+  );
+
+  /** 移动：禁止移入自身子树；源树 delete + 目标树 insert，nodeId 原样保留。 */
+  const fmMove = useCallback(
+    async (source: NodeRef, targetDir: NodeRef): Promise<FMOpResult> => {
+      const mods = stateRef.current.localMods;
+      if (isInSubtree(source, targetDir, mods)) {
+        return { ok: false, reason: 'SELF_SUBTREE', message: '不能将文件夹移动到自身或其子目录中' };
+      }
+      const sourceMod = mods.find((mod) => mod.id === source?.modId);
+      if (!sourceMod || source.nodeId === null) {
+        return { ok: false, reason: 'NOT_FOUND', message: '未找到要移动的文件夹' };
+      }
+      const node = fsTree.findNode(Array.isArray(sourceMod.fileTree) ? sourceMod.fileTree : [], source.nodeId);
+      if (!node || node.kind !== 'dir') {
+        return { ok: false, reason: 'NOT_FOUND', message: '未找到要移动的文件夹' };
+      }
+      const targetMod = mods.find((mod) => mod.id === targetDir?.modId);
+      if (!targetMod) {
+        return { ok: false, reason: 'NOT_FOUND', message: '未找到目标文件夹' };
+      }
+      const parentId = targetDir.nodeId;
+      const sameMod = targetMod.id === sourceMod.id;
+      const sourceTree = fsTree.deleteNode(Array.isArray(sourceMod.fileTree) ? sourceMod.fileTree : [], source.nodeId);
+      const baseTree = sameMod ? sourceTree : (Array.isArray(targetMod.fileTree) ? targetMod.fileTree : []);
+      if (parentId !== null) {
+        const parent = fsTree.findNode(baseTree, parentId);
+        if (!parent || parent.kind !== 'dir') {
+          return { ok: false, reason: 'NOT_FOUND', message: '未找到目标文件夹' };
+        }
+      }
+      const siblings = parentId === null ? baseTree : (fsTree.findNode(baseTree, parentId)?.children ?? []);
+      const finalName = uniqueName(siblings, node.name);
+      const moving = finalName === node.name ? node : { ...node, name: finalName };
+      const changed: LocalMod[] = sameMod
+        ? [withUpdatedStats(sourceMod, fsTree.insertNode(sourceTree, parentId, moving))]
+        : [
+            withUpdatedStats(sourceMod, sourceTree),
+            withUpdatedStats(targetMod, fsTree.insertNode(baseTree, parentId, moving)),
+          ];
+      const ok = await commitFMMods(changed);
+      if (!ok) {
+        return { ok: false, reason: 'SAVE_FAILED', message: '本地保存失败，刷新后可能丢失' };
+      }
+      pushToast(`已移动 ${finalName}`, 'success');
+      return { ok: true, count: 1 };
+    },
+    [commitFMMods, pushToast],
+  );
+
+  /** 粘贴：copy 整棵子树重生成 nodeId；cut 保留 nodeId；源已失效逐项跳过并 toast。 */
+  const fmPaste = useCallback(
+    async (targetDir: NodeRef): Promise<FMOpResult> => {
+      const clipboard = stateRef.current.fmClipboard;
+      if (!clipboard || !Array.isArray(clipboard.items) || clipboard.items.length === 0) {
+        return { ok: false, reason: 'NOT_FOUND', message: '剪贴板为空，请先复制或剪切' };
+      }
+      const mods = stateRef.current.localMods;
+      const targetMod = mods.find((mod) => mod.id === targetDir?.modId);
+      if (!targetMod) {
+        return { ok: false, reason: 'NOT_FOUND', message: '未找到目标文件夹' };
+      }
+      const parentId = targetDir.nodeId;
+      const targetTree = Array.isArray(targetMod.fileTree) ? targetMod.fileTree : [];
+      if (parentId !== null) {
+        const parent = fsTree.findNode(targetTree, parentId);
+        if (!parent || parent.kind !== 'dir') {
+          return { ok: false, reason: 'NOT_FOUND', message: '未找到目标文件夹' };
+        }
+      }
+
+      const valid: Array<{ item: FMClipboardItem; node: FSTreeNode }> = [];
+      let skipped = 0;
+      for (const item of clipboard.items) {
+        const sourceMod = mods.find((mod) => mod.id === item?.modId);
+        const sourceNode = sourceMod
+          ? fsTree.findNode(Array.isArray(sourceMod.fileTree) ? sourceMod.fileTree : [], item.nodeId)
+          : null;
+        if (!sourceMod || !sourceNode) {
+          skipped += 1;
+          continue;
+        }
+        valid.push({ item, node: sourceNode });
+      }
+      // 【主理人拍板 #3】源被删：跳过该项并 toast，其余照常粘贴，不中断整体。
+      if (skipped > 0) {
+        pushToast(`${skipped} 项已失效被跳过`, 'info');
+      }
+      if (valid.length === 0) {
+        return { ok: true, count: 0 };
+      }
+
+      const sourceTrees = new Map<string, FSTreeNode[]>();
+      if (clipboard.mode === 'cut') {
+        for (const { item } of valid) {
+          const sourceMod = mods.find((mod) => mod.id === item.modId);
+          if (!sourceMod) {
+            continue;
+          }
+          const tree = sourceTrees.get(item.modId) ?? (Array.isArray(sourceMod.fileTree) ? sourceMod.fileTree : []);
+          sourceTrees.set(item.modId, fsTree.deleteNode(tree, item.nodeId));
+        }
+      }
+
+      let workingTree = sourceTrees.get(targetMod.id) ?? targetTree;
+      for (const { node } of valid) {
+        const inserted = clipboard.mode === 'cut' ? node : fsTree.cloneSubtree(node);
+        const siblings = parentId === null ? workingTree : (fsTree.findNode(workingTree, parentId)?.children ?? []);
+        const finalName = uniqueName(siblings, node.name);
+        workingTree = fsTree.insertNode(workingTree, parentId, finalName === inserted.name ? inserted : { ...inserted, name: finalName });
+      }
+
+      const byId = new Map<string, LocalMod>();
+      for (const [modId, tree] of sourceTrees) {
+        const mod = mods.find((candidate) => candidate.id === modId);
+        if (mod) {
+          byId.set(modId, withUpdatedStats(mod, tree));
+        }
+      }
+      byId.set(targetMod.id, withUpdatedStats(targetMod, workingTree));
+      const ok = await commitFMMods(Array.from(byId.values()), clipboard.mode === 'cut');
+      if (!ok) {
+        return { ok: false, reason: 'SAVE_FAILED', message: '本地保存失败，刷新后可能丢失' };
+      }
+      pushToast(`已粘贴 ${valid.length} 项`, 'success');
+      return { ok: true, count: valid.length };
+    },
+    [commitFMMods, pushToast],
+  );
+
+  /** 压缩：只解析被选中的 ref，包内文件夹名走 packTreeToZip 既有 -2 去重，流式不整包入内存。 */
+  const fmCompress = useCallback(
+    async (refs: NodeRef[]): Promise<void> => {
+      const mods = stateRef.current.localMods;
+      const pseudoMods: LocalMod[] = [];
+      // 【P3】与 pseudoMods 同序逐项记录包裹方式：挂载点套源包名，子目录/文件以节点自身为根。
+      const wrapFlags: boolean[] = [];
+      for (const ref of Array.isArray(refs) ? refs : []) {
+        const mod = mods.find((candidate) => candidate.id === ref?.modId);
+        if (!mod) {
+          continue;
+        }
+        if (ref.nodeId === null) {
+          pseudoMods.push({ ...mod, fileTree: Array.isArray(mod.fileTree) ? mod.fileTree : [], rootFolder: mountPointName(mod), name: mountPointName(mod) });
+          wrapFlags.push(true);
+          continue;
+        }
+        const node = fsTree.findNode(Array.isArray(mod.fileTree) ? mod.fileTree : [], ref.nodeId);
+        if (node) {
+          pseudoMods.push({ ...mod, fileTree: [node], rootFolder: node.name, name: node.name });
+          wrapFlags.push(false);
+        }
+      }
+      if (pseudoMods.length === 0) {
+        pushToast('请先勾选要压缩的文件或文件夹', 'error');
+        return;
+      }
+      // 【主理人拍板 #4】挂载点根=源包名；子目录=当前目录名；多选=当前目录名.zip
+      const nav = stateRef.current.fmNav;
+      const currentDir = pathDisplayNames(Array.isArray(nav?.path) ? nav.path : [], mods).pop() ?? '';
+      const rawName = pseudoMods.length > 1 ? currentDir : (pseudoMods[0].rootFolder || currentDir);
+      const zipName = String(rawName ?? '')
+        .replace(/[<>:"/\\|?*\x00-\x1F\x7F]/g, '')
+        .trim() || '所选文件';
+      const totalFiles = pseudoMods.reduce((sum, mod) => sum + fsTree.computeStats(mod.fileTree).fileCount, 0);
+      dispatch({
+        type: 'SET_PACK_PROGRESS',
+        progress: { phase: 'packing', current: 0, total: totalFiles, message: '准备压缩' },
+      });
+      try {
+        // 【v45/P2】挂载点仍按源包名包裹（与 packSelected 产物一致）；
+        // 压缩子目录/文件时以节点自身为根，不再多套一层同名目录。
+        // 【P3】混合勾选时逐 mod 传标志，仍是单次 packTreeToZip / 单个 zip / 单次下载，
+        // 用户看到的文件名与下载次数口径不变；第三参数仅为兼容既有签名与调用。
+        const hasMountPoint = (Array.isArray(refs) ? refs : []).some((ref) => ref?.nodeId === null);
+        const blob = await packTreeToZip(
+          pseudoMods,
+          (progress) => dispatch({ type: 'SET_PACK_PROGRESS', progress }),
+          hasMountPoint,
+          wrapFlags,
+        );
+        await downloadBlobFile(blob, `${zipName}.zip`, 'application/zip');
+        dispatch({
+          type: 'SET_PACK_PROGRESS',
+          progress: { phase: 'done', current: 1, total: 1, message: '压缩完成' },
+        });
+        pushToast('压缩完成，已下载 zip 文件', 'success');
+      } catch (error) {
+        dispatch({ type: 'SET_PACK_PROGRESS', progress: null });
+        pushToast(formatError(error), 'error');
+      }
+    },
+    [pushToast],
+  );
 
   const removeLocalMod = useCallback((localId: string): void => {
     dispatch({ type: 'REMOVE_LOCAL_MOD', id: localId });
@@ -1860,6 +2169,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       hydrateLibrary,
       clearParseIssues,
       clearDedupeLog,
+      fmNavigate,
+      fmToggleSelect,
+      clearFMSelection,
+      fmCopy,
+      fmCut,
+      fmClearClipboard,
+      fmMove,
+      fmPaste,
+      fmCompress,
     }),
     [
       setKey,
@@ -1918,6 +2236,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       hydrateLibrary,
       clearParseIssues,
       clearDedupeLog,
+      fmNavigate,
+      fmToggleSelect,
+      clearFMSelection,
+      fmCopy,
+      fmCut,
+      fmClearClipboard,
+      fmMove,
+      fmPaste,
+      fmCompress,
     ],
   );
 

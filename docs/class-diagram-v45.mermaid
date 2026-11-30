@@ -1,0 +1,213 @@
+classDiagram
+    direction LR
+
+    %% ===== 数据模型 =====
+    class FSTreeNode {
+        +string nodeId
+        +string name
+        +string kind
+        +FSTreeNode[] children
+        +Blob data
+        +number size
+        +string mime
+    }
+    class LocalMod {
+        +string id
+        +string name
+        +string displayName
+        +FSTreeNode[] fileTree
+        +boolean isPlainFolder
+        +string sourcePath
+        +isRealMod(mod) boolean
+    }
+    class NodeRef {
+        +string modId
+        +string nodeId
+    }
+    class VirtualNode {
+        +NodeRef ref
+        +string name
+        +string kind
+        +boolean isMountPoint
+        +FSTreeNode source
+        +LocalMod mod
+    }
+    class FMClipboardItem {
+        +string modId
+        +string nodeId
+    }
+    class FMClipboard {
+        +string mode
+        +FMClipboardItem[] items
+    }
+    class FMNavState {
+        +NodeRef[] path
+        +NodeRef[] returnPath
+        +number scrollY
+    }
+    class DeepNodeHit {
+        +string modId
+        +string nodeId
+        +string name
+        +string path
+    }
+    class FMOpResult {
+        +boolean ok
+        +number count
+        +string reason
+        +string message
+    }
+
+    %% ===== 状态切片：第五套独立选中态 =====
+    class WorkspaceState {
+        +LocalMod[] localMods
+        +string[] selectedPackIds
+        +string[] selectedUpdateIds
+        +FolderTreeUiState folderTreeUi
+        +FMNavState fmNav
+        +FMClipboard fmClipboard
+        +string[] fmSelectedNodeKeys
+    }
+    class FMSelection {
+        +toggle(key, selected) void
+        +clear() void
+    }
+    note for FMSelection "第五套勾选：会话态 · 不持久化 · 不触碰其他四套"
+
+    %% ===== 纯函数层 =====
+    class VirtualFS {
+        +refToKey(ref) string
+        +parseRefKey(key) NodeRef
+        +buildVirtualRoot(mods) VirtualNode
+        +listVirtualChildren(path, mods) VirtualNode[]
+        +resolveRef(ref, mods) FSTreeNode
+        +findNodeByPath(path, mods) VirtualNode
+        +collectDescendantIds(node) Set
+        +isInSubtree(source, target, mods) boolean
+        +uniqueName(siblings, desired) string
+        +findDeepNodeHits(mods, q) DeepNodeHit[]
+    }
+    class FsTree {
+        +makeNodeId() string
+        +findNode(tree, nodeId) FSTreeNode
+        +insertFile(tree, parentId, file) FSTreeNode[]
+        +insertFolder(tree, parentId, name) FSTreeNode[]
+        +insertNode(tree, parentId, node) FSTreeNode[]
+        +cloneSubtree(node) FSTreeNode
+        +deleteNode(tree, nodeId) FSTreeNode[]
+        +renameNode(tree, nodeId, name) FSTreeNode[]
+        +listChildren(tree, path) FSTreeNode[]
+        +computeStats(tree) TreeStats
+    }
+    class LibrarySearch {
+        +searchLibrary(mods, state) LibraryHit[]
+        +searchLibraryByIds(mods, ids) LibraryHit[]
+        +parseIdListQuery(query) number[]
+        +collectFileTreeStrings(nodes) string[]
+        +findDeepNodeHits(mods, q) DeepNodeHit[]
+    }
+
+    %% ===== 副作用 / 命令层 =====
+    class WorkspaceReducer {
+        +SET_FM_NAV(action) AppState
+        +SET_FM_SELECTION(action) AppState
+        +CLEAR_FM_SELECTION(action) AppState
+        +SET_FM_CLIPBOARD(action) AppState
+        +REPLACE_LOCAL_MODS(action) AppState
+        +REMOVE_LOCAL_MOD(action) AppState
+        +HYDRATE_LIBRARY(action) AppState
+    }
+    class FMActions {
+        +fmNavigate(path) void
+        +fmToggleSelect(key, selected) void
+        +fmCopy(items) void
+        +fmCut(items) void
+        +fmClearClipboard() void
+        +fmMove(source, targetDir) Promise~FMOpResult~
+        +fmPaste(targetDir) Promise~FMOpResult~
+        +fmCompress(refs) Promise
+    }
+    class DbService {
+        +saveMod(mod) Promise
+        +saveMods(mods) Promise
+        +loadAllMods() Promise~LocalMod[]~
+        +deleteMod(id) Promise
+    }
+    class ZipService {
+        +packTreeToZip(nodes, onProgress) Promise~Blob~
+        +withZipReader() AsyncIterator
+    }
+    class WriteGate {
+        +writeManifest(modId, nodeId, text) Promise~WriteManifestResult~
+        +writeTextFile(modId, nodeId, text) Promise~WriteTextFileResult~
+    }
+
+    %% ===== UI 层 =====
+    class FileManagerPage {
+        +renderVirtualRoot() void
+        +onDrillDown(ref) void
+        +onFileClick(ref) void
+    }
+    class FMNodeRow {
+        +node VirtualNode
+        +onToggleSelect(key) void
+    }
+    class FMSearchBar {
+        +onIdMode(ids) void
+        +onKeywordMode(q) void
+    }
+    class FMClipboardBar {
+        +clipboard FMClipboard
+        +onPaste(targetDir) void
+    }
+    class FMMoreMenu {
+        +既有操作入口() void
+    }
+    class PackPanel {
+        +openAsOverlay() void
+    }
+    class Dialogs {
+        +ManifestEditDialog
+        +JsonEditDialog
+        +ImagePreviewDialog
+        +ProgressBar
+    }
+
+    %% ===== 关系 =====
+    LocalMod "1" *-- "0..*" FSTreeNode : fileTree
+    FSTreeNode "1" *-- "0..*" FSTreeNode : children
+    VirtualNode "1" --> "0..1" NodeRef : ref
+    VirtualNode "1" --> "0..1" FSTreeNode : source
+    VirtualNode "1" --> "0..1" LocalMod : mod (挂载点)
+    FMClipboard "1" *-- "0..*" FMClipboardItem
+    FMNavState "1" *-- "0..*" NodeRef : path
+    WorkspaceState "1" *-- "0..1" FMNavState
+    WorkspaceState "1" *-- "0..1" FMClipboard
+    WorkspaceState "1" --> "1" FMSelection : fmSelectedNodeKeys
+    Note over FMSelection,WorkspaceState: 第五套·与 selectedPackIds / selectedUpdateIds / folderTreeUi / mod:id 零交叉
+
+    VirtualFS ..> NodeRef : uses
+    VirtualFS ..> VirtualNode : builds
+    VirtualFS ..> FsTree : delegates
+    VirtualFS ..> FSTreeNode : reads
+    LibrarySearch ..> FSTreeNode : scans names/paths
+    LibrarySearch ..> DeepNodeHit : produces
+
+    FMActions ..> WorkspaceReducer : dispatch
+    FMActions ..> VirtualFS : resolve/mutate
+    FMActions ..> FsTree : pure ops
+    FMActions ..> DbService : saveMods (single transaction)
+    FMActions ..> ZipService : packTreeToZip (streaming)
+    FMActions ..> LibrarySearch : id mode + deep hits
+    FMActions ..> FMOpResult : returns
+    DbService ..> LocalMod : persists
+
+    FileManagerPage "1" *-- "1..*" FMNodeRow
+    FileManagerPage "1" *-- "1" FMSearchBar
+    FileManagerPage "1" *-- "1" FMClipboardBar
+    FileManagerPage "1" *-- "1" FMMoreMenu
+    FileManagerPage ..> FMActions : calls
+    FileManagerPage ..> VirtualFS : lists children
+    FMNodeRow ..> Dialogs : click dispatch
+    FMMoreMenu ..> PackPanel : open overlay
+    FMMoreMenu ..> Dialogs : reuse dialogs

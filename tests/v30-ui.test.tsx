@@ -92,12 +92,12 @@ describe('v30 · 浏览页空文件夹空态', () => {
 });
 
 describe('v30 · 全项目插画清零契约', () => {
-  it('src 中恰有 4 处 EmptyState 调用，且每处都传 illustration={false}', () => {
+  it('src 中恰有 5 处 EmptyState 调用，且每处都传 illustration={false}（v45 文件管理器空态）', () => {
     const blocks = srcFiles(join(process.cwd(), 'src')).flatMap((file) => {
       const source = readFileSync(file, 'utf-8');
       return (source.match(/<EmptyState\b[\s\S]*?\/>/g) ?? []).map((block) => ({ file, block }));
     });
-    expect(blocks).toHaveLength(4);
+    expect(blocks).toHaveLength(5);
     for (const { file, block } of blocks) {
       expect(block, `${file} 的空态应关闭插画`).toContain('illustration={false}');
     }

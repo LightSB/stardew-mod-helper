@@ -212,17 +212,13 @@ describe('v16/R2-c/e · UploadZone 条件渲染与跨分段保留', () => {
     expect(panel(mounted.container)).not.toBeNull();
     expect(current().state.lastParseIssues).toHaveLength(1);
 
-    // local → library → pack → local：AppState 不卸载，面板随 UploadZone 重挂载读回。
-    const tabs = Array.from(mounted.container.querySelectorAll('button[role="tab"]')) as HTMLElement[];
+    // 【v45】工作区改为单页面：搜索模式来回切换，AppState 不卸载，解析面板保持。
     await act(async () => {
-      tabs[1].click();
+      current().actions.setLibraryQuery('abc');
     });
-    expect(panel(mounted.container)).toBeNull();
+    expect(panel(mounted.container)).not.toBeNull();
     await act(async () => {
-      tabs[2].click();
-    });
-    await act(async () => {
-      tabs[0].click();
+      current().actions.setLibraryQuery('');
     });
     expect(panel(mounted.container)).not.toBeNull();
     expect(current().state.lastParseIssues).toHaveLength(1);
@@ -284,11 +280,7 @@ describe('v16-regression · 过滤后整体勾选 / 单勾 / 浏览 / 去打包 
       );
     });
 
-    const tabs = Array.from(mounted.container.querySelectorAll('button[role="tab"]')) as HTMLElement[];
-    await act(async () => {
-      tabs[1].click();
-    });
-
+    // 【v45】搜索模式直接由 librarySearch.query 驱动，不再依赖三分段 tab。
     const fetchSpy = vi.fn();
     vi.stubGlobal('fetch', fetchSpy);
     await act(async () => {
@@ -320,7 +312,8 @@ describe('v16-regression · 过滤后整体勾选 / 单勾 / 浏览 / 去打包 
     await act(async () => {
       goPack!.click();
     });
-    expect((tabs[2] as HTMLElement).getAttribute('aria-selected')).toBe('true');
+    // 【v45】「打包所选」改为工具栏唤起的独立浮层，仍只读 selectedPackIds。
+    expect(document.querySelector('[aria-label="打包所选浮层"]')).not.toBeNull();
     expect(fetchSpy).toHaveBeenCalledTimes(0);
     await unmount(mounted);
   });

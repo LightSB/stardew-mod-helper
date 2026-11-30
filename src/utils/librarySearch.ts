@@ -1,7 +1,7 @@
 /** 【v4 R48/Q8 / v15 R2】模组库本地搜索：本地模组模糊匹配，纯函数、零网络。 */
 import { APP_CONFIG } from '../config';
 import { parseModIds } from '../services/modParser';
-import type { FSTreeNode, LibrarySearchState, LocalMod } from '../types/workspace';
+import type { DeepNodeHit, FSTreeNode, LibrarySearchState, LocalMod } from '../types/workspace';
 import { isPlainFolderEntry } from '../types/workspace';
 import { formatModFullPath } from './format';
 import { matchModsByInputIds } from './idSelect';
@@ -299,6 +299,47 @@ export function searchLibrary(mods: LocalMod[], state: LibrarySearchState): Libr
     }
   }
 
+  return hits;
+}
+
+/**
+ * 【v45】文件名 / 文件夹名深度命中：仅用于定位跳转，不带勾选框、不改 selectedPackIds。
+ * 先用 collectFileTreeStrings 做同口径快速筛除，再深度遍历收集 nodeId 与相对路径；
+ * 大小写不敏感子串匹配，命中节点名或「从 mod 根起」的完整路径均可。
+ */
+export function findDeepNodeHits(mods: LocalMod[], q: string): DeepNodeHit[] {
+  const query = typeof q === 'string' ? q.trim().toLowerCase() : '';
+  if (query.length === 0) {
+    return [];
+  }
+  const hits: DeepNodeHit[] = [];
+  const walk = (list: FSTreeNode[] | undefined, prefix: string, modId: string): void => {
+    if (!Array.isArray(list)) {
+      return;
+    }
+    for (const node of list) {
+      if (!node || typeof node.name !== 'string' || node.name.length === 0) {
+        continue;
+      }
+      const path = prefix.length > 0 ? `${prefix}/${node.name}` : node.name;
+      if (node.name.toLowerCase().includes(query) || path.toLowerCase().includes(query)) {
+        hits.push({ modId, nodeId: node.nodeId, name: node.name, path });
+      }
+      if (node.kind === 'dir' && Array.isArray(node.children)) {
+        walk(node.children, path, modId);
+      }
+    }
+  };
+  for (const mod of Array.isArray(mods) ? mods : []) {
+    if (!mod || typeof mod.id !== 'string') {
+      continue;
+    }
+    const tree = Array.isArray(mod.fileTree) ? mod.fileTree : [];
+    if (!collectFileTreeStrings(tree).some((text) => text.toLowerCase().includes(query))) {
+      continue;
+    }
+    walk(tree, '', mod.id);
+  }
   return hits;
 }
 

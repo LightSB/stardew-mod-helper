@@ -337,6 +337,65 @@ export interface FolderTreeUiState {
   expandedOverrides: Record<string, boolean>;
 }
 
+/* ===== 【v45】Filza 式应用内文件管理器：虚拟路径 / 第五套勾选 / 剪贴板 ===== */
+
+/** 【v45】节点引用；nodeId === null 表示挂载点（mod 根），modId 不写入 FSTreeNode。 */
+export interface NodeRef {
+  modId: string;
+  nodeId: string | null;
+}
+
+/** 【v45】虚拟路径：[]=虚拟根；首段恒为挂载点，其后各段 modId 与首段相同。 */
+export type FMPath = NodeRef[];
+
+/** 【v45】虚拟视图节点；挂载点带 mod，普通节点带 source。 */
+export interface VirtualNode {
+  ref: NodeRef;
+  name: string;
+  kind: 'dir' | 'file';
+  isMountPoint: boolean;
+  size: number;
+  mime?: string;
+  source?: FSTreeNode;
+  mod?: LocalMod;
+}
+
+/** 【v45】单一剪贴板的一项；modId + nodeId 唯一定位，nodeId 非空。 */
+export interface FMClipboardItem {
+  modId: string;
+  nodeId: string;
+}
+
+/** 【v45】单一剪贴板；会话态，不持久化。copy 保留至清空/替换，cut 粘贴成功后清空。 */
+export interface FMClipboard {
+  mode: 'copy' | 'cut';
+  items: FMClipboardItem[];
+}
+
+/** 【v45】文件管理器导航会话态；returnPath 记住进入前位置，供关闭浏览回原位。 */
+export interface FMNavState {
+  path: FMPath;
+  returnPath: FMPath | null;
+  scrollY: number;
+}
+
+/** 【v45】深度命中：仅定位跳转，不带勾选框、不改 selectedPackIds。 */
+export interface DeepNodeHit {
+  modId: string;
+  nodeId: string;
+  name: string;
+  /** 相对 mod 根的完整路径，'/' 分隔 */
+  path: string;
+}
+
+/** 【v45】第五套勾选 key：refToKey(ref) = `${modId}::${nodeId ?? '@root'}`。 */
+export type FMSelectedNodeKeys = string[];
+
+/** 【v45】FM 事务型操作结果；失败时零落库、零 dispatch。 */
+export type FMOpResult =
+  | { ok: true; count: number }
+  | { ok: false; reason: 'NOT_FOUND' | 'SELF_SUBTREE' | 'SAVE_FAILED'; message: string };
+
 export interface WorkspaceState {
   localMods: LocalMod[];
   selectedPackIds: string[];
@@ -360,4 +419,10 @@ export interface WorkspaceState {
   lastParseIssues: SkippedItem[];
   /** 【v44】最近一次导入的重复报告；纯会话内存，绝不持久化。 */
   dedupeLog: DedupeLogEntry[];
+  /** 【v45】文件管理器导航；第五套会话态，绝不持久化。 */
+  fmNav: FMNavState;
+  /** 【v45】单一剪贴板；会话态，HYDRATE_LIBRARY 重置。 */
+  fmClipboard: FMClipboard | null;
+  /** 【v45】第五套独立勾选；与四套勾选零交叉，绝不持久化。 */
+  fmSelectedNodeKeys: FMSelectedNodeKeys;
 }
