@@ -1,0 +1,93 @@
+classDiagram
+    class LocalMod {
+      +string id
+      +string name
+      +string author
+      +string version
+      +ModManifest manifest
+      +FSTreeNode[] fileTree
+      +number fileCount
+      +number totalSize
+      +string rootFolder
+      +string source
+      +string uniqueId
+      +boolean isPlainFolder
+      +string displayName
+      +string sourcePath
+    }
+    note for LocalMod "manifest 可空；isPlainFolder 缺省 false 兼容存量 IndexedDB；isRealMod() 守卫收口"
+
+    class ModManifest {
+      +string Name
+      +string Author
+      +string Version
+      +string UniqueID
+    }
+    class FSTreeNode {
+      +string name
+      +boolean isDirectory
+      +Blob data
+      +FSTreeNode[] children
+    }
+    class Budget {
+      +number totalBytes
+      +number totalEntries
+      +number orphanBytes
+      +number orphanEntries
+      +consume(entry, isOrphan) boolean
+    }
+    class ZipService {
+      +parseModsZip(file, onProgress) Promise
+      -extractManifestGroups(entryByName, budget) Promise
+      -extractOrphanGroups(orphans, budget, zipName) Promise
+    }
+    class ZipEntryClassifier {
+      +collectOrphanEntries(entryByName, claimed) Map
+      +buildPlainFolderMod(path, entries, budget, zipName) Promise
+      +classifyDedupe(existing, incoming, zipName) DedupeLogEntry[]
+    }
+    class WorkspaceStore {
+      +put(mod) Promise
+      +putAll(mods) Promise
+      +list() LocalMod[]
+    }
+    class DedupeLogger {
+      +classify(existing, incoming, zipName) DedupeLogEntry[]
+    }
+    class DedupeLogEntry {
+      +DedupeKind kind
+      +string batchId
+      +string timestamp
+      +ModRef incoming
+      +ModRef existing
+      +string hint
+    }
+    class ModRef {
+      +string name
+      +string version
+      +string path
+      +string uniqueId
+    }
+    class LibrarySearch {
+      +searchLibrary(query, mods) LocalMod[]
+      +searchLibraryByIds(ids, mods) LocalMod[]
+      +selectByIds(ids, mods) Set
+    }
+    class AppState {
+      +DedupeLogEntry[] dedupeLog
+      +Set selectedPackIds
+      +number librarySearchScrollY
+      +number libraryScrollY
+    }
+
+    LocalMod "1" *-- "many" FSTreeNode : fileTree
+    LocalMod "1" o-- "0..1" ModManifest : manifest
+    ZipService ..> Budget : enforces
+    ZipService ..> ZipEntryClassifier : uses
+    ZipService ..> WorkspaceStore : puts
+    ZipService ..> DedupeLogger : classifies
+    DedupeLogger ..> DedupeLogEntry : emits
+    DedupeLogEntry "1" *-- "2" ModRef : incoming/existing
+    LibrarySearch ..> LocalMod : filters via isRealMod
+    LibrarySearch ..> AppState : writes selectedPackIds
+    AppState "1" o-- "many" DedupeLogEntry : dedupeLog

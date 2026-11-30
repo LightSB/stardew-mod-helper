@@ -167,6 +167,16 @@ export function normalizeLocalMod(raw: unknown): LocalMod {
   if (typeof record.originalName === 'string') {
     normalized.originalName = record.originalName;
   }
+  // 【v44】全量解压增量字段：仅合法值透传，缺省保持 undefined（真实模组语义不变）。
+  if (record.isPlainFolder === true) {
+    normalized.isPlainFolder = true;
+  }
+  if (typeof record.displayName === 'string') {
+    normalized.displayName = record.displayName;
+  }
+  if (typeof record.sourcePath === 'string') {
+    normalized.sourcePath = record.sourcePath;
+  }
   // 【v8 需求E】gameId 仅合法正整数透传；非法/缺失不写（走 APP_CONFIG.gameId 兜底）。
   if (
     typeof record.gameId === 'number' &&

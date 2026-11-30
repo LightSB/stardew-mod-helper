@@ -174,6 +174,12 @@ export default function LocalModCard({ mod, depth }: LocalModCardProps) {
             </span>
           )}
         </button>
+        {mod.isPlainFolder === true && (
+          <span data-testid="entry-kind" className="chip chip--muted shrink-0 text-[10px]">
+            文件夹
+          </span>
+        )}
+        {mod.isPlainFolder !== true && (
         <button
           type="button"
           onClick={handleTranslateName}
@@ -184,6 +190,7 @@ export default function LocalModCard({ mod, depth }: LocalModCardProps) {
         >
           {translating ? '翻译中…' : displayingTranslated ? '原文' : '翻译'}
         </button>
+        )}
       </div>
 
       {/* 【v12/R4a】已落库的原名 + 写入/还原入口；失败时会话译文保留可重试。 */}
@@ -276,14 +283,16 @@ export default function LocalModCard({ mod, depth }: LocalModCardProps) {
 
       {/* 操作行：3 个按钮等宽横排、文字不换行（handler 全部保持原样） */}
       <div className="mt-3 flex gap-2">
-        <button
-          type="button"
-          className="secondary-btn min-w-0 flex-1 whitespace-nowrap text-xs"
-          disabled={checking}
-          onClick={() => void actions.checkOneUpdate(mod.id)}
-        >
-          更新检测
-        </button>
+        {mod.isPlainFolder !== true && (
+          <button
+            type="button"
+            className="secondary-btn min-w-0 flex-1 whitespace-nowrap text-xs"
+            disabled={checking}
+            onClick={() => void actions.checkOneUpdate(mod.id)}
+          >
+            更新检测
+          </button>
+        )}
         {primaryModId !== null && (
           <button
             type="button"

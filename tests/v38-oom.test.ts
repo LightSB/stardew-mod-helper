@@ -174,8 +174,10 @@ describe('v38 · 分组逐批解压（行为回归）', () => {
       '__MACOSX/._junk': 'junk',
     });
     const outcome = await parseModsZip(file, 'folder-zip');
-    expect(outcome.mods).toHaveLength(2);
-    expect(outcome.mods.map((mod) => mod.name).sort()).toEqual(['Alpha', 'Beta']);
+    // 【v44 更新】父层散文件 Pack/loose.txt 不再被忽略：原样成为普通文件夹条目。
+    expect(outcome.mods).toHaveLength(3);
+    expect(outcome.mods.map((mod) => mod.name).sort()).toEqual(['Alpha', 'Beta', 'Pack']);
+    expect(outcome.mods.filter((mod) => mod.isPlainFolder === true)).toHaveLength(1);
     expect(outcome.skipped).toHaveLength(1);
     expect(outcome.skipped[0].name).toBe('Broken');
     expect(outcome.skipped[0].folderPath).toBe('Pack/Broken');
@@ -183,7 +185,9 @@ describe('v38 · 分组逐批解压（行为回归）', () => {
     expect(outcome.recognizedFolders.sort()).toEqual(['Alpha', 'Beta', 'Broken']);
     expect(outcome.groups).toHaveLength(1);
     expect(outcome.groups[0]).toMatchObject({ parentPath: 'Pack', parentName: 'Pack' });
-    expect(outcome.groups[0].childIds.sort()).toEqual(outcome.mods.map((mod) => mod.id).sort());
+    expect(outcome.groups[0].childIds.sort()).toEqual(
+      outcome.mods.filter((mod) => mod.isPlainFolder !== true).map((mod) => mod.id).sort(),
+    );
     expect(outcome.duplicateNames).toEqual([]);
 
     // 每个模组 fileTree 仅含自身子树（路径已 strip），父层散文件不混入。

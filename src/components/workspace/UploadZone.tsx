@@ -2,6 +2,7 @@ import { useRef, type ChangeEvent, type DragEvent } from 'react';
 import { useApp } from '../../hooks/useAppState';
 import ProgressBar from './ProgressBar';
 import ParseIssuesPanel from './ParseIssuesPanel';
+import DedupeReportPanel from './DedupeReportPanel';
 
 /** 统一上传入口：多选取/拖 zip，1 个按 folder-zip、多个按 single-zip 解析；进度与失败明细保持原样。 */
 export default function UploadZone() {
@@ -75,6 +76,13 @@ export default function UploadZone() {
         <ParseIssuesPanel
           issues={state.lastParseIssues}
           onClose={actions.clearParseIssues}
+        />
+      )}
+      {/* 【v44】重复报告：上传区下方、失败面板之后；默认收起，只展示路径不改动库。 */}
+      {Array.isArray(state.dedupeLog) && state.dedupeLog.length > 0 && (
+        <DedupeReportPanel
+          entries={state.dedupeLog}
+          onClose={actions.clearDedupeLog}
         />
       )}
     </section>

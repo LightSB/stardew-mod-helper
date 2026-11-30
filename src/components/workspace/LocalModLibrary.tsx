@@ -6,6 +6,7 @@ import { useRestoreScroll } from '../../hooks/useRestoreScroll';
 import { useToast } from '../../hooks/useToast';
 import type { ExportFormat } from '../../services/exportService';
 import type { BatchSuffixSummary, FolderTreeUiState, LocalMod, SortMode } from '../../types/workspace';
+import { isRealMod } from '../../types/workspace';
 import { formatFileSize } from '../../utils/format';
 import {
   buildFolderTree,
@@ -65,9 +66,9 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
   };
 
   const batchMods = useMemo<LocalMod[]>(
-    () => batchScope === 'selected'
-      ? state.localMods.filter((mod) => state.selectedPackIds.includes(mod.id))
-      : state.localMods,
+    () => (batchScope === 'selected'
+      ? state.localMods.filter((mod) => isRealMod(mod) && state.selectedPackIds.includes(mod.id))
+      : state.localMods.filter(isRealMod)),
     [batchScope, state.localMods, state.selectedPackIds],
   );
   const batchSampleName = batchMods.length > 0
@@ -117,6 +118,8 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
   };
 
   const checking = state.checkingIds.length > 0;
+  // 【v44】检测分母只算真实模组：普通文件夹虽在库中可见，但不参与版本检测。
+  const realModCount = state.localMods.filter(isRealMod).length;
   const total = checkingTotalRef.current > 0
     ? checkingTotalRef.current
     : Math.max(1, state.checkingIds.length);
@@ -135,7 +138,7 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[var(--app-text)]">本地模组库</h2>
             <p className="text-[11px] text-[var(--app-muted)]">
-              共 {state.localMods.length} 个模组 · {formatFileSize(totalSize / 1024)} · 已勾选{' '}
+              共 {state.localMods.length} 个模组与文件夹 · {formatFileSize(totalSize / 1024)} · 已勾选{' '}
               {state.selectedPackIds.length} 个
               {checkedKeys.size > 0 ? ` · 已选 ${checkedKeys.size} 个文件夹` : ''}
             </p>
@@ -166,7 +169,7 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                     aria-label={checking ? undefined : checkedKeys.size > 0 ? `检测所选（${checkedKeys.size}）` : '检测全部'}
                     onClick={() => {
                       checkingTotalRef.current = checkedKeys.size === 0
-                        ? state.localMods.length
+                        ? realModCount
                         : targetLocalIds.length;
                       if (checkedKeys.size === 0) {
                         void actions.checkUpdates(false);

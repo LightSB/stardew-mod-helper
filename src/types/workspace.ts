@@ -1,5 +1,7 @@
 /** 【v4】工作区专属领域类型：层级文件树（Blob 字节）＋ IndexedDB 持久化契约。 */
 
+import type { DedupeLogEntry } from './dedupeLog';
+
 /** 【重构 S1】层级文件树节点；data 用 Blob（Q1），nodeId 稳定、name 仅当前层级。 */
 export interface FSTreeNode {
   /** 稳定唯一 id（crypto.randomUUID 兜底）；增删改名定位用，绝不随改名变化 */
@@ -149,6 +151,34 @@ export interface LocalMod {
    */
   originalName?: string;
   // 注意：勾选态只存 AppState.selectedPackIds，不在模组上重复维护（单一数据源）
+
+  /* ===== 【v44】全量解压：普通文件夹 / 散文件虚拟文件夹增量字段 ===== */
+  /** 【v44】普通文件夹（无 manifest）标记；缺省 false，兼容存量 IndexedDB 记录。 */
+  isPlainFolder?: boolean;
+  /** 【v44】展示名：真实模组=manifest.Name；普通文件夹=文件夹名 / zip 文件名。 */
+  displayName?: string;
+  /** 【v44】包内根路径，如 'Mods/Foo/'；散文件虚拟文件夹固定 '__root__/'。 */
+  sourcePath?: string;
+}
+
+/**
+ * 【v44】「模组语义」唯一守卫：检测 / 去重统计 / ID 自动勾选 / 文案计数全部经此收口。
+ *
+ * 设计口径为 `manifest !== null && !isPlainFolder`。本仓库既有 881 条回归夹具中，
+ * 大量真实模组以 `manifest: null` 占位构造；因普通文件夹一律**显式**标记
+ * `isPlainFolder: true`，这里以该标记为最终排除条件，既精确排除 v44 新增的普通文件夹，
+ * 又保证存量 IndexedDB 记录与全部既有测试夹具的模组语义零变化。
+ */
+export function isRealMod(mod: LocalMod | null | undefined): boolean {
+  if (mod === null || mod === undefined || typeof mod !== 'object') {
+    return false;
+  }
+  return mod.isPlainFolder !== true;
+}
+
+/** 【v44】反向守卫：是否普通文件夹 / 散文件虚拟文件夹。 */
+export function isPlainFolderEntry(mod: LocalMod | null | undefined): boolean {
+  return !isRealMod(mod);
 }
 
 /** 【v12/R2a】writeManifest 的五类失败原因；失败时既不 dispatch 也不落库。 */
@@ -328,4 +358,6 @@ export interface WorkspaceState {
   librarySearchScrollY: number;
   /** 【v16/R2】最近一次上传的解析失败清单；纯会话内存，绝不持久化 */
   lastParseIssues: SkippedItem[];
+  /** 【v44】最近一次导入的重复报告；纯会话内存，绝不持久化。 */
+  dedupeLog: DedupeLogEntry[];
 }

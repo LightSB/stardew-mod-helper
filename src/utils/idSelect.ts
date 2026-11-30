@@ -1,5 +1,6 @@
 /** 【v4 R51】按一组 Nexus ID 自动勾选：纯集合求交，零网络。输入文本由 action 先经 modParser.parseModIds 解析。 */
 import type { LocalMod } from '../types/workspace';
+import { isRealMod } from '../types/workspace';
 
 export interface MatchResult {
   matchedIds: string[];
@@ -18,6 +19,10 @@ export function matchModsByInputIds(mods: LocalMod[], inputIds: number[]): Match
     : [];
 
   for (const mod of Array.isArray(mods) ? mods : []) {
+    // 【v44】普通文件夹 / 散文件虚拟文件夹无 uniqueId，绝不参与 ID 自动勾选。
+    if (!isRealMod(mod)) {
+      continue;
+    }
     const nexusIds = Array.isArray(mod.nexusModIds) ? mod.nexusModIds : [];
     const hit = candidates.some((id) => nexusIds.includes(id));
     if (!hit) {

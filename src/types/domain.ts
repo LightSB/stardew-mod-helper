@@ -1,4 +1,5 @@
 import type { Mod, ModFile, ModImage } from './nexus';
+import type { DedupeLogEntry } from './dedupeLog';
 // 引入 v4 工作区类型
 import type {
   ExplorerState,
@@ -220,4 +221,6 @@ export interface AppState {
   librarySearchScrollY: number;
   /** 【v16/R2】最近一次上传的解析失败清单；纯会话内存，绝不持久化 */
   lastParseIssues: SkippedItem[];
+  /** 【v44】最近一次导入的重复报告；纯会话内存，绝不持久化。 */
+  dedupeLog: DedupeLogEntry[];
 }

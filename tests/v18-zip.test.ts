@@ -197,9 +197,11 @@ describe('v18/T2 · issueDetail 无损透传与中文 reason（R2-a/d）', () =>
     const bytes = await zip.generateAsync({ type: 'uint8array' });
     const file = new File([bytes as BlobPart], 'none.zip', { type: 'application/zip' });
     const outcome = await parseModsZip(file, 'folder-zip');
-    expect(outcome.skipped).toHaveLength(1);
-    expect(outcome.skipped[0]).not.toHaveProperty('issueDetail');
-    expect(outcome.skipped[0].reason).not.toMatch(/Unexpected|Error|error/);
+    // 【v44 更新】无 manifest 不再整包失败：原样作为普通文件夹显示，不产生原生英文错误。
+    expect(outcome.skipped).toEqual([]);
+    expect(outcome.mods).toHaveLength(1);
+    expect(outcome.mods[0]).toMatchObject({ isPlainFolder: true, displayName: 'Mods' });
+    expect(JSON.stringify(outcome.skipped)).not.toMatch(/Unexpected|Error|error/);
   });
 
   it('【v34/R2】manifest 每个只解析一次：预读结果被 buildModFromLocation 复用', async () => {

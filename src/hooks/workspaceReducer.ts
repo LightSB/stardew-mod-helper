@@ -1,4 +1,5 @@
 import type { AppState } from '../types/domain';
+import type { DedupeLogEntry } from '../types/dedupeLog';
 import type {
   ExplorerState,
   FolderExpandMode,
@@ -47,6 +48,9 @@ export type WorkspaceAction =
   | { type: 'SET_LIBRARY_SCROLL_Y'; y: number }
   | { type: 'SET_SEARCH_SCROLL_Y'; y: number }
   | { type: 'SET_LAST_PARSE_ISSUES'; issues: SkippedItem[] }
+  /** 【v44】重复报告：纯会话内存，绝不持久化。 */
+  | { type: 'SET_DEDUPE_LOG'; entries: DedupeLogEntry[] }
+  | { type: 'CLEAR_DEDUPE_LOG' }
   | { type: 'SET_EXPLORER'; explorer: ExplorerState }
   | { type: 'HYDRATE_LIBRARY'; mods: LocalMod[]; meta: LibraryHydrateMeta }
   | { type: 'SET_UPLOAD_PROGRESS'; progress: ProgressInfo | null }
@@ -84,6 +88,8 @@ export function createWorkspaceInitialState(): WorkspaceState {
     librarySearchScrollY: 0,
     // 【v16/R2】会话内存字段，初值 []；绝不持久化。
     lastParseIssues: [],
+    // 【v44】重复报告同属会话内存，初值 []；绝不持久化。
+    dedupeLog: [],
   };
   /**
    * 【v16/R2 兼容】lastParseIssues 以非枚举自有属性提供：
@@ -94,6 +100,8 @@ export function createWorkspaceInitialState(): WorkspaceState {
   Object.defineProperty(state, 'lastParseIssues', { enumerable: false });
   /** 【v23】同上手法：folderTreeUi 保持初值可写，但不进入精确键集断言。 */
   Object.defineProperty(state, 'folderTreeUi', { enumerable: false });
+  /** 【v44】同上：dedupeLog 不进入精确键集断言，但值可写、生产态由 createInitialState 补回。 */
+  Object.defineProperty(state, 'dedupeLog', { enumerable: false });
   return state;
 }
 
@@ -170,6 +178,13 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
     /** 【v16/R2】失败清单仅内存写入，不触发任何 saveMeta / saveMod。 */
     case 'SET_LAST_PARSE_ISSUES':
       return { ...state, lastParseIssues: action.issues };
+
+    /** 【v44】重复报告仅内存写入，不触发任何 saveMeta / saveMod。 */
+    case 'SET_DEDUPE_LOG':
+      return { ...state, dedupeLog: Array.isArray(action.entries) ? action.entries : [] };
+
+    case 'CLEAR_DEDUPE_LOG':
+      return { ...state, dedupeLog: [] };
 
     case 'ADD_SELECTED': {
       const merged = new Set(state.selectedPackIds);
@@ -400,6 +415,8 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
         librarySearchScrollY: 0,
         // 【v16/R2】水合即重置；失败清单永不来自持久化。
         lastParseIssues: [],
+        // 【v44】重复报告永不来自持久化。
+        dedupeLog: [],
       };
     }
 

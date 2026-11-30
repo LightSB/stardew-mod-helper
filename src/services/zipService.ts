@@ -21,6 +21,12 @@ import type {
   ManifestTextParse,
   ProgressCallback,
 } from '../types/workspace';
+import { isRealMod } from '../types/workspace';
+import {
+  ZipEntryBudget,
+  buildPlainFolderMod,
+  collectOrphanEntries,
+} from '../utils/zipEntryClassifier';
 import {
   ManifestParseIssueError,
   parseJsoncManifest,
@@ -278,6 +284,9 @@ export async function buildModFromLocation(
     manifestFoundPath: relativeManifest,
     manifestDepth: 0,
     groupPath: parentFolderPath(location.folderPath),
+    // 【v44】真实模组同样写增量字段，便于搜索与日志统一读取；isPlainFolder 保持缺省 false。
+    displayName: manifest.Name || rootFolder || '未命名模组',
+    sourcePath: location.folderPath.length > 0 ? `${location.folderPath}/` : '__root__/',
   };
 }
 
@@ -306,6 +315,7 @@ export async function parseModsZip(
     recognizedFolders: [],
     groups: [],
   };
+  const zipName = file.name || 'archive.zip';
   onProgress?.({ phase: 'reading', current: 0, total: file.size, message: '正在读取 zip 文件' });
 
   try {
@@ -339,9 +349,35 @@ export async function parseModsZip(
         mime: guessMime(path),
       }));
       const locations = findAllManifestLocations(skeleton);
+      // 【v44】无 manifest 不再整包判失败：所有条目走阶段二，作为普通文件夹原样可见。
       if (locations.length === 0) {
-        outcome.skipped.push({ name: file.name, reason: '压缩包内没有可识别的 manifest.json' });
         skeleton.length = 0;
+        const budget = new ZipEntryBudget();
+        const orphans = collectOrphanEntries(entryByName, new Set<string>());
+        let budgetExhausted = false;
+        for (const [folderPath, entries] of orphans) {
+          const plain = await buildPlainFolderMod(folderPath, entries, budget, zipName, {
+            source: mode,
+            read: (entry) => zip.readBlob(entry),
+            onBudgetExhausted: () => { budgetExhausted = true; },
+            onSkip: (entry, reason) => {
+              outcome.skipped.push({
+                name: entry.name.split('/').filter(Boolean).pop() || folderPath,
+                reason,
+                folderPath,
+                path: entry.name,
+              });
+            },
+          });
+          if (plain) {
+            outcome.mods.push(plain);
+          }
+          // 【P1】真实字节预算一旦耗尽，后续桶只会重复「解压→抛错→记日志」，立即止损。
+          if (budgetExhausted) {
+            break;
+          }
+        }
+        onProgress?.({ phase: 'unzip', current: entryByName.size, total: entryByName.size, message: '解压完成' });
         return;
       }
       outcome.recognizedFolders = Array.from(
@@ -373,6 +409,7 @@ export async function parseModsZip(
       // skeleton 仅为分组用的占位清单，用完立即清空；真实 Blob 只在下方逐组按需解压。
       skeleton.length = 0;
       const totalEntries = entryByName.size;
+      const claimed = new Set<string>();
       let unzipCount = 0;
       onProgress?.({ phase: 'manifest', current: 0, total: slices.length, message: '正在解析 manifest' });
       for (let index = 0; index < slices.length; index += 1) {
@@ -384,6 +421,7 @@ export async function parseModsZip(
         // 解压异常冒泡到最外层 catch → 整包「无法解压」，与旧「全量解压」口径一致。
         for (const skeletonItem of slice.items) {
           const originalPath = `${prefix}${skeletonItem.path}`;
+          claimed.add(originalPath);
           const entry = entryByName.get(originalPath);
           if (!entry) {
             continue;
@@ -396,6 +434,8 @@ export async function parseModsZip(
             onProgress?.({ phase: 'unzip', current: unzipCount, total: totalEntries, message: '正在解压' });
           }
         }
+        // 阶段一组整组认领：坏 manifest 的条目留在 skipped，不重复计入普通文件夹。
+        claimed.add(location.manifestPath);
         onProgress?.({ phase: 'unzip', current: unzipCount, total: totalEntries, message: '正在解压' });
         // ③-b 逐模组组装；失败隔离到 skipped（保留 issueDetail / 中文 reason）。
         try {
@@ -431,11 +471,42 @@ export async function parseModsZip(
         });
       }
       manifestBlobByPath.clear();
+
+      // ④【v44 阶段二】孤儿条目：同一文件夹归一个普通文件夹，根层散文件归入 __root__。
+      // manifest 模组已在阶段一优先落库；孤儿预算耗尽只记日志，绝不阻断已认领模组。
+      const budget = new ZipEntryBudget();
+      const orphans = collectOrphanEntries(entryByName, claimed);
+      let budgetExhausted = false;
+      for (const [folderPath, entries] of orphans) {
+        const plain = await buildPlainFolderMod(folderPath, entries, budget, zipName, {
+          source: mode,
+          read: (entry) => zip.readBlob(entry),
+          onBudgetExhausted: () => { budgetExhausted = true; },
+          onSkip: (entry, reason) => {
+            outcome.skipped.push({
+              name: entry.name.split('/').filter(Boolean).pop() || folderPath,
+              reason,
+              folderPath,
+              path: entry.name,
+            });
+          },
+        });
+        if (plain) {
+          outcome.mods.push(plain);
+        }
+        // 【P1】真实字节预算一旦耗尽，后续桶只会重复「解压→抛错→记日志」，立即止损。
+        if (budgetExhausted) {
+          break;
+        }
+      }
       onProgress?.({ phase: 'unzip', current: totalEntries, total: totalEntries, message: '解压完成' });
 
-      // groups：按 LocalMod.groupPath（父文件夹）聚合 childIds
+      // groups：按 LocalMod.groupPath（父文件夹）聚合 childIds；普通文件夹不参与分组。
       const grouped = new Map<string, string[]>();
       for (const mod of outcome.mods) {
+        if (!isRealMod(mod)) {
+          continue;
+        }
         const groupPath = mod.groupPath ?? '';
         if (groupPath.length === 0) {
           continue;
@@ -453,6 +524,9 @@ export async function parseModsZip(
       const seenIds = new Set<string>();
       const seenNames = new Set<string>();
       for (const mod of outcome.mods) {
+        if (!isRealMod(mod)) {
+          continue;
+        }
         const duplicateById = mod.uniqueId.length > 0 && seenIds.has(mod.uniqueId);
         const duplicateByName = seenNames.has(mod.name);
         if (duplicateById || duplicateByName) {

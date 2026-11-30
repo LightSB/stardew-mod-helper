@@ -2,6 +2,7 @@
 import { APP_CONFIG } from '../config';
 import { parseModIds } from '../services/modParser';
 import type { FSTreeNode, LibrarySearchState, LocalMod } from '../types/workspace';
+import { isPlainFolderEntry } from '../types/workspace';
 import { formatModFullPath } from './format';
 import { matchModsByInputIds } from './idSelect';
 
@@ -22,6 +23,8 @@ export interface LibraryHit {
   groupPath: string;
   /** 【v15/R2 新增】模组根文件夹名，self 单元标题兜底 */
   rootFolder: string;
+  /** 【v44】普通文件夹 / 散文件虚拟文件夹标记；UI 借此标注「文件夹」。 */
+  isPlainFolder?: boolean;
 }
 
 /** 【v15/R2】文件夹单元形态。 */
@@ -100,6 +103,9 @@ export function collectFileTreeStrings(nodes: FSTreeNode[]): string[] {
 export function matchesLibraryMod(mod: LocalMod, normalizedQuery: string): boolean {
   return matches(normalizedQuery, [
     mod.name,
+    // 【v44】displayName / sourcePath 纳入普通文件夹匹配；manifest 空值保持空串保护。
+    mod.displayName ?? '',
+    mod.sourcePath ?? '',
     mod.manifest?.Name ?? '',
     mod.author,
     mod.uniqueId,
@@ -133,6 +139,7 @@ export function localModToHit(mod: LocalMod): LibraryHit {
     selectable: mod.fileCount > 0,
     groupPath: typeof mod.groupPath === 'string' ? mod.groupPath : '',
     rootFolder: typeof mod.rootFolder === 'string' ? mod.rootFolder : '',
+    isPlainFolder: isPlainFolderEntry(mod),
   };
 }
 
@@ -332,8 +339,29 @@ export function parseIdListQuery(query: string): number[] | null {
  * 顺序与 localMods 一致，供搜索结果展示「命中的模组」；纯本地零网络，不改动勾选状态。
  */
 export function searchLibraryByIds(mods: LocalMod[], ids: number[]): LibraryHit[] {
-  const matched = new Set(matchModsByInputIds(mods, ids).matchedIds);
-  return (Array.isArray(mods) ? mods : [])
-    .filter((mod) => matched.has(mod.id))
+  const safeMods = Array.isArray(mods) ? mods : [];
+  const matched = new Set(matchModsByInputIds(safeMods, ids).matchedIds);
+  // 【v44】ID 同时当关键词匹配普通文件夹名称：命中只显示、不勾选。
+  // 末段路径一并纳入（'Mods/2400Bundle/' → '2400bundle'）。
+  const folderKeywords = (Array.isArray(ids) ? ids : [])
+    .filter((id) => Number.isSafeInteger(id) && id > 0)
+    .map((id) => String(id));
+  const matchedFolders = new Set<string>();
+  for (const mod of safeMods) {
+    if (!isPlainFolderEntry(mod)) {
+      continue;
+    }
+    const folderText = [
+      mod.displayName ?? '',
+      mod.rootFolder ?? '',
+      mod.sourcePath ?? '',
+      (mod.sourcePath ?? '').split('/').filter(Boolean).pop() ?? '',
+    ].join(' ').toLowerCase();
+    if (folderKeywords.some((keyword) => folderText.includes(keyword))) {
+      matchedFolders.add(mod.id);
+    }
+  }
+  return safeMods
+    .filter((mod) => matched.has(mod.id) || matchedFolders.has(mod.id))
     .map(localModToHit);
 }

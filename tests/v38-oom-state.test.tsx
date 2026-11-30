@@ -155,10 +155,10 @@ describe('v38 · 多包导入逐包落库', () => {
     // 两个 outcome.mods 中间数组都被清空释放，真实 Blob 仅由 LocalMod.fileTree 持有。
     expect(outcome1.mods).toHaveLength(0);
     expect(outcome2.mods).toHaveLength(0);
-    // 跨包去重保留最高版本。
-    expect(captured.state!.localMods.map((mod) => mod.id).sort()).toEqual(['other', 'v2']);
-    expect(mocks.deleteMod).toHaveBeenCalledWith('v1');
-    expect(captured.state!.uploadProgress?.resultText).toBe('2 个模组');
+    // 【v44 更新】跨包不再去重：同 UniqueID 的 v1 / v2 全部保留。
+    expect(captured.state!.localMods.map((mod) => mod.id).sort()).toEqual(['other', 'v1', 'v2']);
+    expect(mocks.deleteMod).not.toHaveBeenCalled();
+    expect(captured.state!.uploadProgress?.resultText).toBe('3 个模组与文件夹');
   });
 
   it('四套勾选隔离：上传后 selectedPackIds 不被 mod:/selectedUpdateIds/checkedFolderKeys 污染', async () => {
@@ -188,9 +188,8 @@ describe('v38 · 多包导入逐包落库', () => {
     // 另外两套勾选完全不变。
     expect(captured.state!.selectedUpdateIds).toEqual(before.update);
     expect(captured.state!.folderTreeUi.checkedFolderKeys).toEqual(before.folder);
-    // 持久化只写 selectedPackIds，值不变。
+    // 【v44 更新】纯追加导入不再回写 selectedPackIds；勾选四套依旧零污染。
     const packMetaCalls = mocks.saveMeta.mock.calls.filter(([key]) => key === 'selectedPackIds');
-    expect(packMetaCalls.length).toBeGreaterThan(0);
-    expect(packMetaCalls[packMetaCalls.length - 1][1]).toEqual([]);
+    expect(packMetaCalls).toHaveLength(0);
   });
 });

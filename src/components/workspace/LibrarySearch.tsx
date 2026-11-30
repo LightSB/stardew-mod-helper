@@ -64,10 +64,11 @@ interface SearchModRowProps {
 /** 模组节点：标题就是文件夹名，整行点击直接进浏览；打包勾选读写 selectedPackIds。 */
 function SearchModRow({ mod, depth, checked, onToggle, onOpen }: SearchModRowProps): ReactElement {
   const label = modFolderLabel(mod);
+  const isPlain = mod.isPlainFolder === true;
   return (
     <li
       className="flex items-start gap-2 rounded-xl px-2 py-1"
-      aria-label={`模组 ${label}`}
+      aria-label={`${isPlain ? '文件夹' : '模组'} ${label}`}
       style={depth === undefined ? undefined : {
         background: folderBackground(depth), color: 'var(--app-text)',
       }}
@@ -99,6 +100,11 @@ function SearchModRow({ mod, depth, checked, onToggle, onOpen }: SearchModRowPro
         >
           {label}
         </span>
+        {isPlain && (
+          <span data-testid="entry-kind" className="chip chip--muted shrink-0 text-[10px]">
+            文件夹
+          </span>
+        )}
         <span
           data-testid="mod-meta"
           className="ml-auto shrink-0 text-[11px] leading-snug text-[var(--app-muted)]"
@@ -258,6 +264,21 @@ export default function LibrarySearch({ onGoPack }: LibrarySearchProps) {
     [state.localMods, state.librarySearch.query, idQueryIds],
   );
 
+  /**
+   * 【v44】ID 搜索时模组照旧命中并勾选；普通文件夹仅显示不勾选。
+   * 仅当「一个模组都没命中、但命中了文件夹」时展示新增空态文案，既有文案逐字不动。
+   */
+  const folderOnlyHint = useMemo(() => {
+    if (!idQueryIds || hits.length === 0) {
+      return '';
+    }
+    const folderCount = hits.filter((hit) => hit.isPlainFolder === true).length;
+    const modCount = hits.length - folderCount;
+    return modCount === 0 && folderCount > 0
+      ? `未找到匹配模组，找到 ${folderCount} 个文件夹`
+      : '';
+  }, [hits, idQueryIds]);
+
   /** 【v26/B】树只由命中模组构建：未命中的兄弟模组不进树，勾选也只作用于命中范围。 */
   const tree = useMemo(() => {
     const byId = new Map(state.localMods.map((mod) => [mod.id, mod]));
@@ -344,6 +365,12 @@ export default function LibrarySearch({ onGoPack }: LibrarySearchProps) {
             style={{ borderColor: 'var(--app-border)', backgroundColor: 'var(--app-surface)' }}
           />
         </div>
+
+        {folderOnlyHint.length > 0 && (
+          <p className="mt-2 text-[11px] leading-relaxed text-[var(--app-muted)]" role="status">
+            {folderOnlyHint}
+          </p>
+        )}
 
         {hits.length === 0 ? (
           <div className="mt-3">

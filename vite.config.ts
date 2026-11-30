@@ -48,6 +48,8 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // 【v44 核对】globPatterns 覆盖 assets/ 下全部新 chunk（含 v44 拆分出的分类器 / 重复报告），
+        // 无需新增依赖或改动 precache 策略；新包构建后 SW 自动更新即可离线访问。
         globPatterns: ['assets/**/*.{js,css}', 'index.html', 'icon*.{png,svg}', 'apple-touch-icon.png'],
         // 【v36】相对 SW 作用域解析；子路径部署时不再指向站点根。
         navigateFallback: 'index.html',

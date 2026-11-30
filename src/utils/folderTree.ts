@@ -3,6 +3,7 @@
  * 与三套既有勾选完全隔离；本模块只产出结构与查询函数，不触碰任何 state。
  */
 import type { LocalMod } from '../types/workspace';
+import { isPlainFolderEntry } from '../types/workspace';
 import { modPathSegments } from './format';
 
 /** 【v23】路径归一唯一来源从此模块再导出，供树与调用方共用。 */
@@ -237,10 +238,14 @@ export function getFolderCheckStateByModIds(
  * 两者都为空时退回模组展示名；永不返回 undefined。
  */
 export function modFolderLabel(
-  mod: Pick<LocalMod, 'name' | 'rootFolder' | 'groupPath'> | null | undefined,
+  mod: Pick<LocalMod, 'name' | 'rootFolder' | 'groupPath' | 'isPlainFolder' | 'displayName'> | null | undefined,
 ): string {
   if (!mod) {
     return '';
+  }
+  // 【v44】普通文件夹的展示名以 displayName 为准（散文件虚拟文件夹用 zip 文件名）。
+  if (mod.isPlainFolder === true && typeof mod.displayName === 'string' && mod.displayName.length > 0) {
+    return mod.displayName;
   }
   const roots = typeof mod.rootFolder === 'string'
     ? mod.rootFolder.split('/').map((part) => part.trim()).filter((part) => part.length > 0)
@@ -290,4 +295,27 @@ export function sortedNodeMods(
   compare: (a: LocalMod, b: LocalMod) => number,
 ): LocalMod[] {
   return [...(node?.mods ?? [])].sort(compare);
+}
+
+/**
+ * 【v44】子树内普通文件夹数量（含散文件虚拟文件夹）。
+ * 仅用于 UI 标注与统计，不参与四套勾选、检测范围或打包语义。
+ */
+export function countPlainFolders(node: FolderTreeNode | null | undefined): number {
+  if (!node) {
+    return 0;
+  }
+  let count = 0;
+  const walk = (current: FolderTreeNode): void => {
+    for (const mod of current.mods) {
+      if (isPlainFolderEntry(mod)) {
+        count += 1;
+      }
+    }
+    for (const child of current.children) {
+      walk(child);
+    }
+  };
+  walk(node);
+  return count;
 }

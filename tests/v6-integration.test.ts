@@ -155,7 +155,9 @@ describe('B. parseModsZip —— 真实 JSZip 多子模组拆分（全程无 fet
       makeZipFile('mods.zip', await zipBytes(zip)), 'folder-zip',
     );
     expect(outcome.skipped).toEqual([]);
-    expect(outcome.mods).toHaveLength(2);
+    // 【v44 更新】Pack/loose.txt 作为普通文件夹原样可见，不再被忽略。
+    expect(outcome.mods).toHaveLength(3);
+    expect(outcome.mods.filter((mod) => mod.isPlainFolder === true).map((mod) => mod.name)).toEqual(['Pack']);
     expect(outcome.recognizedFolders.sort()).toEqual(['Alpha', 'Beta']);
 
     const alpha = outcome.mods.find((m) => m.name === 'Alpha Mod');
@@ -228,8 +230,10 @@ describe('B. parseModsZip —— 真实 JSZip 多子模组拆分（全程无 fet
     const outcome1 = await parseModsZip(
       makeZipFile('none.zip', await zipBytes(noManifest)), 'folder-zip',
     );
-    expect(outcome1.mods).toEqual([]);
-    expect(outcome1.skipped[0].reason).toContain('manifest.json');
+    // 【v44 更新】无 manifest 不再进 skipped：文件夹内全部文件原样作为普通文件夹显示。
+    expect(outcome1.mods).toHaveLength(1);
+    expect(outcome1.mods[0]).toMatchObject({ isPlainFolder: true, name: 'Pack', displayName: 'Pack' });
+    expect(outcome1.skipped).toEqual([]);
 
     const badManifest = new JSZip();
     badManifest.file('Bad/manifest.json', '{ not json');

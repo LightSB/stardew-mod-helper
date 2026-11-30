@@ -34,6 +34,7 @@ import {
   parseModsZip,
   patchManifestName,
 } from '../services/zipService';
+import type { DedupeLogEntry } from '../types/dedupeLog';
 import type {
   AppState,
   DownloadPlan,
@@ -59,9 +60,10 @@ import type {
   WriteManifestResult,
   WriteTextFileResult,
 } from '../types/workspace';
+import { isRealMod } from '../types/workspace';
 import { copyText, downloadBlobFile } from '../utils/download';
 import { formatError } from '../utils/errors';
-import { analyzeModDedupe, compareModVersions, getModDedupeKey } from '../utils/modDedupe';
+import { classifyDedupe } from '../utils/modDedupe';
 import { collectOutdatedModIds } from '../utils/outdatedMods';
 import { splitSelection } from '../utils/selectionKeys';
 import { normalizeGameVersion } from '../utils/version';
@@ -153,6 +155,8 @@ export interface AppActions {
   hydrateLibrary(): Promise<void>;
   /** 【v16/R2】清空最近一次解析失败清单（面板「关闭」入口）；仅内存，不持久化。 */
   clearParseIssues(): void;
+  /** 【v44】清空重复报告（面板「关闭」入口）；仅内存，不持久化。 */
+  clearDedupeLog(): void;
 }
 
 type LegacyAction =
@@ -276,6 +280,8 @@ function createInitialState(
     librarySearchScrollY: 0,
     // 【v16/R2】上游为非枚举会话字段，展开会丢失，此处显式补回为普通可枚举字段。
     lastParseIssues: [],
+    // 【v44】重复报告同为会话态，展开后显式补回为普通可枚举字段。
+    dedupeLog: [],
     // 【v23/v35】同上：folderTreeUi 在生产态恢复为普通可枚举字段；
     // 展开态由持久化入参注入，勾选态仍恒为空（勾选永不持久化）。
     folderTreeUi: {
@@ -857,27 +863,24 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         const outcome = await parseModsZip(file, 'folder-zip', (progress) =>
           dispatch({ type: 'SET_UPLOAD_PROGRESS', progress }),
         );
-        // 【v34/R4】与库内同 key 模组按最新版本合并：旧版本下架并清 IndexedDB。
-        const dedupe = analyzeModDedupe(stateRef.current.localMods, outcome.mods);
-        pushManifestToasts(dedupe.changedCount, pushToast);
-        if (dedupe.changedCount > 0) {
-          for (const old of dedupe.replaced) {
-            void dbService.deleteMod(old.id).catch(() => undefined);
-          }
-          dispatch({ type: 'SET_LOCAL_MODS', mods: dedupe.mods });
-          for (const mod of dedupe.changed) {
+        // 【v44】纯追加：同文件夹多版本并存，不再删除旧版本；重复只产出会话日志。
+        const incoming = outcome.mods;
+        const dedupeLog = classifyDedupe(stateRef.current.localMods, incoming, file.name);
+        pushManifestToasts(incoming.length, pushToast);
+        if (incoming.length > 0) {
+          // 传副本：reducer 在后续渲染期才消费 action，绝不能让本包清空数组影响入列引用。
+          dispatch({ type: 'ADD_LOCAL_MODS', mods: [...incoming] });
+          for (const mod of incoming) {
             void dbService.saveMod(mod).catch(() => pushToast('本地保存失败，刷新后可能丢失', 'info'));
           }
-          void dbService
-            .saveMeta('selectedPackIds', persistableSelection(stateRef.current.selectedPackIds))
-            .catch(() => undefined);
-          void dbService.saveMeta('schemaVersion', 4).catch(() => undefined);
         }
-        if (dedupe.upgradedCount > 0) {
-          pushToast(`已更新 ${dedupe.upgradedCount} 个模组，保留最新版本`, 'info');
+        dispatch({ type: 'SET_DEDUPE_LOG', entries: dedupeLog });
+        const addedMods = incoming.filter(isRealMod).length;
+        if (addedMods > 0) {
+          pushToast(`新增 ${addedMods} 个模组`, 'info');
         }
-        if (outcome.duplicateNames.length > 0) {
-          pushToast(`检测到 ${outcome.duplicateNames.length} 个重复模组，已保留最新版本`, 'info');
+        if (dedupeLog.length > 0) {
+          pushToast(`检测到 ${dedupeLog.length} 处重复（详见重复报告）`, 'info');
         }
         if (outcome.skipped.length > 0) {
           // 【v16/R2】失败项写入会话态，面板持久展示；toast 仅引导，3 秒自动消失。
@@ -891,7 +894,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             current: file.size,
             total: file.size,
             message: '导入完成',
-            resultText: `${dedupe.changedCount} 个模组`,
+            resultText: `${incoming.length} 个模组与文件夹`,
           },
         });
       } catch (error) {
@@ -932,16 +935,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         progress: { phase: 'reading', current: 0, total: totalBytes, message: '正在读取 zip' },
       });
       const skipped: SkippedItem[] = [];
-      const duplicateNames: string[] = [];
-      // 【v38 OOM 修复】逐包落库：每解析完一个包就立即 dedupe + 落库 + 释放该包中间数组，
-      // 不再把所有包的 Blob 累积在 mods 里直到全部解析完。workingMods 是跨包去重的工作副本，
-      // 逐包推进；与旧版「全量解析后一次性 analyzeModDedupe(stateRef.current.localMods, mods)」等价。
-      // finalStats 用「初始库 + 各包 winner」复算一次，与旧版全量 dedupe 的统计口径完全等价；
-      // 逐包落库只负责内存削峰，不直接接触 resultText / toast 的计数。
-      const initialMods: LocalMod[] = stateRef.current.localMods;
-      let workingMods: LocalMod[] = initialMods;
-      const winnerByKey = new Map<string, LocalMod>();
-      let anyChanged = false;
+      const dedupeLog: DedupeLogEntry[] = [];
+      // 【v38 OOM 修复 + v44 纯追加】逐包落库：每解析完一个包就立即落库 + 释放该包中间数组。
+      // workingMods 仅用于跨包重复日志比对（持有引用，不复制 Blob），不再做归并替换。
+      const workingMods: LocalMod[] = [...stateRef.current.localMods];
+      let addedCount = 0;
+      let addedRealMods = 0;
       let doneBytes = 0;
       try {
         for (const file of candidates) {
@@ -956,31 +955,18 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                 },
               }),
             );
-            // 每解析完一个包立即与当前库去重并落库：Blob 随 dedupe.mods / dispatch / saveMod
-            // 交给库持有，本包 outcome.mods 数组随即释放，峰值不再随包数线性累积。
-            const dedupe = analyzeModDedupe(workingMods, outcome.mods);
-            if (dedupe.changedCount > 0) {
-              anyChanged = true;
-              for (const old of dedupe.replaced) {
-                void dbService.deleteMod(old.id).catch(() => undefined);
-              }
-              workingMods = dedupe.mods;
-              dispatch({ type: 'SET_LOCAL_MODS', mods: dedupe.mods });
-              for (const mod of dedupe.changed) {
+            const incoming = outcome.mods;
+            addedCount += incoming.length;
+            addedRealMods += incoming.filter(isRealMod).length;
+            if (incoming.length > 0) {
+              dispatch({ type: 'ADD_LOCAL_MODS', mods: [...incoming] });
+              workingMods.push(...incoming);
+              for (const mod of incoming) {
                 void dbService.saveMod(mod).catch(() => pushToast('本地保存失败，刷新后可能丢失', 'info'));
               }
             }
-            // 按 key 收敛各包 winner（与 analyzeModDedupe 内部同口径：版本 >= 保留后导入者），
-            // 仅持有最终进库的 LocalMod 引用，不额外复制任何 Blob。
-            for (const mod of outcome.mods) {
-              const key = getModDedupeKey(mod);
-              const previous = winnerByKey.get(key);
-              if (previous === undefined || compareModVersions(mod.version, previous.version) >= 0) {
-                winnerByKey.set(key, mod);
-              }
-            }
+            dedupeLog.push(...classifyDedupe(workingMods.slice(0, workingMods.length - incoming.length), incoming, file.name));
             skipped.push(...outcome.skipped);
-            duplicateNames.push(...outcome.duplicateNames);
             // 立即释放本包中间数组引用（真实 Blob 已由 LocalMod.fileTree 持有）。
             outcome.mods.length = 0;
           } catch (error) {
@@ -988,25 +974,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           }
           doneBytes += file.size;
         }
-        // 勾选命名空间只在有变化时持久化一次，值与文案均与旧版一致（selectedPackIds 不被改写）。
-        if (anyChanged) {
-          void dbService
-            .saveMeta('selectedPackIds', persistableSelection(stateRef.current.selectedPackIds))
-            .catch(() => undefined);
-          void dbService.saveMeta('schemaVersion', 4).catch(() => undefined);
+        dispatch({ type: 'SET_DEDUPE_LOG', entries: dedupeLog });
+        pushManifestToasts(addedCount, pushToast);
+        if (addedRealMods > 0) {
+          pushToast(`新增 ${addedRealMods} 个模组`, 'info');
         }
-        // 统计口径与旧版「全量 mods 一次性 analyzeModDedupe」完全等价：
-        // changedCount 按 key 收敛后计一次，跨包重复导入同一 key 不重复计数。
-        const finalStats = analyzeModDedupe(initialMods, Array.from(winnerByKey.values()));
-        const totalChangedCount = finalStats.changedCount;
-        const totalUpgradedCount = finalStats.upgradedCount;
-        // toast 汇总后一次输出，文案与次数与旧版完全一致。
-        pushManifestToasts(totalChangedCount, pushToast);
-        if (totalUpgradedCount > 0) {
-          pushToast(`已更新 ${totalUpgradedCount} 个模组，保留最新版本`, 'info');
-        }
-        if (duplicateNames.length > 0) {
-          pushToast(`检测到 ${duplicateNames.length} 个重复模组，已保留最新版本`, 'info');
+        if (dedupeLog.length > 0) {
+          pushToast(`检测到 ${dedupeLog.length} 处重复（详见重复报告）`, 'info');
         }
         if (skipped.length > 0) {
           // 【v16/R2】失败项写入会话态，面板持久展示；toast 仅引导，3 秒自动消失。
@@ -1020,7 +994,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             current: totalBytes,
             total: totalBytes,
             message: '导入完成',
-            resultText: `${totalChangedCount} 个模组`,
+            resultText: `${addedCount} 个模组与文件夹`,
           },
         });
       } catch (error) {
@@ -1083,6 +1057,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     dispatch({ type: 'SET_LAST_PARSE_ISSUES', issues: [] });
   }, []);
 
+  /** 【v44】清空重复报告：仅 dispatch 内存态，不触发 saveMeta / saveMod。 */
+  const clearDedupeLog = useCallback((): void => {
+    dispatch({ type: 'CLEAR_DEDUPE_LOG' });
+  }, []);
+
   const removeLocalMod = useCallback((localId: string): void => {
     dispatch({ type: 'REMOVE_LOCAL_MOD', id: localId });
     void dbService.deleteMod(localId).catch(() => undefined);
@@ -1096,7 +1075,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         pushToast('请先校验 API Key 后再检测更新', 'error');
         return;
       }
-      const allMods = stateRef.current.localMods;
+      // 【v44】检测范围口径：普通文件夹不参与版本检测，远程比对逻辑不变。
+      const allMods = stateRef.current.localMods.filter(isRealMod);
       if (allMods.length === 0) {
         pushToast('模组库为空，请先上传模组', 'info');
         return;
@@ -1290,6 +1270,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const mod = state.localMods.find((item) => item.id === localId);
       if (!mod) {
         pushToast('未找到该模组', 'error');
+        return;
+      }
+      if (!isRealMod(mod)) {
+        pushToast('普通文件夹不参与版本检测', 'info');
         return;
       }
       if (force) {
@@ -1705,8 +1689,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
    */
   const appendNameSuffixTo = useCallback(
     async (suffix: string, ids?: ReadonlySet<string>): Promise<BatchSuffixSummary> => {
-      const mods = [...stateRef.current.localMods].filter(
-        (mod) => ids === undefined || ids.has(mod.id),
+      // 【v44】普通文件夹没有 manifest，不参与批量改名（不计入 failed 统计）。
+      const mods = stateRef.current.localMods.filter(
+        (mod) => isRealMod(mod) && (ids === undefined || ids.has(mod.id)),
       );
       const trimmed = suffix.trim();
       const summary: BatchSuffixSummary = { total: mods.length, updated: 0, skipped: 0, failed: 0 };
@@ -1874,6 +1859,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       clearLocalLibrary,
       hydrateLibrary,
       clearParseIssues,
+      clearDedupeLog,
     }),
     [
       setKey,
@@ -1931,6 +1917,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       clearLocalLibrary,
       hydrateLibrary,
       clearParseIssues,
+      clearDedupeLog,
     ],
   );
 

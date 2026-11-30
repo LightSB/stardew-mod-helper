@@ -1,0 +1,62 @@
+%% ===== 1. 导入：全量解压 + 纯追加 + 重复日志 =====
+sequenceDiagram
+  participant U as 用户
+  participant A as useAppState
+  participant Z as parseModsZip
+  participant B as Budget
+  participant C as ZipEntryClassifier
+  participant D as dbService
+  participant L as DedupeLogger
+  U->>A: 上传 zip / 文件夹
+  A->>Z: parseModsZip(blob)
+  Z->>Z: withZipReader 遍历中央目录 → entryByName
+  Z->>Z: splitTreeByManifests → 阶段一组
+  loop 每组 manifest（模组优先）
+    Z->>B: consume(真实字节, 条目数)
+    Z->>D: put(buildModFromLocation(...))
+    Z->>Z: 释放该组 Blob
+  end
+  Z->>C: collectOrphanEntries(entryByName, claimed)
+  loop 每个孤儿桶（剩余预算内）
+    C->>B: consume(孤儿字节/条目, 二级上限)
+    C->>C: buildPlainFolderMod（散文件归入 __root__）
+    C->>D: put(plain folder LocalMod)
+    C->>C: 释放 Blob
+  end
+  Z-->>A: LocalMod[]
+  A->>L: classifyDedupe(库内已有, incoming, zipName)
+  L-->>A: DedupeLogEntry[] → dedupeLog（会话态）
+  A->>D: putAll(incoming) 纯追加（不归并、不替换）
+  A-->>U: "N 个模组与文件夹 / 新增 N 个模组 / 检测到 N 处重复（详见重复报告）"
+
+%% ===== 2. 搜索与自动勾选 =====
+sequenceDiagram
+  participant U as 用户
+  participant S as LibrarySearch
+  participant Q as librarySearch / ByIds
+  participant I as idSelect
+  participant V as AppState(四套勾选)
+  U->>S: 输入关键词 / ≥2 个 ID
+  S->>Q: searchLibrary / searchLibraryByIds
+  Q->>Q: 关键词: displayName 匹配（含父名退化, manifest 空值保护）
+  Q->>Q: ID: uniqueId 命中 + plain folder 用 displayName/路径末段命中
+  Q-->>S: LocalMod[]（含 plain folder, 仅显示）
+  S->>V: 恢复 librarySearchScrollY
+  opt 多 ID 模式
+    S->>I: selectByIds(ids, hits)
+    I->>I: filter(isRealMod) —— plain folder 不自动勾选
+    I-->>V: 仅写 selectedPackIds（模组）
+  end
+  S-->>U: 命中列表（文件夹标注"文件夹"）
+
+%% ===== 3. 重复日志查看（主理人拍板：入口在上传区，StatusBar 布局不动）=====
+sequenceDiagram
+  participant U as 用户
+  participant UZ as UploadZone / DedupeReportPanel
+  participant AS as AppState.dedupeLog
+  U->>UZ: toast「检测到 N 处重复（详见重复报告）」后展开上传区面板
+  UZ->>AS: 读取会话态日志（按 batchId 分组）
+  AS-->>UZ: DedupeLogEntry[]（kind / hint / 两侧 path）
+  UZ-->>U: 展示"在哪里重复：现有 path ↔ 新导入 path"（默认收起）
+  U->>UZ: 清空 / 关闭（不落库）
+  UZ->>AS: 清空 dedupeLog

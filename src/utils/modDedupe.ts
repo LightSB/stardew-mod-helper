@@ -3,7 +3,12 @@
  * 零副作用、零 IO：只做 key 归并、版本比较与结果分析，调用方负责 IndexedDB 与 dispatch。
  * 与勾选 / 检测 / 打包命名空间完全隔离，不触碰任何 AppState。
  */
+import type { DedupeKind, DedupeLogEntry, ModRef } from '../types/dedupeLog';
 import type { LocalMod } from '../types/workspace';
+import { isRealMod } from '../types/workspace';
+import { makeNodeId } from './fsTree';
+
+// 【v44】analyzeModDedupe 保留备用（不再被导入管线调用）；本文件新增只产日志的 classifyDedupe。
 
 /** 去重分析的完整结果：合并后的库 + 被替换旧模组 + 实际变化清单。 */
 export interface ModDedupeResult {
@@ -165,4 +170,107 @@ export function dedupeModsByNewestVersion(
   incoming: readonly LocalMod[],
 ): LocalMod[] {
   return analyzeModDedupe(existing, incoming).mods;
+}
+
+/* ==================== 【v44】重复日志（只产出，不改库） ==================== */
+
+/** 重复日志路径口径：`${zipName}!${groupPath}${rootFolder}/${relativePath}`。 */
+export function modLogPath(mod: LocalMod, zipName: string): string {
+  const root = [typeof mod.groupPath === 'string' ? mod.groupPath : '', mod.rootFolder]
+    .filter((segment) => segment.length > 0)
+    .join('/');
+  const relative = typeof mod.manifestFoundPath === 'string' && mod.manifestFoundPath.length > 0
+    ? mod.manifestFoundPath
+    : 'manifest.json';
+  return `${zipName}!${root}${root.length > 0 ? '/' : ''}${relative}`;
+}
+
+function toModRef(mod: LocalMod, zipName: string): ModRef {
+  const ref: ModRef = {
+    name: String(mod.displayName ?? mod.name ?? ''),
+    version: String(mod.version ?? ''),
+    path: modLogPath(mod, zipName),
+  };
+  if (typeof mod.uniqueId === 'string' && mod.uniqueId.length > 0) {
+    ref.uniqueId = mod.uniqueId;
+  }
+  return ref;
+}
+
+/**
+ * 【v44】重复分类：只产出日志，绝不改库、不删除任何条目。
+ * 普通文件夹（isPlainFolder=true）无 uniqueId、不计入去重统计，全部排除。
+ */
+export function classifyDedupe(
+  existing: readonly LocalMod[],
+  incoming: readonly LocalMod[],
+  zipName: string,
+): DedupeLogEntry[] {
+  const existingReal = (Array.isArray(existing) ? existing : []).filter(isRealMod);
+  const incomingReal = (Array.isArray(incoming) ? incoming : []).filter(isRealMod);
+  const entries: DedupeLogEntry[] = [];
+  const batchId = makeNodeId();
+  const timestamp = new Date().toISOString();
+  const seenPairs = new Set<string>();
+
+  const push = (
+    kind: DedupeKind,
+    incomingMod: LocalMod,
+    existingMod: LocalMod,
+    hint: string,
+    existingZipName = '本地库',
+  ): void => {
+    const pairKey = `${kind}:${incomingMod.id}:${existingMod.id}`;
+    if (seenPairs.has(pairKey)) {
+      return;
+    }
+    seenPairs.add(pairKey);
+    entries.push({
+      kind,
+      batchId,
+      timestamp,
+      incoming: toModRef(incomingMod, zipName),
+      existing: toModRef(existingMod, existingZipName),
+      hint,
+    });
+  };
+
+  // ① 本批次 × 库内已有：uniqueId 优先，退化到文件夹 key；版本更高时归类为 newerVersion。
+  for (const incomingMod of incomingReal) {
+    const uid = typeof incomingMod.uniqueId === 'string' ? incomingMod.uniqueId.trim().toLowerCase() : '';
+    const sameUid = uid.length > 0
+      ? existingReal.filter((mod) =>
+          typeof mod.uniqueId === 'string' && mod.uniqueId.trim().toLowerCase() === uid)
+      : [];
+    const key = getModDedupeKey(incomingMod);
+    const sameFolder = existingReal.filter((mod) => getModDedupeKey(mod) === key);
+    const matched = sameUid.length > 0 ? sameUid : sameFolder;
+    for (const existingMod of matched) {
+      const kind: DedupeKind = compareModVersions(incomingMod.version, existingMod.version) > 0
+        ? 'newerVersion'
+        : (sameUid.length > 0 ? 'uid' : 'folderKey');
+      const hint = kind === 'newerVersion'
+        ? `同一模组存在不同版本：库内 v${existingMod.version || '—'}，新导入 v${incomingMod.version || '—'}；两份均已保留。`
+        : (sameUid.length > 0
+          ? '库内已有相同 UniqueID 的模组；两份均已保留。'
+          : '库内已有相同文件夹的模组；两份均已保留。');
+      push(kind, incomingMod, existingMod, hint);
+    }
+  }
+
+  // ② 本批次内部同 key：同文件夹多版本并存，逐处记录。
+  const seenIncoming = new Map<string, LocalMod>();
+  for (const incomingMod of incomingReal) {
+    const key = getModDedupeKey(incomingMod);
+    const previous = seenIncoming.get(key);
+    if (previous) {
+      push('sameName', incomingMod, previous,
+        `本批次内存在同名 / 同文件夹条目：先导入 v${previous.version || '—'}，后导入 v${incomingMod.version || '—'}；两份均已保留。`,
+        zipName);
+    } else {
+      seenIncoming.set(key, incomingMod);
+    }
+  }
+
+  return entries;
 }

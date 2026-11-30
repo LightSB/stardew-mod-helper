@@ -69,24 +69,30 @@ describe('v16/R2-a · skipped 数据增强（仅 slice 失败带路径）', () =
     expect(outcome.skipped[0].reason.length).toBeGreaterThan(0);
   });
 
-  it('整包级失败（空包 / 无 manifest / 损坏 zip）三项均无 folderPath 与 path', async () => {
+  it('【v44 更新】整包级失败（空包 / 损坏 zip）无 folderPath 与 path；无 manifest 改作普通文件夹可见', async () => {
     const empty = new JSZip();
     const emptyBytes = await empty.generateAsync({ type: 'uint8array' });
-    const noManifest = new JSZip();
-    noManifest.file('readme.txt', 'nothing here');
-    const noManifestBytes = await noManifest.generateAsync({ type: 'uint8array' });
-    const cases: File[] = [
+    for (const file of [
       new File([emptyBytes as BlobPart], 'empty.zip', { type: 'application/zip' }),
-      new File([noManifestBytes as BlobPart], 'no-manifest.zip', { type: 'application/zip' }),
       new File([new Uint8Array([1, 2, 3]) as BlobPart], 'broken.zip', { type: 'application/zip' }),
-    ];
-    for (const file of cases) {
+    ]) {
       const outcome = await parseModsZip(file, 'single-zip');
       expect(outcome.skipped).toHaveLength(1);
       expect(outcome.skipped[0].name).toBe(file.name);
       expect(outcome.skipped[0].folderPath).toBeUndefined();
       expect(outcome.skipped[0].path).toBeUndefined();
     }
+
+    const noManifest = new JSZip();
+    noManifest.file('readme.txt', 'nothing here');
+    const noManifestBytes = await noManifest.generateAsync({ type: 'uint8array' });
+    const plain = await parseModsZip(
+      new File([noManifestBytes as BlobPart], 'no-manifest.zip', { type: 'application/zip' }),
+      'single-zip',
+    );
+    expect(plain.skipped).toEqual([]);
+    expect(plain.mods).toHaveLength(1);
+    expect(plain.mods[0]).toMatchObject({ isPlainFolder: true, displayName: 'no-manifest.zip', sourcePath: '__root__/' });
   });
 });
 
@@ -246,7 +252,7 @@ describe('v16/R2-b/d · 上传编排：清空、写入、toast 引导、手动�
     });
     expect(current().state.lastParseIssues).toEqual([]);
     expect(current().state.uploadProgress?.phase).toBe('done');
-    expect(current().state.uploadProgress?.resultText).toBe('1 个模组');
+    expect(current().state.uploadProgress?.resultText).toBe('1 个模组与文件夹');
     expect(mocks.saveMod).toHaveBeenCalledTimes(1);
     expect(mocks.pushToast.mock.calls.some(([message]) => String(message).includes('无法解析'))).toBe(false);
     await unmount(mounted);
@@ -268,7 +274,7 @@ describe('v16/R2-b/d · 上传编排：清空、写入、toast 引导、手动�
       await current().actions.uploadSingleZips(files);
     });
     expect(current().state.uploadProgress?.phase).toBe('done');
-    expect(current().state.uploadProgress?.resultText).toBe('2 个模组');
+    expect(current().state.uploadProgress?.resultText).toBe('2 个模组与文件夹');
     await unmount(mounted);
   });
 });

@@ -202,19 +202,22 @@ async function upload(method: 'uploadFolderZip' | 'uploadSingleZips', incoming: 
   });
 }
 
-describe('v34/R4 · 两条导入路径接入去重', () => {
+describe('【v44 更新】v34/R4 · 两条导入路径改为纯追加 + 重复日志', () => {
   for (const method of ['uploadFolderZip', 'uploadSingleZips'] as const) {
-    it(`${method}：旧版本被替换，deleteMod 调用，resultText 为去重后数量`, async () => {
-      await mountProvider([makeMod('old', { uniqueId: 'same.mod', version: '1.0.0' })]);
-      const incoming = [makeMod('fresh', { uniqueId: 'same.mod', version: '2.0' })];
+    it(`${method}：同 UniqueID 两版本并存，deleteMod 不再调用，重复日志给出两侧路径`, async () => {
+      await mountProvider([makeMod('old', { uniqueId: 'same.mod', version: '1.0.0', rootFolder: 'Same' })]);
+      const incoming = [makeMod('fresh', { uniqueId: 'same.mod', version: '2.0', rootFolder: 'Same' })];
       await upload(method, incoming);
 
-      expect(captured.state!.localMods.map((mod) => mod.id)).toEqual(['fresh']);
-      expect(captured.state!.localMods[0].version).toBe('2.0');
-      expect(mocks.deleteMod).toHaveBeenCalledWith('old');
+      expect(captured.state!.localMods.map((mod) => mod.id)).toEqual(['old', 'fresh']);
+      expect(mocks.deleteMod).not.toHaveBeenCalled();
       expect(mocks.saveMod).toHaveBeenCalledWith(expect.objectContaining({ id: 'fresh' }));
-      expect(captured.state!.uploadProgress?.resultText).toBe('1 个模组');
-      expect(captured.toasts.some((text) => text.includes('已更新 1 个模组，保留最新版本'))).toBe(true);
+      expect(captured.state!.uploadProgress?.resultText).toBe('1 个模组与文件夹');
+      expect(captured.toasts.some((text) => text.includes('新增 1 个模组'))).toBe(true);
+      expect(captured.toasts.some((text) => text.includes('检测到 1 处重复（详见重复报告）'))).toBe(true);
+      expect(captured.state!.dedupeLog).toHaveLength(1);
+      expect(captured.state!.dedupeLog[0].existing.path).toContain('本地库!');
+      expect(captured.state!.dedupeLog[0].incoming.path).toContain('mods.zip!');
     });
   }
 
@@ -222,7 +225,8 @@ describe('v34/R4 · 两条导入路径接入去重', () => {
     await mountProvider([makeMod('a')]);
     await upload('uploadFolderZip', [makeMod('b'), makeMod('c')]);
     expect(captured.state!.localMods.map((mod) => mod.id)).toEqual(['a', 'b', 'c']);
-    expect(captured.state!.uploadProgress?.resultText).toBe('2 个模组');
+    expect(captured.state!.uploadProgress?.resultText).toBe('2 个模组与文件夹');
+    expect(captured.state!.dedupeLog).toEqual([]);
     expect(mocks.deleteMod).not.toHaveBeenCalled();
   });
 });
