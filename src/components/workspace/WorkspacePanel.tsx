@@ -1,16 +1,17 @@
 import { useState } from 'react';
 import { useApp } from '../../hooks/useAppState';
 import type { WorkspaceSegment } from '../../types/domain';
+import LibrarySearch from './LibrarySearch';
 import LocalModLibrary from './LocalModLibrary';
 import PackPanel from './PackPanel';
 
-/** 【v40】原「模组库搜索」能力已内嵌为模组库列表顶部过滤框，工作区只剩两段。 */
 const segments: Array<{ key: WorkspaceSegment; label: string }> = [
-  { key: 'local', label: '模组库' },
+  { key: 'local', label: '本地模组库' },
+  { key: 'library', label: '模组库搜索' },
   { key: 'pack', label: '打包所选' },
 ];
 
-/** 工作区容器：二分段（局部 state，不进全局 reducer）+ 全局 Key 状态提示（R32/R48）。 */
+/** 工作区容器：三分段（局部 state，不进全局 reducer）+ 全局 Key 状态提示（R32/R48）。 */
 export default function WorkspacePanel() {
   const { state } = useApp();
   const [segment, setSegment] = useState<WorkspaceSegment>('local');
@@ -48,6 +49,8 @@ export default function WorkspacePanel() {
 
       {segment === 'local' ? (
         <LocalModLibrary onGoPack={() => setSegment('pack')} />
+      ) : segment === 'library' ? (
+        <LibrarySearch onGoPack={() => setSegment('pack')} />
       ) : (
         <PackPanel onGoLocal={() => setSegment('local')} />
       )}

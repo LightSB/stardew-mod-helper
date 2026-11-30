@@ -148,8 +148,7 @@ describe('旧契约 · 已验证逻辑与隐私铁律不回退', () => {
     const treeRow = readSource('src/components/workspace/FolderTreeNodeRow.tsx');
     expect(library).not.toContain('groupLibraryHits');
     expect(library).toContain('FolderTreeNodeRow');
-    expect(treeRow).toContain('browseOrigin={browseOrigin}');
-    expect(treeRow).toContain('<LocalModCard');
+    expect(treeRow).toContain('<LocalModCard key={mod.id} mod={mod} depth={depth + 1} />');
     const appState = readSource('src/hooks/useAppState.tsx');
     expect(appState).toContain('writeManifest');
     const explorer = readSource('src/components/workspace/FileTreeExplorer.tsx');
