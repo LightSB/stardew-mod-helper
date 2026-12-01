@@ -194,11 +194,16 @@ describe('v48/T02 · ⋯ 是唯一入口', () => {
     expect(byLabel('更多操作').getAttribute('aria-expanded')).toBe('true');
     for (const label of [
       '检查更新', '关闭浏览', '添加文件', '新建文件夹',
-      '检测全部', '检测所选', '复制待更新 ID', '重复报告', '全部展开', '全部折叠',
+      '检测全部', '检测所选', '复制待更新 ID', '重复报告',
       '导出格式 MD', '导出格式 JSON', '导出格式 CSV',
     ]) {
       expect(byLabel(label), `菜单条目 ${label}`).toBeTruthy();
     }
+    // 【v56/BugFix】「全部展开 / 全部折叠」入口已移除；底层 expandMode 能力保留。
+    expect(document.querySelector('[aria-label="全部展开"]')).toBeNull();
+    expect(document.querySelector('[aria-label="全部折叠"]')).toBeNull();
+    expect(panel!.textContent).not.toContain('全部展开');
+    expect(panel!.textContent).not.toContain('全部折叠');
     // 【v52/A4】「按 ID 勾选」行已移除；其余 5 项沿用旧 MenuRow 纯文案契约逐条核验。
     for (const title of [
       '排序切换', '导出清单', '清空本地库', '批量追加名称后缀', '只改勾选模组名称',
@@ -296,18 +301,24 @@ describe('v48/T02 · ⋯ 是唯一入口', () => {
 });
 
 describe('v48/T03 · 底部任务栏收敛', () => {
-  // 【v55/T02】常态栏新增「删除」：6 → 7 格；多选栏合并 toggle 后仍为 8 格。
-  it('常态 7 格均分，多选态 8 格不变', async () => {
+  // 【v56/BugFix】常态栏 5 格（去粘贴/删除）；多选栏 4 格（去复制/剪切/移动/删除）。
+  it('常态 5 格均分，多选态 4 格，被移除入口均不渲染', async () => {
     await render();
     const bar = document.querySelector('.fm-task-bar')!;
     expect(bar.getAttribute('aria-label')).toBe('文件管理任务栏');
-    expect(bar.querySelectorAll('button').length).toBe(7);
+    expect(bar.querySelectorAll('button').length).toBe(5);
     expect(bar.textContent).not.toContain('更多操作');
+    for (const label of ['粘贴到此处', '删除']) {
+      expect(bar.querySelector(`[aria-label="${label}"]`), `常态栏不应有 ${label}`).toBeNull();
+    }
 
     await click(allByLabel('选择')[allByLabel('选择').length - 1]);
     await flush();
     const multiBar = document.querySelector('.fm-task-bar')!;
     expect(multiBar.getAttribute('aria-label')).toBe('文件管理多选任务栏');
-    expect(multiBar.querySelectorAll('button').length).toBe(8);
+    expect(multiBar.querySelectorAll('button').length).toBe(4);
+    for (const label of ['复制', '剪切', '移动', '删除']) {
+      expect(multiBar.querySelector(`[aria-label="${label}"]`), `多选栏不应有 ${label}`).toBeNull();
+    }
   });
 });

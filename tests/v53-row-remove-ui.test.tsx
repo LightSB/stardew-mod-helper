@@ -285,17 +285,18 @@ describe('v53/T03+T04 · 行内左滑移除（v55/T01 已下线：不露抽屉�
     expect(document.querySelector('.fm-row-remove')).toBeNull();
   });
 
-  it('⑧ 长按仍弹同一菜单', async () => {
+  it('⑧ 【v57/BugFix】长按不弹菜单，手势禁用态仍不受影响', async () => {
     vi.useFakeTimers();
     await renderPage();
     const row = document.querySelector('[data-fm-key="m1::d2"]')!;
     await act(async () => { row.dispatchEvent(touchEvent('touchstart', [{ clientX: 15, clientY: 100 }])); });
     await act(async () => { vi.advanceTimersByTime(500); });
     await flush();
-    expect(document.querySelector('[aria-label="操作 Deep"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label="操作 Deep"]')).toBeNull();
+    vi.useRealTimers();
   });
 
-  it('⑨ 多选 / 搜索 / 菜单打开时手势禁用', async () => {
+  it('⑨ 多选 / 搜索时手势禁用（长按菜单已移除，无菜单态）', async () => {
     await renderPage();
     expect(options().enabled).toBe(true);
     await click(byLabel('选择'));

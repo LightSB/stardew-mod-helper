@@ -231,16 +231,14 @@ describe('v23/T04 · 四态排序与更多操作', () => {
     }
   });
 
-  it('U6 更多操作新增全部展开/折叠两行，且只写展开态', async () => {
+  it('U6 更多操作不再含「全部展开 / 全部折叠」两行', async () => {
     await render(React.createElement(LocalModLibrary, { onGoPack: vi.fn() }));
     await click(byLabel('更多操作'));
-    await click(byLabel('全部展开'));
-    expect(mocks.actions.setFolderExpandMode).toHaveBeenCalledWith('all');
-    expect(mocks.actions.setFolderCheck).not.toHaveBeenCalled();
-
-    await click(byLabel('更多操作'));
-    await click(byLabel('全部折叠'));
-    expect(mocks.actions.setFolderExpandMode).toHaveBeenLastCalledWith('none');
+    const panel = document.querySelector('[role="menu"]')!;
+    expect(panel.querySelector('[aria-label="全部展开"]')).toBeNull();
+    expect(panel.querySelector('[aria-label="全部折叠"]')).toBeNull();
+    expect(panel.textContent).not.toContain('全部展开');
+    expect(panel.textContent).not.toContain('全部折叠');
   });
 });
 

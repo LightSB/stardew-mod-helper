@@ -2,7 +2,7 @@
 /**
  * v46 · Filza 式交互回归：
  *  1. 手势阈值纯函数（边缘左滑 / 长按位移）；
- *  2. 长按 500ms 与 ⓘ 打开同一操作菜单、长按抑制后续 click；
+ *  2. 【v57/BugFix】长按 500ms 不再弹菜单，仍抑制后续 click；
  *  3. 干净行：蓝色文件夹 SVG + 完整名称 + 真实信息 + ⓘ + ›，无行内文字按钮；
  *  4. 点击分派：manifest/普通 json/图片/文本/二进制逐字保留；
  *  5. 任务栏入口齐全 + 「打包所选」文案逐字；
@@ -140,7 +140,7 @@ async function flush(): Promise<void> {
   await act(async () => { await Promise.resolve(); });
 }
 
-/** 【v50/T03】ⓘ 已移除：所有原信息按钮用例改走既有长按 500ms 菜单路径。 */
+/** 【v57/BugFix】ⓘ 与长按菜单均已移除：helper 仅用于验证长按不再弹面板。 */
 async function longPressRow(key: string): Promise<void> {
   vi.useFakeTimers();
   const row = document.querySelector(`[data-fm-key="${key}"]`)!;
@@ -263,16 +263,16 @@ describe('v46 · 干净文件行', () => {
     expect(document.querySelector('[aria-label="信息 manifest.json"]')).toBeNull(); // v50：ⓘ 已移除
   });
 
-  it('v50：ⓘ 移除后长按仍可达操作菜单', async () => {
+  it('【v57/BugFix】ⓘ 移除后长按也不弹操作菜单', async () => {
     await render();
     expect(document.querySelector('[aria-label^="信息 "]')).toBeNull();
     await longPressRow('m1::f1');
-    expect(document.querySelector('[aria-label="操作 manifest.json"]')).toBeTruthy();
+    expect(document.querySelector('[aria-label="操作 manifest.json"]')).toBeNull();
   });
 });
 
-describe('v46 · 长按 / ⓘ 菜单与 click 抑制', () => {
-  it('长按 500ms 弹菜单，7 项按节点类型过滤且文案逐字', async () => {
+describe('v46 · 长按不弹菜单与 click 抑制', () => {
+  it('【v57/BugFix】长按 500ms 不弹菜单，原 7 项入口全部不存在', async () => {
     vi.useFakeTimers();
     await render();
     const row = document.querySelector('[data-fm-key="m1::d1"]')!;
@@ -281,11 +281,11 @@ describe('v46 · 长按 / ⓘ 菜单与 click 抑制', () => {
     });
     await act(async () => { vi.advanceTimersByTime(500); });
     await flush();
-    expect(document.querySelector('[aria-label="操作 Docs"]')).toBeTruthy();
-    for (const label of ['选择 Docs', '复制 Docs', '剪切 Docs', '移动 Docs', '压缩 Docs', '改名 Docs', '删除 Docs']) {
-      expect(byLabel(label)).toBeTruthy();
+    expect(document.querySelector('[aria-label="操作 Docs"]')).toBeNull();
+    // 原 7 项文案逐字保留在断言中，但期望从「存在」翻转为「不存在」。
+    for (const label of ['选择 Docs', '复制 Docs', '剪切 Docs', '移动 Docs', '压缩 Docs', '改名 Docs', '删除 Docs', '下载 Docs']) {
+      expect(document.querySelector(`[aria-label="${label}"]`), `不应出现菜单项 ${label}`).toBeNull();
     }
-    expect(document.querySelector('[aria-label="下载 Docs"]')).toBeNull(); // 文件夹无下载
     vi.useRealTimers();
   });
 
@@ -319,40 +319,39 @@ describe('v46 · 长按 / ⓘ 菜单与 click 抑制', () => {
     vi.useRealTimers();
   });
 
-  it('长按弹同一菜单，文件节点含「下载」不含「移动 / 复制 / 剪切」', async () => {
+  it('【v57/BugFix】文件节点长按后「下载 / 压缩 / 移动 / 复制」入口均不存在', async () => {
     await render();
     await longPressRow('m1::f1');
-    expect(document.querySelector('[aria-label="操作 manifest.json"]')).toBeTruthy();
-    expect(byLabel('下载 manifest.json')).toBeTruthy();
-    expect(byLabel('压缩 manifest.json')).toBeTruthy();
-    expect(document.querySelector('[aria-label="移动 manifest.json"]')).toBeNull();
-    expect(document.querySelector('[aria-label="复制 manifest.json"]')).toBeNull();
+    expect(document.querySelector('[aria-label="操作 manifest.json"]')).toBeNull();
+    for (const label of ['下载 manifest.json', '压缩 manifest.json', '移动 manifest.json', '复制 manifest.json']) {
+      expect(document.querySelector(`[aria-label="${label}"]`), `不应出现 ${label}`).toBeNull();
+    }
   });
 
-  it('长按→关闭菜单→立即点文件行：suppressClick 复位，fmNavigate 调用 1 次', async () => {
+  it('【v57/BugFix】长按后无菜单关闭入口：首次点击被吞，第二次点击正常打开', async () => {
     vi.useFakeTimers();
     await render();
     const row = document.querySelector('[data-fm-key="m1::d1"]')!;
-    // 长按 500ms：置 suppressClickRef=true 并弹出菜单。
+    // 长按 500ms：手势状态机照旧置 suppressClickRef=true，但不再弹菜单。
     await act(async () => {
       row.dispatchEvent(touchEvent('touchstart', [{ clientX: 15, clientY: 100 }]));
     });
     await act(async () => { vi.advanceTimersByTime(500); });
     await flush();
-    expect(document.querySelector('[aria-label="操作 Docs"]')).toBeTruthy();
-    // 关闭按钮走 onClose → resetSuppressClick。
-    await click(byLabel('关闭操作菜单'));
-    await flush();
     expect(document.querySelector('[aria-label="操作 Docs"]')).toBeNull();
-    // 下一次主动点击文件行不再被吞。
+    expect(document.querySelector('[aria-label="关闭操作菜单"]')).toBeNull();
     mocks.actions.fmNavigate.mockClear();
+    await click(byLabel('进入文件夹 Docs'));
+    await flush();
+    expect(mocks.actions.fmNavigate).not.toHaveBeenCalled();
+    // 吞一次后复位，下一次主动点击照常打开。
     await click(byLabel('进入文件夹 Docs'));
     await flush();
     expect(mocks.actions.fmNavigate).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
   });
 
-  it('长按→执行菜单项（压缩）→立即点文件行：操作后同样复位 suppressClick', async () => {
+  it('【v57/BugFix】长按不再触发压缩菜单项，底层 fmCompress 不被调用且单击可打开', async () => {
     vi.useFakeTimers();
     await render();
     const row = document.querySelector('[data-fm-key="m1::d1"]')!;
@@ -361,13 +360,13 @@ describe('v46 · 长按 / ⓘ 菜单与 click 抑制', () => {
     });
     await act(async () => { vi.advanceTimersByTime(500); });
     await flush();
-    // 菜单项内部先 onClose() 复位，再执行动作。
     mocks.actions.fmCompress.mockClear();
-    await click(byLabel('压缩 Docs'));
-    await flush();
-    expect(mocks.actions.fmCompress).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('[aria-label="操作 Docs"]')).toBeNull();
+    expect(document.querySelector('[aria-label="压缩 Docs"]')).toBeNull();
+    expect(mocks.actions.fmCompress).not.toHaveBeenCalled();
     mocks.actions.fmNavigate.mockClear();
+    await click(byLabel('进入文件夹 Docs'));
+    await flush();
+    expect(mocks.actions.fmNavigate).not.toHaveBeenCalled();
     await click(byLabel('进入文件夹 Docs'));
     await flush();
     expect(mocks.actions.fmNavigate).toHaveBeenCalledTimes(1);
@@ -440,12 +439,16 @@ describe('v46 · 点击分派逐字保留', () => {
 });
 
 describe('v46 · 任务栏入口与打包所选文案', () => {
-  // 【v52/A5】底部「搜索」格已移除；其余 7 个入口与「打包所选」textContent 逐字不变。
-  it('7 个入口齐全，「打包所选」textContent 逐字不变', async () => {
+  // 【v56/BugFix】底部粘贴/删除格已移除；保留 5 个底栏入口 + 右上角「更多操作」。
+  it('5 个底栏入口齐全、粘贴/删除不再渲染，「打包所选」textContent 逐字不变', async () => {
     await render();
-    for (const label of ['选择', '排序', '上传', '打包所选', '粘贴到此处', '压缩所选', '更多操作']) {
+    for (const label of ['选择', '排序', '上传', '打包所选', '压缩所选', '更多操作']) {
       expect(allByLabel(label).length, `任务栏入口 ${label}`).toBeGreaterThan(0);
     }
+    const bar = document.querySelector('.fm-task-bar')!;
+    expect(bar.querySelector('[aria-label="粘贴到此处"]')).toBeNull();
+    expect(bar.querySelector('[aria-label="删除"]')).toBeNull();
+    expect(bar.querySelectorAll('button')).toHaveLength(5);
     const packButton = Array.from(document.querySelectorAll('button')).find(
       (button) => button.textContent?.trim() === '打包所选',
     );
@@ -483,11 +486,16 @@ describe('v46 · 任务栏入口与打包所选文案', () => {
 });
 
 describe('v46 · 五套勾选严格隔离', () => {
-  it('菜单「压缩」只把第五套 ref 交给 fmCompress，不碰其余四套', async () => {
+  it('【v57/BugFix】底栏「压缩所选」只把第五套 ref 交给 fmCompress，不碰其余四套', async () => {
     await render();
-    await longPressRow('m1::f1');
+    // 菜单入口已移除：改为预置第五套勾选，走底栏既有压缩入口验证同一口径。
+    await act(async () => {
+      mocks.state.fmSelectedNodeKeys = ['m1::f1'];
+      mocks.bump();
+    });
+    await flush();
     mocks.actions.fmCompress.mockClear();
-    await click(byLabel('压缩 manifest.json'));
+    await click(byLabel('压缩所选'));
     await flush();
     expect(mocks.actions.fmCompress).toHaveBeenCalledWith([{ modId: 'm1', nodeId: 'f1' }]);
     expect(mocks.actions.setPackSelect).not.toHaveBeenCalled();

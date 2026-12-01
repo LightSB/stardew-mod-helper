@@ -222,33 +222,26 @@ describe('v55/T02 · toggle 作用域镜像（页面层）', () => {
   });
 });
 
-describe('v55/T02 · 底栏批量删除（页面层）', () => {
-  it('挂载点整包：二次确认文案点名模组数 → fmDeleteSelected → 成功后清第五套', async () => {
+describe('v55/T02 · 底栏批量删除入口（v56 起移除，页面层）', () => {
+  it('勾选挂载点时底栏不再渲染「删除」，批量删除 action 不被误触发', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     mocks.state.fmSelectedNodeKeys = ['m1::@root'];
     await render();
-    await click(allByLabel('删除')[allByLabel('删除').length - 1]);
-    expect(confirm).toHaveBeenCalledWith(
-      '确定删除选中的 1 项？其中包含 1 个模组（整个模组及其所有文件将被删除），此操作不可撤销。',
-    );
-    expect(mocks.actions.fmDeleteSelected).toHaveBeenCalledTimes(1);
-    const targets = mocks.actions.fmDeleteSelected.mock.calls[0][0] as {
-      wholeModIds: string[]; nodeRefs: unknown[]; skipped: number;
-    };
-    expect(targets.wholeModIds).toEqual(['m1']);
-    expect(targets.nodeRefs).toEqual([]);
-    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    expect(mocks.actions.clearFMSelection).toHaveBeenCalled();
-    expect(mocks.pushToast).toHaveBeenCalledWith('已删除 1 项', 'success');
+    const bar = document.querySelector('.fm-task-bar') as HTMLElement;
+    expect(bar.querySelector('[aria-label="删除"]')).toBeNull();
+    expect(allByLabel('删除')).toHaveLength(0);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(mocks.actions.fmDeleteSelected).not.toHaveBeenCalled();
   });
 
-  it('合成目录：跳过 + 只读 toast，不弹确认、不调 fmDeleteSelected', async () => {
+  it('合成目录勾选时底栏同样无「删除」；只读删除口径不被误触发', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     mocks.state.fmSelectedNodeKeys = ['__archive__::a/b'];
     await render();
-    await click(allByLabel('删除')[allByLabel('删除').length - 1]);
+    const bar = document.querySelector('.fm-task-bar') as HTMLElement;
+    expect(bar.querySelector('[aria-label="删除"]')).toBeNull();
     expect(confirm).not.toHaveBeenCalled();
     expect(mocks.actions.fmDeleteSelected).not.toHaveBeenCalled();
-    expect(mocks.pushToast).toHaveBeenCalledWith('合成目录只读，无法删除', 'info');
+    expect(mocks.pushToast).not.toHaveBeenCalledWith('合成目录只读，无法删除', 'info');
   });
 });

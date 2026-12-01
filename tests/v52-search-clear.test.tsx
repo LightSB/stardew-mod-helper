@@ -149,8 +149,8 @@ describe('v52 · UI 减项', () => {
     await render();
     expect(document.querySelector('[aria-label="按 ID 勾选模组"]')).toBeNull();
     const bar = document.querySelector('.fm-task-bar')!;
-    // 【v55/T02】常态栏新增「删除」：6 → 7 格。
-    expect(bar.querySelectorAll('button')).toHaveLength(7);
+    // 【v56/BugFix】常态栏去除「粘贴/删除」：7 → 5 格。
+    expect(bar.querySelectorAll('button')).toHaveLength(5);
     expect(bar.textContent).not.toContain('搜索');
     await click(byLabel('更多操作'));
     expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('按 ID 勾选');

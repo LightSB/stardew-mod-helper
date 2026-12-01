@@ -50,7 +50,7 @@ export interface LibraryActionsMenuProps {
   /** 【UI 调整】复制待更新 ID：未传回调时不渲染该行，旧 DOM 契约不变。 */
   onCopyOutdatedIds?: () => void;
   outdatedCount?: number;
-  /** 【v23】文件夹树全部展开/折叠；未传回调时不渲染，旧 DOM 契约不变。 */
+  /** 【v23 / v56】文件夹树全部展开/折叠：v56 起菜单入口已移除，props 仅作可选兼容壳保留（调用点零改动）。 */
   onExpandAll?: () => void;
   onCollapseAll?: () => void;
   /** 【v45】重复报告入口；未传回调时不渲染，旧 DOM 契约不变。 */
@@ -245,8 +245,6 @@ export default function LibraryActionsMenu({
   selectedSuffixDisabled = false,
   onCopyOutdatedIds,
   outdatedCount = 0,
-  onExpandAll,
-  onCollapseAll,
   onShowDedupe,
   dedupeCount = 0,
   onCheckAll,
@@ -512,31 +510,7 @@ export default function LibraryActionsMenu({
             checked
             onClick={onToggleSort}
           />
-          {/* 【v23】折叠态与勾选态分字段；这里只改 expandMode，不清空 checkedFolderKeys。 */}
-          {onExpandAll !== undefined && (
-            <MenuRow
-              icon={ExpandIcon}
-              title="全部展开"
-              subtitle="展开所有文件夹层级"
-              ariaLabel="全部展开"
-              onClick={() => {
-                setOpen(false);
-                onExpandAll();
-              }}
-            />
-          )}
-          {onCollapseAll !== undefined && (
-            <MenuRow
-              icon={ExpandIcon}
-              title="全部折叠"
-              subtitle="仅保留顶层文件夹"
-              ariaLabel="全部折叠"
-              onClick={() => {
-                setOpen(false);
-                onCollapseAll();
-              }}
-            />
-          )}
+          {/* 【v56/BugFix】「全部展开 / 全部折叠」入口已移除；底层 expandMode / checkedFolderKeys 状态与逻辑完全保留。 */}
           <Separator />
           {/* 数据组 */}
           <MenuRow

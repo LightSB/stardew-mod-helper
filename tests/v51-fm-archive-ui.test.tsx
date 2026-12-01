@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * 【v51/T03】归档视图 UI：默认根层显示 zip 原始父层、逐级下钻、面包屑、
- * 合成目录只读菜单、压缩回调收到 __archive__ ref；无 sourcePath 的老库走兼容视图。
+ * 【v57/BugFix】长按/右键菜单已移除，合成目录压缩改由底层 action 断言 __archive__ ref；无 sourcePath 的老库走兼容视图。
  */
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -170,31 +170,26 @@ describe('v51/T03 · 默认归档视图与逐级下钻', () => {
     expect(document.querySelector('[aria-label="文件浏览路径"]')?.textContent).toContain('content');
   });
 
-  it('合成目录菜单只有「选择」「压缩」，无复制/剪切/移动/改名/删除', async () => {
+  it('合成目录右键/长按不弹菜单：无选择/压缩/复制/剪切/移动/改名/删除/下载入口', async () => {
     await mount(nestedMods());
     const row = document.querySelector('[data-fm-key="__archive__::前置"]') as HTMLElement;
     expect(row).toBeTruthy();
     await act(async () => {
       row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     });
-    expect(byLabel('操作 前置')).toBeTruthy();
-    expect(byLabel('压缩 前置')).toBeTruthy();
-    expect(byLabel('选择 前置')).toBeTruthy();
-    for (const label of ['复制', '剪切', '移动', '改名', '删除', '下载']) {
+    absent('操作 前置');
+    for (const label of ['选择', '压缩', '复制', '剪切', '移动', '改名', '删除', '下载']) {
       absent(`${label} 前置`);
     }
   });
 
-  it('合成目录压缩回调携带 __archive__ ref，产物顶层=所选目录', async () => {
+  it('合成目录压缩回调携带 __archive__ ref，产物顶层=所选目录（底层 action 直调，菜单已移除）', async () => {
     await mount(nestedMods());
-    await click(byLabel('进入文件夹 前置'));
-    const row = document.querySelector('[data-fm-key="__archive__::前置/SomeMod"]') as HTMLElement;
-    expect(row).toBeTruthy();
+    // 菜单入口已移除：直调底层 action，__archive__ ref 的解析与压缩口径照旧。
     await act(async () => {
-      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await captured.actions!.fmCompress([{ modId: '__archive__', nodeId: '前置/SomeMod' }]);
     });
-    await click(byLabel('压缩 SomeMod'));
-    // 菜单只触发 Promise，等待 zip.js 流式写包完成（dispatch 在 act 内冲刷）。
+    // 等待 zip.js 流式写包完成。
     await act(async () => {
       await vi.waitFor(() => expect(mocks.downloadBlobFile).toHaveBeenCalledTimes(1));
     });

@@ -197,7 +197,7 @@ html[data-font='custom'] body {
 
   /* ===== 【v47 / v48】z-index 层级规范（固化，禁止随意上调）=====
      StatusBar z-40 top-0(+safe) < NavBar / TaskBar z-30 < TabBar z-40 fixed bottom-0 < Portal 菜单/模态 z-50 fixed inset-0。
-     遮罩层只在宿主渲染时存在（menuNode / importOpen / modal state），点击空白必须关闭。
+     遮罩层只在宿主渲染时存在（importOpen / modal state；长按节点菜单已移除），点击空白必须关闭。
      body 无 padding-top、StatusBar 无 blur（v42 红线）。
      【v48】⋯ 统一菜单 Portal 到 body 后使用 z-50，且不加全屏遮罩；self 模式旧菜单层级保持 z-40 不动。
      【v50/T01】TaskBar 由 sticky 改 fixed，bottom = 56px + safe-area，z-30 不变；TabBar z-40 fixed bottom-0 不变，两栏物理贴合；替换弹窗 z-[60] 高于 Portal z-50。

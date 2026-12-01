@@ -81,7 +81,6 @@ import DedupeReportPage from './DedupeReportPage';
 import FMClipboardBar from './FMClipboardBar';
 import FMImportDialog from './FMImportDialog';
 import FMNavBar from './FMNavBar';
-import FMNodeMenu from './FMNodeMenu';
 import FMNodeRow from './FMNodeRow';
 import FMSearchBar from './FMSearchBar';
 import FMTaskBar from './FMTaskBar';
@@ -330,7 +329,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const updateCount = selection.count('update');
 
   // 【v46】UI 会话态：刷新即失，不进 WorkspaceState，不碰五套勾选。
-  const [menuNode, setMenuNode] = useState<VirtualNode | null>(null);
+  // 【v57/BugFix】长按节点菜单已整体移除，menuNode 会话态不再存在。
   const [searchExpanded, setSearchExpanded] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
 
@@ -794,12 +793,14 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     return map;
   }, [children]);
 
-  const gestureEnabled = browsing && !multiSelectMode && !searchMode && menuNode === null && !importOpen;
+  // 【v57/BugFix】长按菜单已移除：gestureEnabled 只受浏览/多选/搜索/导入态约束。
+  const gestureEnabled = browsing && !multiSelectMode && !searchMode && !importOpen;
 
-  const { listHandlers, shouldSuppressClick, resetSuppressClick } = useFMGesture({
+  const { listHandlers, shouldSuppressClick } = useFMGesture({
     enabled: gestureEnabled,
     onSwipeBack: navigateUp,
-    onLongPress: (node) => setMenuNode(node),
+    // 手势状态机与右滑返回、click 防误开保持原样；仅长按派发改为 no-op，不再弹菜单。
+    onLongPress: () => undefined,
     nodeByKey: (key) => childByKey.get(key),
   });
 
@@ -817,8 +818,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   handleOpenRef.current = handleOpen;
   const childByKeyRef = useRef(childByKey);
   childByKeyRef.current = childByKey;
-  const setMenuNodeRef = useRef(setMenuNode);
-  setMenuNodeRef.current = setMenuNode;
 
   const getRowCallbacks = (node: VirtualNode): FMNodeRowCallbacks => {
     const key = refToKey(node.ref);
@@ -837,12 +836,9 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         // 用当前 key 反查最新节点，避免缓存回调捕获到过期的 node（重命名 / 数据刷新）。
         void handleOpenRef.current(childByKeyRef.current.get(key) ?? node);
       },
-      onLongPress: (): void => {
-        setMenuNodeRef.current(childByKeyRef.current.get(key) ?? node);
-      },
-      onInfo: (): void => {
-        setMenuNodeRef.current(childByKeyRef.current.get(key) ?? node);
-      },
+      // 【v57/BugFix】长按 / 右键不再弹菜单：保留 prop 兼容，派发 no-op。
+      onLongPress: (): void => undefined,
+      onInfo: (): void => undefined,
     };
     rowCallbacksRef.current.set(key, callbacks);
     return callbacks;
@@ -871,7 +867,11 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     }
   };
 
-  /** 节点操作回调：菜单 7 项文案逐字不变，全部只写第五套勾选。 */
+  /**
+   * 【v57/BugFix】长按菜单 UI 已整体移除；以下节点级 action 接线仅作底层能力保留，
+   * 当前无 UI 入口调用。actions.fmCopy/fmCut/fmMove/fmPaste/renameNode/deleteNode 等
+   * 数据层实现原样保留在 useAppState，下方 void 仅用于显式声明「能力保留、入口已下线」。
+   */
   const menuHandlersFor = (node: VirtualNode) => {
     // 【v51/Q3】合成目录只读：仅保留「选择」「压缩」，其余 7 项对真实节点逐字不变。
     if (node.isSynthetic === true) {
@@ -902,6 +902,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       onDownload: node.kind === 'file' ? () => handleDownload(node) : undefined,
     };
   };
+  void menuHandlersFor;
 
   const renderNode = (node: VirtualNode): ReactElement => {
     // 【v48/P2-2】同一 key 恒定复用回调引用，memo(FMNodeRow) 浅比较才能命中。
@@ -1340,18 +1341,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       {/* 导入模态：UploadZone 在模态内，报告面板在顶层常驻（无双份）。 */}
       <FMImportDialog open={importOpen} onClose={() => setImportOpen(false)} />
 
-      {/* 长按 / ⓘ 共用的节点操作菜单。【v55/T02/Q3】剪贴板非空且目录可写时给「粘贴到此处」。 */}
-      {menuNode && (
-        <FMNodeMenu
-          node={menuNode}
-          onClose={() => {
-            resetSuppressClick();
-            setMenuNode(null);
-          }}
-          {...menuHandlersFor(menuNode)}
-          onPaste={clipboardCount > 0 && currentModId.length > 0 && canEditHere ? handlePaste : undefined}
-        />
-      )}
+      {/* 【v57/BugFix】长按 / 右键节点操作菜单已整体移除，无浮层、无遮罩。 */}
 
       {/* Filza 图标任务栏：sticky 于全局 TabBar 之上，仅工作区渲染。 */}
       <FMTaskBar

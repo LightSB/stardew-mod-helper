@@ -151,7 +151,7 @@ function touchEvent(type: string, touches: Array<{ clientX: number; clientY: num
   return event;
 }
 
-/** 【v50/T03】ⓘ 已移除：用例改走既有长按 500ms 路径。 */
+/** 【v57/BugFix】ⓘ 与长按菜单均已移除：helper 仅用于验证长按不弹面板。 */
 async function longPressRow(key: string): Promise<void> {
   vi.useFakeTimers();
   const row = document.querySelector(`[data-fm-key="${key}"]`)!;
@@ -272,26 +272,27 @@ describe('v47 · 点不动 / 手势健壮性', () => {
     expect(document.querySelector('.fm-import-modal')!.className).toContain('z-50');
   });
 
-  it('长按菜单遮罩点空白关闭', async () => {
+  it('【v57/BugFix】长按不弹菜单、无 z-50 遮罩，点空白不影响页面', async () => {
     vi.useFakeTimers();
     await render();
     const row = document.querySelector('[data-fm-key="m1::d1"]')!;
     await act(async () => { row.dispatchEvent(touchEvent('touchstart', [{ clientX: 15, clientY: 100 }])); });
     await act(async () => { vi.advanceTimersByTime(500); });
     await flush();
-    const mask = document.querySelector('[aria-label="操作 Docs"]')!.parentElement!;
-    expect(mask.className).toContain('z-50');
-    await click(mask);
+    expect(document.querySelector('[aria-label="操作 Docs"]')).toBeNull();
+    expect(document.querySelector('.fm-node-menu')).toBeNull();
+    await click(document.body);
     await flush();
     expect(document.querySelector('[aria-label="操作 Docs"]')).toBeNull();
     vi.useRealTimers();
   });
 
-  it('v50：ⓘ 已移除，长按 touch 只弹一次菜单', async () => {
+  it('【v57/BugFix】ⓘ 与长按菜单均已移除，长按 touch 不弹任何面板', async () => {
     await render();
     expect(document.querySelector('[aria-label^="信息 "]')).toBeNull();
     await longPressRow('m1::d1');
-    expect(document.querySelectorAll('[aria-label="操作 Docs"]').length).toBe(1);
+    expect(document.querySelectorAll('[aria-label="操作 Docs"]').length).toBe(0);
+    expect(document.querySelectorAll('[role="dialog"]').length).toBe(0);
   });
 
   it('勾选框 stopPropagation：勾选不打开文件夹', async () => {
@@ -304,13 +305,14 @@ describe('v47 · 点不动 / 手势健壮性', () => {
     expect(mocks.actions.fmToggleSelect).toHaveBeenCalledWith('m1::d1', true);
   });
 
-  it('disabled 按钮仍可点并给出 toast，不吞事件', async () => {
+  it('disabled 按钮仍可点并给出 toast，不吞事件（底栏粘贴已移除，改由压缩所选验证机制）', async () => {
     await render();
-    const paste = byLabel('粘贴到此处');
-    expect(paste.getAttribute('aria-disabled')).toBe('true');
-    await click(paste);
-    expect(mocks.actions.fmPaste).not.toHaveBeenCalled();
-    expect(pushToast).toHaveBeenCalledWith('请先复制或剪切文件夹，再进入目标目录', 'info');
+    expect(document.querySelector('.fm-task-bar [aria-label="粘贴到此处"]')).toBeNull();
+    const compress = byLabel('压缩所选');
+    expect(compress.getAttribute('aria-disabled')).toBe('true');
+    await click(compress);
+    expect(mocks.actions.fmCompress).not.toHaveBeenCalled();
+    expect(pushToast).toHaveBeenCalledWith('请先勾选要压缩的文件或文件夹', 'info');
   });
 
   it('更多操作内的「检查更新」派发真实检查事件', async () => {

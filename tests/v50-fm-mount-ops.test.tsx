@@ -163,27 +163,27 @@ afterEach(async () => {
 });
 
 describe('v50/T01 · 底栏 fixed 与层级', () => {
-  // 【v55/T02】常态栏新增「删除」：6 → 7 格；多选栏合并 toggle 后仍为 8 格。
-  it('常态 7 格与多选 8 格均 fixed z-30，与 TabBar bottom-0 z-40 不重叠', async () => {
+  // 【v56/BugFix】常态栏 5 格（去粘贴/删除）；多选栏 4 格（去复制/剪切/移动/删除）。
+  it('常态 5 格与多选 4 格均 fixed z-30，与 TabBar bottom-0 z-40 不重叠', async () => {
     await mount([makeMod('m1', { rootFolder: 'Desert', fileTree: [dir('d1', 'Docs')] })], true);
     const normal = document.querySelector('.fm-task-bar') as HTMLElement;
     expect(normal.className).toContain('fixed');
     expect(normal.className).toContain('z-30');
-    expect(normal.querySelectorAll('button')).toHaveLength(7);
+    expect(normal.querySelectorAll('button')).toHaveLength(5);
 
     await click(byLabel('选择'));
     const multi = document.querySelector('.fm-task-bar') as HTMLElement;
     expect(multi.className).toContain('fixed');
     expect(multi.className).toContain('z-30');
-    expect(multi.querySelectorAll('button')).toHaveLength(8);
+    expect(multi.querySelectorAll('button')).toHaveLength(4);
   });
 });
 
-describe('v50/T03 · ⓘ 移除后菜单仍可达', () => {
-  it('不存在信息按钮；长按与右键仍弹操作菜单', async () => {
+describe('v50/T03 · 【v57/BugFix】长按与右键菜单均已移除', () => {
+  it('不存在信息按钮；长按与右键均不弹操作面板', async () => {
     await mount([makeMod('m1', { rootFolder: 'Desert', fileTree: [dir('d1', 'Docs')] })], true);
     expect(document.querySelector('[aria-label^="信息 "]')).toBeNull();
-    // 手势只在进入模组后的浏览态启用（与 v46 一致）；虚拟根挂载点仍可右键。
+    // 手势只在进入模组后的浏览态启用（与 v46 一致）；虚拟根挂载点右键也不再弹菜单。
     await click(byLabel('进入文件夹 Desert'));
     const row = document.querySelector('[data-fm-key="m1::d1"]') as HTMLElement;
     expect(row).toBeTruthy();
@@ -193,30 +193,31 @@ describe('v50/T03 · ⓘ 移除后菜单仍可达', () => {
     await act(async () => { vi.advanceTimersByTime(500); });
     await act(async () => { await Promise.resolve(); });
     vi.useRealTimers();
-    expect(byLabel('操作 Docs')).toBeTruthy();
-    await click(byLabel('关闭操作菜单'));
+    expect(document.querySelector('[aria-label="操作 Docs"]')).toBeNull();
 
     await act(async () => {
       row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     });
-    expect(byLabel('操作 Docs')).toBeTruthy();
+    expect(document.querySelector('[aria-label="操作 Docs"]')).toBeNull();
+    expect(document.querySelector('[aria-label="关闭操作菜单"]')).toBeNull();
   });
 });
 
 describe('v50/T04 · 挂载点勾选与按钮态', () => {
-  it('勾选挂载点后 canCopy=true，复制/剪切/移动不出现禁用 toast', async () => {
+  it('底栏复制/剪切/移动已移除；挂载点操作能力保留在底层 action（长按菜单已移除）', async () => {
     await mount([makeMod('m1', { rootFolder: 'Desert', fileTree: [dir('d1', 'Docs')] })], true);
     await click(byLabel('选择'));
     await click(byLabel('勾选 Desert'));
     const bar = document.querySelector('.fm-task-bar') as HTMLElement;
+    // 【v56/v57/BugFix】底栏操作按钮不再渲染，长按菜单也已移除；仅底层 action 能力保留。
     for (const label of ['复制', '剪切', '移动']) {
-      const button = bar.querySelector(`[aria-label="${label}"]`) as HTMLButtonElement;
-      expect(button.getAttribute('aria-disabled')).toBe('false');
+      expect(bar.querySelector(`[aria-label="${label}"]`), `底栏不应有 ${label}`).toBeNull();
     }
 
+    // 底层 action 语义不变：挂载点复制/剪切仍写剪贴板，不出现禁用 toast。
     mocks.pushToast.mockClear();
-    await click(bar.querySelector('[aria-label="复制"]') as HTMLElement);
-    await click(bar.querySelector('[aria-label="剪切"]') as HTMLElement);
+    await act(async () => { captured.actions!.fmCopy([{ modId: 'm1', nodeId: null }]); });
+    await act(async () => { captured.actions!.fmCut([{ modId: 'm1', nodeId: null }]); });
     const hints = mocks.pushToast.mock.calls.map((call) => String(call[0]));
     for (const hint of ['请先勾选要复制的文件夹', '请先勾选要剪切的文件夹', '请先勾选要移动的文件夹']) {
       expect(hints).not.toContain(hint);

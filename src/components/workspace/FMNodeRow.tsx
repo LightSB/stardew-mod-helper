@@ -1,6 +1,7 @@
 /**
  * 【v47 / v50-T03】Filza 干净文件行（memo）：蓝色文件夹 SVG + 完整名称 + 真实右侧信息 + ›。
- * 【v50/T03】移除独立 ⓘ 按钮；菜单仍由长按与桌面右键两条既有路径触发，onInfo 仅保留可选 prop 不渲染。
+ * 【v57/BugFix】长按菜单整体移除：onLongPress 仅保留 prop 兼容（父级传 no-op），
+ * 桌面右键同样不再弹任何面板；onInfo 仅保留可选 prop 不渲染。
  * 勾选框的 touch/click 仍 stopPropagation，杜绝长按与打开双触发；
  * 勾选只回调父级写 fmSelectedNodeKeys，绝不触碰其余四套勾选。
  */
@@ -61,7 +62,7 @@ function FMNodeRowImpl({
       data-fm-key={key}
       aria-label={isDir ? `文件夹行 ${node.name}` : `文件行 ${node.name}`}
       onContextMenu={(event) => {
-        // 桌面端右键 = 长按等价入口，便于非触屏回归。
+        // 【v57/BugFix】右键不弹操作面板；preventDefault 仅抑制浏览器原生菜单，回调由父级 no-op 提供。
         event.preventDefault();
         onLongPress();
       }}

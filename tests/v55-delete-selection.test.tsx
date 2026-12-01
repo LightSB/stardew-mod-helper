@@ -85,7 +85,7 @@ describe('v55/T01 · classifyDeleteTargets 分类', () => {
   });
 });
 
-describe('v55/T02 · 底栏删除入口', () => {
+describe('v55/T02 · 底栏删除入口（v56 起移除）', () => {
   const baseProps = {
     clipboardCount: 0,
     canPaste: false,
@@ -98,20 +98,21 @@ describe('v55/T02 · 底栏删除入口', () => {
     onCompress: vi.fn(),
   };
 
-  it('常态栏与多选栏都渲染「删除」', async () => {
+  it('常态栏与多选栏都不再渲染「删除」（props 兼容壳保留）', async () => {
     await render(<FMTaskBar {...baseProps} multiSelectMode={false} canDelete onDelete={vi.fn()} />);
-    expect(byLabel('删除')).toBeTruthy();
+    expect(document.querySelector('[aria-label="删除"]')).toBeNull();
     await cleanup();
     await render(<FMTaskBar {...baseProps} multiSelectMode canDelete onDelete={vi.fn()} />);
-    expect(byLabel('删除')).toBeTruthy();
+    expect(document.querySelector('[aria-label="删除"]')).toBeNull();
   });
 
-  it('空勾选：删除仍可点，点击走 onDisabledHint（不静默吞）', async () => {
+  it('传入 canDelete/onDelete 不触发渲染，也不吞掉其它按钮的 hint 机制', async () => {
     const hint = vi.fn();
     const onDelete = vi.fn();
     await render(<FMTaskBar {...baseProps} multiSelectMode={false} canDelete={false} onDelete={onDelete} onDisabledHint={hint} />);
-    await click(byLabel('删除'));
-    expect(hint).toHaveBeenCalledWith('删除');
+    expect(document.querySelector('[aria-label="删除"]')).toBeNull();
+    await click(byLabel('压缩所选'));
+    expect(hint).toHaveBeenCalledWith('压缩所选');
     expect(onDelete).not.toHaveBeenCalled();
   });
 });

@@ -1,8 +1,11 @@
 /**
- * 【v47 / v55】Filza 式底部图标任务栏：工作区页面内 fixed，位于全局 TabBar 之上（z-30 < z-40）。
- * 常态承载：选择 / 排序 / 上传 / 打包所选 / 粘贴 / 压缩 / 删除（7 格）；
- * 多选态承载：全选⇄清空勾选（toggle 单按钮）/ 反选 / 复制 / 剪切 / 移动 / 压缩 / 删除 / 完成（8 格）。
- * 【v55/T02】两栏各加「删除」；全选 + 清空勾选合并为 toggle 单按钮，作用域镜像；
+ * 【v47 / v55 / v56】Filza 式底部图标任务栏：工作区页面内 fixed，位于全局 TabBar 之上（z-30 < z-40）。
+ * 【v56/BugFix】底部移除「复制 / 移动 / 剪切 / 粘贴 / 删除」五个操作入口：
+ * 常态承载：选择 / 排序 / 上传 / 打包所选 / 压缩所选（5 格）；
+ * 多选态承载：全选⇄清空勾选（toggle 单按钮）/ 反选 / 压缩 / 完成（4 格）；
+ *   未提供 onToggleSelectAll 时回退旧「全选 + 清空勾选」兼容格（5 格）。
+ * 注：这些操作在长按菜单 FMNodeMenu 中的入口完整保留，本文件只去底部渲染。
+ * 【v55/T02】全选 + 清空勾选合并为 toggle 单按钮，作用域镜像；
  * clear('all') 仍只在右上角 ⋯ 菜单，本栏 toggle 绝不接 clear('all')。
  * 【v48/T03】「更多操作」统一收口到 FMNavBar 右上角 ⋯；onMore 仅保留为可选弃用 prop。
  * 「打包所选」textContent 逐字不变；disabled 改为「可点 + 明确 toast」，杜绝静默点不动。
@@ -12,10 +15,7 @@
 import type { ReactElement } from 'react';
 import {
   CompressIcon,
-  DeleteIcon,
-  MoreIcon,
   PackIcon,
-  PasteIcon,
   SearchIcon,
   SelectIcon,
   SortIcon,
@@ -25,7 +25,7 @@ import {
 // 【v52/T02】底部搜索格已移除；SearchIcon 保留为弃用兼容 import（工程开启 noUnusedLocals）。
 void SearchIcon;
 
-/** 【v50/T01】常态 7 格与多选 8 格共用，杜绝两处定位漂移。 */
+/** 【v50/T01】常态 5 格与多选 4~5 格共用，杜绝两处定位漂移。 */
 const BAR_CLASS = 'fm-task-bar fixed z-30';
 
 export interface FMTaskBarProps {
@@ -41,9 +41,10 @@ export interface FMTaskBarProps {
   /** 【v48/T03】已弃用：FM 页面不再渲染底部「更多操作」，统一由 ⋯ 打开；保留可选避免外部调用编译失败。 */
   onMore?: () => void;
   onPack: () => void;
+  /** 【v56/BugFix】已弃用：底部粘贴格不再渲染，保留 prop 兼容旧调用点；长按菜单入口不变。 */
   onPaste: () => void;
   onCompress: () => void;
-  /** 【v55/T02】两栏删除入口；未传时不渲染（旧 mock 挂载零影响）。 */
+  /** 【v56/BugFix】已弃用：底部删除格不再渲染，保留 prop 兼容旧调用点；长按菜单入口不变。 */
   canDelete?: boolean;
   onDelete?: () => void;
   /** 【v55/T02】多选栏全选⇄清空 toggle；未提供时回退旧 onSelectAll/onClear 渲染。 */
@@ -54,6 +55,7 @@ export interface FMTaskBarProps {
   /** 【v47/T02】多选态旧项；未传时对应按钮不渲染。 */
   onSelectAll?: () => void;
   onInvert?: () => void;
+  /** 【v56/BugFix】已弃用：底部复制/剪切/移动格不再渲染，保留 prop 兼容旧调用点；长按菜单入口不变。 */
   onCopy?: () => void;
   onCut?: () => void;
   onMove?: () => void;
@@ -114,52 +116,21 @@ function TaskButton({
   );
 }
 
-/** 删除按钮：两栏共用；canDelete=false 时仍可点，交给 onDisabledHint 提示先勾选。 */
-function DeleteTaskButton({
-  canDelete = false,
-  onDelete,
-  onDisabledHint,
-}: Pick<FMTaskBarProps, 'canDelete' | 'onDelete' | 'onDisabledHint'>): ReactElement | null {
-  if (typeof onDelete !== 'function') {
-    return null;
-  }
-  return (
-    <TaskButton
-      label="删除"
-      onClick={onDelete}
-      disabled={!canDelete}
-      onDisabledHint={onDisabledHint}
-    >
-      <DeleteIcon className="h-5 w-5" />
-    </TaskButton>
-  );
-}
-
 export default function FMTaskBar({
-  clipboardCount,
   multiSelectMode,
-  canPaste,
   canCompress,
   onSelect,
   onSort,
   onUpload,
   onPack,
-  onPaste,
   onCompress,
-  canDelete = false,
-  onDelete,
   allSelected = false,
   canToggleSelectAll = true,
   onToggleSelectAll,
   onSelectAll = () => undefined,
   onInvert = () => undefined,
-  onCopy = () => undefined,
-  onCut = () => undefined,
-  onMove = () => undefined,
   onClear = () => undefined,
   onDone = () => undefined,
-  canCopy = false,
-  canMove = false,
   onDisabledHint,
 }: FMTaskBarProps): ReactElement {
   if (multiSelectMode) {
@@ -182,19 +153,9 @@ export default function FMTaskBar({
         <TaskButton label="反选" onClick={onInvert} onDisabledHint={onDisabledHint}>
           <SortIcon className="h-5 w-5" />
         </TaskButton>
-        <TaskButton label="复制" onClick={onCopy} disabled={!canCopy} onDisabledHint={onDisabledHint}>
-          <PasteIcon className="h-5 w-5" />
-        </TaskButton>
-        <TaskButton label="剪切" onClick={onCut} disabled={!canCopy} onDisabledHint={onDisabledHint}>
-          <PasteIcon className="h-5 w-5" />
-        </TaskButton>
-        <TaskButton label="移动" onClick={onMove} disabled={!canMove} onDisabledHint={onDisabledHint}>
-          <MoreIcon className="h-5 w-5" />
-        </TaskButton>
         <TaskButton label="压缩" onClick={onCompress} disabled={!canCompress} onDisabledHint={onDisabledHint}>
           <CompressIcon className="h-5 w-5" />
         </TaskButton>
-        <DeleteTaskButton canDelete={canDelete} onDelete={onDelete} onDisabledHint={onDisabledHint} />
         {typeof onToggleSelectAll !== 'function' && (
           <TaskButton label="清空勾选" onClick={onClear} onDisabledHint={onDisabledHint}>
             <SelectIcon className="h-5 w-5" />
@@ -222,15 +183,6 @@ export default function FMTaskBar({
         <PackIcon className="h-5 w-5" />
       </TaskButton>
       <TaskButton
-        label="粘贴到此处"
-        onClick={onPaste}
-        disabled={!canPaste}
-        badge={clipboardCount}
-        onDisabledHint={onDisabledHint}
-      >
-        <PasteIcon className="h-5 w-5" />
-      </TaskButton>
-      <TaskButton
         label="压缩所选"
         onClick={onCompress}
         disabled={!canCompress}
@@ -238,7 +190,6 @@ export default function FMTaskBar({
       >
         <CompressIcon className="h-5 w-5" />
       </TaskButton>
-      <DeleteTaskButton canDelete={canDelete} onDelete={onDelete} onDisabledHint={onDisabledHint} />
     </div>
   );
 }
