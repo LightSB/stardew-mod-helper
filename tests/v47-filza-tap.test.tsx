@@ -151,6 +151,16 @@ function touchEvent(type: string, touches: Array<{ clientX: number; clientY: num
   return event;
 }
 
+/** 【v50/T03】ⓘ 已移除：用例改走既有长按 500ms 路径。 */
+async function longPressRow(key: string): Promise<void> {
+  vi.useFakeTimers();
+  const row = document.querySelector(`[data-fm-key="${key}"]`)!;
+  await act(async () => { row.dispatchEvent(touchEvent('touchstart', [{ clientX: 15, clientY: 100 }])); });
+  await act(async () => { vi.advanceTimersByTime(500); });
+  await flush();
+  vi.useRealTimers();
+}
+
 function makeMod(): LocalMod {
   const d1: FSTreeNode = {
     nodeId: 'd1', name: 'Docs', kind: 'dir',
@@ -276,18 +286,11 @@ describe('v47 · 点不动 / 手势健壮性', () => {
     vi.useRealTimers();
   });
 
-  it('ⓘ touch 起手不触发长按；点击只弹一次菜单', async () => {
-    vi.useFakeTimers();
+  it('v50：ⓘ 已移除，长按 touch 只弹一次菜单', async () => {
     await render();
-    const info = byLabel('信息 Docs');
-    await act(async () => { info.dispatchEvent(touchEvent('touchstart', [{ clientX: 300, clientY: 100 }])); });
-    await act(async () => { vi.advanceTimersByTime(600); });
-    await flush();
-    expect(document.querySelector('[aria-label="操作 Docs"]')).toBeNull();
-    await click(info);
-    await flush();
+    expect(document.querySelector('[aria-label^="信息 "]')).toBeNull();
+    await longPressRow('m1::d1');
     expect(document.querySelectorAll('[aria-label="操作 Docs"]').length).toBe(1);
-    vi.useRealTimers();
   });
 
   it('勾选框 stopPropagation：勾选不打开文件夹', async () => {

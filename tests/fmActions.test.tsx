@@ -370,7 +370,7 @@ describe('v45 · 五套勾选隔离与压缩', () => {
     expect((call[0] as LocalMod[]).map((mod) => mod.rootFolder)).toEqual(['MyMod', 'Docs']);
     expect(call[3]).toEqual([true, false]);
     expect(mocks.downloadBlobFile).toHaveBeenCalledTimes(1);
-    expect(mocks.downloadBlobFile.mock.calls[0][1]).toBe('所选文件.zip');
+    expect(mocks.downloadBlobFile.mock.calls[0][1]).toBe('Mods.zip');
 
     // 用真实 packTreeToZip 重放捕获到的伪 mod 与逐 mod 标志，解压验证产物路径。
     const actual = await vi.importActual<typeof import('../src/services/zipService')>(

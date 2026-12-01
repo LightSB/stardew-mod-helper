@@ -4,6 +4,7 @@
  * 多选态承载：全选 / 反选 / 复制 / 剪切 / 移动 / 压缩 / 清空勾选 / 完成（8 格不变）。
  * 【v48/T03】「更多操作」统一收口到 FMNavBar 右上角 ⋯；onMore 仅保留为可选弃用 prop。
  * 「打包所选」textContent 逐字不变；disabled 改为「可点 + 明确 toast」，杜绝静默点不动。
+ * 【v50/T01】两副栏共用 BAR_CLASS：sticky → fixed，bottom 由 .fm-task-bar 统一声明，z-30 不变。
  */
 import type { ReactElement } from 'react';
 import {
@@ -16,6 +17,9 @@ import {
   SortIcon,
   UploadIcon,
 } from './FMIcons';
+
+/** 【v50/T01】常态 7 格与多选 8 格共用，杜绝两处定位漂移。 */
+const BAR_CLASS = 'fm-task-bar fixed z-30';
 
 export interface FMTaskBarProps {
   clipboardCount: number;
@@ -119,7 +123,7 @@ export default function FMTaskBar({
 }: FMTaskBarProps): ReactElement {
   if (multiSelectMode) {
     return (
-      <div className="fm-task-bar sticky z-30" aria-label="文件管理多选任务栏">
+      <div className={BAR_CLASS} aria-label="文件管理多选任务栏">
         <TaskButton label="全选" onClick={onSelectAll} onDisabledHint={onDisabledHint}>
           <SelectIcon className="h-5 w-5" />
         </TaskButton>
@@ -149,7 +153,7 @@ export default function FMTaskBar({
   }
 
   return (
-    <div className="fm-task-bar sticky z-30" aria-label="文件管理任务栏">
+    <div className={BAR_CLASS} aria-label="文件管理任务栏">
       <TaskButton label="选择" onClick={onSelect}>
         <SelectIcon className="h-5 w-5" />
       </TaskButton>

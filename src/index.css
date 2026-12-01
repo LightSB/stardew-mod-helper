@@ -188,7 +188,8 @@ html[data-font='custom'] body {
      StatusBar z-40 top-0(+safe) < NavBar / TaskBar z-30 < TabBar z-40 fixed bottom-0 < Portal 菜单/模态 z-50 fixed inset-0。
      遮罩层只在宿主渲染时存在（menuNode / importOpen / modal state），点击空白必须关闭。
      body 无 padding-top、StatusBar 无 blur（v42 红线）。
-     【v48】⋯ 统一菜单 Portal 到 body 后使用 z-50，且不加全屏遮罩；self 模式旧菜单层级保持 z-40 不动。 */
+     【v48】⋯ 统一菜单 Portal 到 body 后使用 z-50，且不加全屏遮罩；self 模式旧菜单层级保持 z-40 不动。
+     【v50/T01】TaskBar 由 sticky 改 fixed，bottom = 56px + safe-area，z-30 不变；TabBar z-40 fixed bottom-0 不变，两栏物理贴合；替换弹窗 z-[60] 高于 Portal z-50。 */
   /* ===== 【v46】Filza 式交互：导航 / 行 / 任务栏 / 双底栏层级 ===== */
   /* 顶部第二行 sticky：紧贴 StatusBar 之下，z-30 < StatusBar 的 z-40；无 blur。 */
   .fm-nav-bar {
@@ -210,9 +211,9 @@ html[data-font='custom'] body {
   .fm-folder-icon { @apply flex shrink-0 items-center justify-center; }
   .fm-list-section { @apply mt-2; }
 
-  /* 页面内任务栏：吸附于全局 TabBar（z-40 / 56px + 安全区）正上方，二者物理不重叠。 */
+  /* 页面内任务栏：【v50/T01】脱离滚动容器 fixed 贴底，吸附于全局 TabBar（z-40 / 56px + 安全区）正上方，二者物理不重叠。 */
   .fm-task-bar {
-    @apply sticky mx-auto mt-3 flex items-stretch gap-0.5 rounded-2xl border p-1.5;
+    @apply fixed inset-x-4 mx-auto flex max-w-2xl items-stretch gap-0.5 rounded-2xl border p-1.5;
     bottom: calc(56px + env(safe-area-inset-bottom));
     z-index: 30;
     border-color: var(--app-border);

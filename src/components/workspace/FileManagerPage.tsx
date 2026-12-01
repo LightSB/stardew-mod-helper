@@ -319,9 +319,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const selectedRefs = selectedKeys
     .map((key) => parseRefKey(key))
     .filter((ref): ref is NodeRef => ref !== null && mods.some((mod) => mod.id === ref.modId));
-  const copyableItems = selectedRefs
-    .filter((ref) => ref.nodeId !== null)
-    .map((ref) => ({ modId: ref.modId, nodeId: ref.nodeId as string }));
+  // 【v50/T04】勾选挂载点（nodeId===null）也可复制/剪切，整包语义由数据层处理。
+  const copyableItems = selectedRefs.map((ref) => ({ modId: ref.modId, nodeId: ref.nodeId }));
   /** 全选 / 反选范围：当前可见列表（虚拟根允许 modId::@root 勾选）。 */
   const visibleKeys = useMemo(() => children.map((node) => fromLegacyKey('node', refToKey(node.ref))), [children]);
 
@@ -459,7 +458,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
 
   const openMovePicker = (ref: NodeRef | null): void => {
     const source = ref ?? selectedRefs[0] ?? null;
-    if (!source || source.nodeId === null) {
+    // 【v50/T04】挂载点也可移动；取消 nodeId===null 的拒绝。
+    if (!source) {
       pushToast('请先勾选要移动的文件夹', 'error');
       return;
     }
@@ -588,13 +588,14 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       selection.enter('node');
       selection.toggle(nodeKey(node.ref), true);
     },
-    onCopy: node.ref.nodeId !== null && node.kind === 'dir'
-      ? () => actions.fmCopy([{ modId: node.ref.modId, nodeId: node.ref.nodeId as string }])
+    // 【v50/T04】复制/剪切/移动放开挂载点；改名/删除仍禁挂载点。
+    onCopy: node.kind === 'dir'
+      ? () => actions.fmCopy([{ modId: node.ref.modId, nodeId: node.ref.nodeId }])
       : undefined,
-    onCut: node.ref.nodeId !== null && node.kind === 'dir'
-      ? () => actions.fmCut([{ modId: node.ref.modId, nodeId: node.ref.nodeId as string }])
+    onCut: node.kind === 'dir'
+      ? () => actions.fmCut([{ modId: node.ref.modId, nodeId: node.ref.nodeId }])
       : undefined,
-    onMove: node.kind === 'dir' && !node.isMountPoint ? () => openMovePicker(node.ref) : undefined,
+    onMove: node.kind === 'dir' ? () => openMovePicker(node.ref) : undefined,
     onCompress: () => actions.fmCompress([node.ref]),
     onRename: !node.isMountPoint ? () => handleRename(node) : undefined,
     onDelete: !node.isMountPoint ? () => handleDelete(node) : undefined,
@@ -1029,7 +1030,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         onMove={() => openMovePicker(null)}
         onClear={() => selection.clear('node')}
         onDone={() => selection.exit('node')}
-        canCopy={copyableItems.length > 0}
+        canCopy={selectedRefs.length > 0}
         canMove={selectedRefs.length > 0}
         onDisabledHint={handleDisabledHint}
       />

@@ -1,0 +1,76 @@
+sequenceDiagram
+  autonumber
+  actor U as 用户
+  participant D as Json/ManifestEditDialog
+  participant E as TextFileEditor
+  participant S as useTextSearch
+  participant R as ReplaceInputDialog
+  participant A as writeTextFile / writeManifest
+
+  Note over D,A: ① 编辑器：搜索 → 替换弹窗 → 保存（v50）
+  U->>D: 点击 JSON / manifest 文件
+  D->>E: 注入 props（title / label / testid / hint / onSave）
+  E->>S: useTextSearch(text, textareaRef)
+  U->>E: 顶栏搜索框输入 "grass"
+  E->>S: setQuery → matches / countLabel "1 / 11"
+  U->>E: 底栏「下一个 / 上一个」
+  E->>S: move(±1)
+  S->>E: textarea.focus + setSelectionRange + revealMatch
+  U->>E: 底栏「替换 / 全部替换」
+  E->>E: blur 当前焦点（收起键盘）
+  E->>R: setReplaceMode('one'|'all') → fixed 居中弹窗 z-60
+  R->>R: replace-input 自动聚焦（居中不贴底）
+  U->>R: 输入替换词 → 点「确定」
+  R->>E: onConfirm(value)
+  E->>S: replaceOne / replaceAll(value) → nextText
+  E->>E: applyReplacement(nextText) → setText + 清 error
+  R-->>E: 关闭弹窗，底栏位置不变
+  U->>E: 顶栏「存储」（aria-label 仍为 保存文件/保存 manifest）
+  E->>A: onSave(nodeId, text)
+  A-->>E: {ok:true} → onCancel() 关闭
+  A-->>E: {ok:false} → 保留文本与错误提示
+
+  Note over U,A: ② 挂载点复制/剪切/移动（v50）
+  participant P as FileManagerPage
+  participant H as useAppState
+  participant DB as dbService
+  U->>P: 勾选挂载点 [BL] Desert → 点「复制」
+  P->>H: fmCopy([{modId:'m1', nodeId:null}])
+  H->>H: setFMClipboard 放宽过滤 → SET_FM_CLIPBOARD
+  H-->>U: toast「复制 1 项」（不再提示"请先勾选"）
+  U->>P: 进入目标目录 →「粘贴到此处」
+  P->>H: fmPaste({modId:'m2', nodeId:'d9'})
+  alt nodeId===null（挂载点）
+    H->>H: 取源 mod.fileTree 全体
+    H->>H: cloneSubtree 逐根克隆 + mountPointName 包一层
+  else 普通子项（零改动）
+    H->>H: findNode → cloneSubtree / 保留 nodeId(cut)
+  end
+  H->>DB: saveMods(目标 mod)
+  DB-->>H: ok → REPLACE_LOCAL_MODS
+  opt cut / move 且源为挂载点
+    H->>DB: deleteMod(源 modId)
+    H->>H: 清理 selectedPackIds + persistableSelection
+  end
+  H-->>U: toast「已粘贴 N 项」/「已移动 X」
+
+  Note over U,DB: ③ 多选态底栏 fixed（v50）
+  participant C as CSS(.fm-task-bar fixed)
+  participant T as TabBar(fixed z-40)
+  participant B as .fm-body
+  U->>B: 滚动长文件列表
+  B->>B: 列表在文档流内滚动
+  Note over C: bottom=calc(56px+safe)，脱离滚动容器恒定贴底
+  Note over T: bottom=0，z-40；TaskBar z-30，二者物理贴合不重叠
+  U->>C: 点「完成」→ 退出多选
+  C->>C: 同一 fixed 容器改渲染常态 7 格，位置不跳动
+
+  Note over U,DB: ④ ⓘ 移除后菜单可达（v50）
+  participant N as FMNodeRow
+  participant G as useFMGesture
+  participant M as FMNodeMenu
+  U->>N: 长按 500ms / 桌面右键
+  N->>G: onLongPress(node)
+  G->>M: setMenuNode(node) → Portal z-50
+  M-->>U: 7 项操作菜单（文案逐字不变）
+  Note over N: .fm-row-info 按钮已删除；onInfo prop 保留可选

@@ -52,6 +52,15 @@ async function click(element: Element): Promise<void> {
   await act(async () => { (element as HTMLElement).click(); });
 }
 
+/** 【v50/T02 §9 适配】先点底栏按钮打开居中替换弹窗，输入后由弹窗「确定」提交。 */
+async function replace(mode: 'one' | 'all', value: string): Promise<void> {
+  await click(byTestId(mode === 'one' ? 'replace-one' : 'replace-all'));
+  await change(byTestId('replace-input'), value);
+  const confirm = document.querySelector('[aria-label="确定替换"]');
+  expect(confirm, '替换弹窗确定按钮').not.toBeNull();
+  await click(confirm!);
+}
+
 function byTestId(id: string): HTMLElement {
   const element = document.querySelector(`[data-testid="${id}"]`);
   expect(element, `找不到 ${id}`).not.toBeNull();
@@ -89,22 +98,29 @@ describe('v32/R1 · iOS 聚焦不放大（编辑时才变大）', () => {
     expect(html).toContain('viewport-fit=cover');
   });
 
-  it('搜索/替换分两行、按钮为浅色圆角；testid 与 aria-label 保留，不遮挡底部按钮', async () => {
+  it('顶栏搜索 + 底栏替换按钮 + 居中替换弹窗；testid 与 aria-label 保留，不遮挡底部按钮', async () => {
     await render(React.createElement(JsonEditDialog, {
       title: 'config.json', nodeId: 'n1', initialText: 'alpha', onCancel: vi.fn(),
       onSave: vi.fn(async () => ({ ok: true as const })),
     }));
     const bar = byTestId('editor-search-bar');
-    expect(bar.className).toContain('space-y-2');
     expect(bar.className).not.toContain('fixed');
     expect(bar.className).not.toContain('sticky');
-    expect(bar.children).toHaveLength(2);
-    const firstRow = bar.children[0] as HTMLElement;
-    const secondRow = bar.children[1] as HTMLElement;
-    expect(firstRow.className).toContain('flex-wrap');
-    expect(secondRow.className).toContain('flex-wrap');
-    expect(byTestId('search-input').parentElement).toBe(firstRow);
-    expect(byTestId('replace-input').parentElement).toBe(secondRow);
+    expect(byTestId('search-input').parentElement).toBe(bar);
+
+    const toolbar = byTestId('editor-toolbar');
+    expect(toolbar.className).toContain('flex');
+    for (const id of ['search-prev', 'search-next', 'replace-one', 'replace-all']) {
+      expect(byTestId(id).closest('[data-testid="editor-toolbar"]')).toBe(toolbar);
+    }
+    await change(byTestId('search-input'), 'alpha');
+    await click(byTestId('replace-one'));
+    const replaceDialog = document.querySelector('[aria-label="输入替换内容"]') as HTMLElement;
+    expect(replaceDialog).toBeTruthy();
+    expect(replaceDialog.className).toContain('z-[60]');
+    expect(replaceDialog.className).toContain('items-center');
+    expect(replaceDialog.style.display).not.toBe('none');
+    expect(byTestId('replace-input').closest('[aria-label="输入替换内容"]')).toBe(replaceDialog);
 
     for (const id of ['search-prev', 'search-next']) {
       const button = byTestId(id);
@@ -154,16 +170,14 @@ describe('v32/R2 · 查找替换', () => {
     await change(byTestId('search-input'), 'ALPHA');
     expect(byTestId('search-count').textContent).toBe('0 / 3');
 
-    await change(byTestId('replace-input'), 'Omega');
-    await click(byTestId('replace-one'));
+    await replace('one', 'Omega');
     expect((byTestId(textareaId) as HTMLTextAreaElement).value).toBe('Omega alpha ALPHA');
     // 替换后自动定位到下一处剩余匹配。
     expect(byTestId('search-count').textContent).toBe('1 / 2');
 
     await click(byTestId('search-next'));
     expect(byTestId('search-count').textContent).toBe('2 / 2');
-    await change(byTestId('replace-input'), 'X');
-    await click(byTestId('replace-one'));
+    await replace('one', 'X');
     expect((byTestId(textareaId) as HTMLTextAreaElement).value).toBe('Omega alpha X');
   });
 
@@ -173,8 +187,7 @@ describe('v32/R2 · 查找替换', () => {
       onSave: vi.fn(async () => ({ ok: true as const })),
     }));
     await change(byTestId('search-input'), 'alpha');
-    await change(byTestId('replace-input'), 'beta');
-    await click(byTestId('replace-all'));
+    await replace('all', 'beta');
     expect((byTestId(textareaId) as HTMLTextAreaElement).value).toBe('beta beta beta\n下一行');
     expect(byTestId('search-count').textContent).toBe('无匹配');
   });
@@ -185,8 +198,7 @@ describe('v32/R2 · 查找替换', () => {
       onSave: vi.fn(async () => ({ ok: true as const })),
     }));
     await change(byTestId('search-input'), '[');
-    await change(byTestId('replace-input'), 'Q');
-    await click(byTestId('replace-all'));
+    await replace('all', 'Q');
     expect((byTestId('json-textarea') as HTMLTextAreaElement).value).toBe('aQb(cQb');
 
     await cleanup();
@@ -195,8 +207,7 @@ describe('v32/R2 · 查找替换', () => {
       onSave: vi.fn(async () => ({ ok: true as const })),
     }));
     await change(byTestId('search-input'), 'alpha');
-    await change(byTestId('replace-input'), 'alpha');
-    await click(byTestId('replace-all'));
+    await replace('all', 'alpha');
     expect((byTestId('json-textarea') as HTMLTextAreaElement).value).toBe('alpha alpha');
   });
 

@@ -1,13 +1,14 @@
 /**
- * 【v47】Filza 干净文件行（memo）：蓝色文件夹 SVG + 完整名称 + 真实右侧信息 + ⓘ + ›。
- * 勾选框与 ⓘ 的 touch/click 均 stopPropagation，杜绝长按与打开双触发；
+ * 【v47 / v50-T03】Filza 干净文件行（memo）：蓝色文件夹 SVG + 完整名称 + 真实右侧信息 + ›。
+ * 【v50/T03】移除独立 ⓘ 按钮；菜单仍由长按与桌面右键两条既有路径触发，onInfo 仅保留可选 prop 不渲染。
+ * 勾选框的 touch/click 仍 stopPropagation，杜绝长按与打开双触发；
  * 勾选只回调父级写 fmSelectedNodeKeys，绝不触碰其余四套勾选。
  */
 import { memo, type ReactElement } from 'react';
 import type { VirtualNode } from '../../types/workspace';
 import { formatDate, formatFileSize } from '../../utils/format';
 import { refToKey } from '../../utils/virtualFS';
-import { ChevronIcon, FileIcon, FolderIcon, InfoIcon } from './FMIcons';
+import { ChevronIcon, FileIcon, FolderIcon } from './FMIcons';
 
 export interface FMNodeRowProps {
   node: VirtualNode;
@@ -16,7 +17,8 @@ export interface FMNodeRowProps {
   onToggleSelect: (selected: boolean) => void;
   onOpen: () => void;
   onLongPress: () => void;
-  onInfo: () => void;
+  /** 【v50/T03】保留兼容：不再渲染按钮，菜单统一走 onLongPress / onContextMenu。 */
+  onInfo?: () => void;
 }
 
 /** 右侧真实可得信息：文件=大小，文件夹=项数，挂载点=addedAt 日期或「模组」。 */
@@ -42,7 +44,6 @@ function FMNodeRowImpl({
   onToggleSelect,
   onOpen,
   onLongPress,
-  onInfo,
 }: FMNodeRowProps): ReactElement {
   const isDir = node.kind === 'dir';
   // 与第五套勾选 / 手势共用同一 key 编码，杜绝两套实现漂移。
@@ -89,20 +90,6 @@ function FMNodeRowImpl({
         <span className="fm-row-meta shrink-0 whitespace-nowrap text-[11px] text-[var(--app-muted)]">
           {nodeMeta(node)}
         </span>
-      </button>
-      <button
-        type="button"
-        className="fm-row-info tap-target flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[var(--app-muted)]"
-        onTouchStart={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          // ⓘ 与长按共用菜单：阻断冒泡，避免手势层同时触发长按。
-          event.stopPropagation();
-          onInfo();
-        }}
-        aria-label={`信息 ${node.name}`}
-        title={`操作 ${node.name}`}
-      >
-        <InfoIcon className="h-5 w-5" />
       </button>
       <span aria-hidden="true" className="fm-row-chevron flex h-10 w-5 shrink-0 items-center justify-center text-[var(--app-muted)]">
         <ChevronIcon className="h-4 w-4" />

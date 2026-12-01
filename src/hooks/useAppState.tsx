@@ -279,6 +279,13 @@ function withUpdatedStats(mod: LocalMod, fileTree: FSTreeNode[]): LocalMod {
   return { ...mod, fileTree, fileCount: stats.fileCount, totalSize: stats.totalSize };
 }
 
+/** 【v50/T04】粘贴解析结果：mount=true 表示 nodeId===null 的整包挂载点，走独立分支。 */
+interface FMPasteEntry {
+  item: FMClipboardItem;
+  node: FSTreeNode;
+  mount: boolean;
+}
+
 function createInitialState(
   apiKey: string,
   history: HistoryEntry[],
@@ -1142,7 +1149,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const setFMClipboard = useCallback(
     (mode: 'copy' | 'cut', items: FMClipboardItem[]): void => {
       const safe = (Array.isArray(items) ? items : []).filter(
-        (item) => item && typeof item.modId === 'string' && typeof item.nodeId === 'string' && item.nodeId.length > 0,
+        (item) => item
+          && typeof item.modId === 'string' && item.modId.length > 0
+          // 【v50/T04】null = 整包挂载点，与原有非空 nodeId 子项路径并存。
+          && (item.nodeId === null || (typeof item.nodeId === 'string' && item.nodeId.length > 0)),
       );
       if (safe.length === 0) {
         pushToast('请先勾选要操作的项目', 'error');
@@ -1191,6 +1201,44 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     [pushToast],
   );
 
+  /**
+   * 【v50/T04】整包（挂载点）cut / move 的两阶段提交，与 commitFMMods 单事务分离：
+   * 先写目标成功再删源；写目标失败则零 dispatch、源保留；删源失败仅提示，不回滚已写目标。
+   */
+  const commitWholeModTransfer = useCallback(
+    async (savedMods: LocalMod[], sourceModIds: string[], clearClipboard: boolean): Promise<boolean> => {
+      try {
+        await dbService.saveMods(savedMods);
+      } catch {
+        pushToast('本地保存失败，刷新后可能丢失', 'info');
+        return false;
+      }
+      dispatch({ type: 'REPLACE_LOCAL_MODS', mods: savedMods });
+      dispatch({ type: 'CLEAR_FM_SELECTION' });
+      if (clearClipboard) {
+        dispatch({ type: 'SET_FM_CLIPBOARD', clipboard: null });
+      }
+      const deletedIds: string[] = [];
+      for (const id of sourceModIds) {
+        try {
+          await dbService.deleteMod(id);
+          deletedIds.push(id);
+        } catch {
+          pushToast('源模组删除失败，原模组仍在，可稍后重试', 'info');
+        }
+      }
+      if (deletedIds.length > 0) {
+        const remaining = stateRef.current.selectedPackIds.filter((id) => !deletedIds.includes(id));
+        for (const id of deletedIds) {
+          dispatch({ type: 'REMOVE_LOCAL_MOD', id });
+        }
+        void dbService.saveMeta('selectedPackIds', persistableSelection(remaining)).catch(() => undefined);
+      }
+      return true;
+    },
+    [pushToast],
+  );
+
   /** 移动：禁止移入自身子树；源树 delete + 目标树 insert，nodeId 原样保留。 */
   const fmMove = useCallback(
     async (source: NodeRef, targetDir: NodeRef): Promise<FMOpResult> => {
@@ -1199,7 +1247,42 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         return { ok: false, reason: 'SELF_SUBTREE', message: '不能将文件夹移动到自身或其子目录中' };
       }
       const sourceMod = mods.find((mod) => mod.id === source?.modId);
-      if (!sourceMod || source.nodeId === null) {
+      if (source.nodeId === null) {
+        // 【v50/T04】整包移动：以 mountPointName 包一层写入目标成功后才删源 mod。
+        if (!sourceMod) {
+          return { ok: false, reason: 'NOT_FOUND', message: '未找到要移动的文件夹' };
+        }
+        const targetMod = mods.find((mod) => mod.id === targetDir?.modId);
+        if (!targetMod) {
+          return { ok: false, reason: 'NOT_FOUND', message: '未找到目标文件夹' };
+        }
+        const parentId = targetDir.nodeId;
+        const targetTree = Array.isArray(targetMod.fileTree) ? targetMod.fileTree : [];
+        if (parentId !== null) {
+          const parent = fsTree.findNode(targetTree, parentId);
+          if (!parent || parent.kind !== 'dir') {
+            return { ok: false, reason: 'NOT_FOUND', message: '未找到目标文件夹' };
+          }
+        }
+        const siblings = parentId === null ? targetTree : (fsTree.findNode(targetTree, parentId)?.children ?? []);
+        const wrapper: FSTreeNode = {
+          nodeId: fsTree.makeNodeId(),
+          name: mountPointName(sourceMod),
+          kind: 'dir',
+          children: Array.isArray(sourceMod.fileTree) ? sourceMod.fileTree : [],
+          size: 0,
+        };
+        const finalName = uniqueName(siblings, wrapper.name);
+        const moving = finalName === wrapper.name ? wrapper : { ...wrapper, name: finalName };
+        const savedTarget = withUpdatedStats(targetMod, fsTree.insertNode(targetTree, parentId, moving));
+        const ok = await commitWholeModTransfer([savedTarget], [sourceMod.id], false);
+        if (!ok) {
+          return { ok: false, reason: 'SAVE_FAILED', message: '本地保存失败，刷新后可能丢失' };
+        }
+        pushToast(`已移动 ${finalName}`, 'success');
+        return { ok: true, count: 1 };
+      }
+      if (!sourceMod) {
         return { ok: false, reason: 'NOT_FOUND', message: '未找到要移动的文件夹' };
       }
       const node = fsTree.findNode(Array.isArray(sourceMod.fileTree) ? sourceMod.fileTree : [], source.nodeId);
@@ -1236,7 +1319,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       pushToast(`已移动 ${finalName}`, 'success');
       return { ok: true, count: 1 };
     },
-    [commitFMMods, pushToast],
+    [commitFMMods, commitWholeModTransfer, pushToast],
   );
 
   /** 粘贴：copy 整棵子树重生成 nodeId；cut 保留 nodeId；源已失效逐项跳过并 toast。 */
@@ -1259,19 +1342,40 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           return { ok: false, reason: 'NOT_FOUND', message: '未找到目标文件夹' };
         }
       }
+      // 【v50/T04】整包 cut 到自身 mod 会把目标一起删掉，直接拒绝（与 fmMove 同口径）。
+      if (clipboard.mode === 'cut'
+        && clipboard.items.some((item) => item?.nodeId === null && item.modId === targetMod.id)) {
+        return { ok: false, reason: 'SELF_SUBTREE', message: '不能将文件夹移动到自身或其子目录中' };
+      }
 
-      const valid: Array<{ item: FMClipboardItem; node: FSTreeNode }> = [];
+      const valid: FMPasteEntry[] = [];
       let skipped = 0;
       for (const item of clipboard.items) {
-        const sourceMod = mods.find((mod) => mod.id === item?.modId);
+        if (!item) {
+          skipped += 1;
+          continue;
+        }
+        const sourceMod = mods.find((mod) => mod.id === item.modId);
+        if (item.nodeId === null && sourceMod) {
+          // 【v50/T04】整包：以 mountPointName 统一包裹，copy / cut 均克隆全部根节点，避免共享源树引用。
+          const wrapper: FSTreeNode = {
+            nodeId: fsTree.makeNodeId(),
+            name: mountPointName(sourceMod),
+            kind: 'dir',
+            children: Array.isArray(sourceMod.fileTree) ? sourceMod.fileTree : [],
+            size: 0,
+          };
+          valid.push({ item, node: wrapper, mount: true });
+          continue;
+        }
         const sourceNode = sourceMod
-          ? fsTree.findNode(Array.isArray(sourceMod.fileTree) ? sourceMod.fileTree : [], item.nodeId)
+          ? fsTree.findNode(Array.isArray(sourceMod.fileTree) ? sourceMod.fileTree : [], item.nodeId as string)
           : null;
         if (!sourceMod || !sourceNode) {
           skipped += 1;
           continue;
         }
-        valid.push({ item, node: sourceNode });
+        valid.push({ item, node: sourceNode, mount: false });
       }
       // 【主理人拍板 #3】源被删：跳过该项并 toast，其余照常粘贴，不中断整体。
       if (skipped > 0) {
@@ -1283,7 +1387,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
       const sourceTrees = new Map<string, FSTreeNode[]>();
       if (clipboard.mode === 'cut') {
-        for (const { item } of valid) {
+        for (const { item, mount } of valid) {
+          if (mount || item.nodeId === null) {
+            continue; // 整包源 mod 在两阶段提交阶段整体删除，不在此删子节点。
+          }
           const sourceMod = mods.find((mod) => mod.id === item.modId);
           if (!sourceMod) {
             continue;
@@ -1294,21 +1401,37 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       }
 
       let workingTree = sourceTrees.get(targetMod.id) ?? targetTree;
-      for (const { node } of valid) {
-        const inserted = clipboard.mode === 'cut' ? node : fsTree.cloneSubtree(node);
+      for (const { node, mount } of valid) {
+        const inserted = mount || clipboard.mode !== 'cut' ? fsTree.cloneSubtree(node) : node;
         const siblings = parentId === null ? workingTree : (fsTree.findNode(workingTree, parentId)?.children ?? []);
         const finalName = uniqueName(siblings, node.name);
         workingTree = fsTree.insertNode(workingTree, parentId, finalName === inserted.name ? inserted : { ...inserted, name: finalName });
       }
 
+      const cutMountSources = clipboard.mode === 'cut'
+        ? Array.from(new Set(valid.filter((entry) => entry.mount).map((entry) => entry.item.modId)))
+        : [];
       const byId = new Map<string, LocalMod>();
       for (const [modId, tree] of sourceTrees) {
         const mod = mods.find((candidate) => candidate.id === modId);
-        if (mod) {
+        if (mod && !cutMountSources.includes(modId)) {
           byId.set(modId, withUpdatedStats(mod, tree));
         }
       }
-      byId.set(targetMod.id, withUpdatedStats(targetMod, workingTree));
+      const savedTarget = withUpdatedStats(targetMod, workingTree);
+      if (cutMountSources.length > 0) {
+        // 【v50/T04】整包 cut：先写目标成功再删源；混合剪切时其他源 mod 的新树同批落库。
+        const savedMods = Array.from(byId.values()).filter((mod) => mod.id !== targetMod.id);
+        savedMods.push(savedTarget);
+        const ok = await commitWholeModTransfer(savedMods, cutMountSources, true);
+        if (!ok) {
+          return { ok: false, reason: 'SAVE_FAILED', message: '本地保存失败，刷新后可能丢失' };
+        }
+        pushToast(`已粘贴 ${valid.length} 项`, 'success');
+        return { ok: true, count: valid.length };
+      }
+
+      byId.set(targetMod.id, savedTarget);
       const ok = await commitFMMods(Array.from(byId.values()), clipboard.mode === 'cut');
       if (!ok) {
         return { ok: false, reason: 'SAVE_FAILED', message: '本地保存失败，刷新后可能丢失' };
@@ -1316,7 +1439,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       pushToast(`已粘贴 ${valid.length} 项`, 'success');
       return { ok: true, count: valid.length };
     },
-    [commitFMMods, pushToast],
+    [commitFMMods, commitWholeModTransfer, pushToast],
   );
 
   /** 压缩：只解析被选中的 ref，包内文件夹名走 packTreeToZip 既有 -2 去重，流式不整包入内存。 */
@@ -1352,7 +1475,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const rawName = pseudoMods.length > 1 ? currentDir : (pseudoMods[0].rootFolder || currentDir);
       const zipName = String(rawName ?? '')
         .replace(/[<>:"/\\|?*\x00-\x1F\x7F]/g, '')
-        .trim() || '所选文件';
+        .trim() || 'Mods';
       const totalFiles = pseudoMods.reduce((sum, mod) => sum + fsTree.computeStats(mod.fileTree).fileCount, 0);
       dispatch({
         type: 'SET_PACK_PROGRESS',

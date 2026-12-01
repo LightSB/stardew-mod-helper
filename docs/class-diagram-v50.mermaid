@@ -1,0 +1,120 @@
+classDiagram
+  class TextFileEditor {
+    -text: string
+    -error: string
+    -saving: boolean
+    -replaceMode: ReplaceMode
+    -replacement: string
+    -textareaRef: RefObject
+    -search: TextSearchResult
+    +applyReplacement(next: string) void
+    +handleSave() Promise
+    +openReplace(mode) void
+    +closeReplace() void
+  }
+  class EditorHeader {
+    +cancelLabel: string
+    +saveLabel: string
+    +saving: boolean
+    +onCancel() void
+    +onSave() void
+  }
+  class EditorSearchField {
+    +query: string
+    +countLabel: string
+    +onQueryChange(v: string) void
+  }
+  class CodeEditorWithGutter {
+    +text: string
+    +textareaTestId: string
+    +ariaLabel: string
+    +lineNumbers: string
+    +syncScroll() void
+  }
+  class EditorToolBar {
+    +countLabel: string
+    +hasMatches: boolean
+    +onPrev() void
+    +onNext() void
+    +onReplace(mode) void
+  }
+  class ReplaceInputDialog {
+    +mode: ReplaceMode
+    +onConfirm(value: string) void
+    +onCancel() void
+  }
+  class useTextSearch {
+    +query: string
+    +matches: TextMatch[]
+    +count: number
+    +activeIndex: number
+    +countLabel: string
+    +setQuery(v) void
+    +move(direction) void
+    +replaceOne(value) string
+    +replaceAll(value) string
+  }
+  class JsonEditDialog {
+    +title: string
+    +nodeId: string
+    +initialText: string
+    +props: TextFileEditorProps
+  }
+  class ManifestEditDialog {
+    +title: string
+    +nodeId: string
+    +initialText: string
+    +props: TextFileEditorProps
+  }
+  class ReplaceMode {
+    <<enumeration>>
+    one
+    all
+    none
+  }
+  class FMTaskBar {
+    +BAR_CLASS: string
+    +multiSelectMode: boolean
+    +canCopy: boolean
+    +canCompress: boolean
+  }
+  class FMNodeRow {
+    +node: VirtualNode
+    +onInfo?: () => void
+    +onLongPress() void
+  }
+  class FMClipboardItem {
+    +modId: string
+    +nodeId: string | null
+  }
+  class useAppState {
+    +fmCopy(items: FMClipboardItem[]) void
+    +fmCut(items: FMClipboardItem[]) void
+    +fmMove(source, targetDir) Promise
+    +fmPaste(targetDir) Promise
+    +fmCompress(refs) Promise
+  }
+  class FileManagerPage {
+    +copyableItems: FMClipboardItem[]
+    +canCopy: boolean
+    +openMovePicker(ref) void
+  }
+
+  TextFileEditor *-- EditorHeader
+  TextFileEditor *-- EditorSearchField
+  TextFileEditor *-- CodeEditorWithGutter
+  TextFileEditor *-- EditorToolBar
+  TextFileEditor *-- ReplaceInputDialog
+  TextFileEditor --> useTextSearch : 复用，零改动
+  JsonEditDialog --> TextFileEditor : 薄包装
+  ManifestEditDialog --> TextFileEditor : 薄包装
+  EditorSearchField ..> useTextSearch : query / countLabel
+  EditorToolBar ..> useTextSearch : move / onReplace
+  ReplaceInputDialog ..> TextFileEditor : onConfirm(value)
+  CodeEditorWithGutter ..> useTextSearch : textareaRef 定位
+
+  FileManagerPage --> FMTaskBar : 两副互斥渲染
+  FileManagerPage --> FMNodeRow : onLongPress / onInfo(可选)
+  FileManagerPage --> useAppState : fmCopy / fmCut / fmMove / fmPaste
+  useAppState --> FMClipboardItem : nodeId 放宽为 null
+  FMTaskBar ..> FMClipboardItem : clipboardCount 只读

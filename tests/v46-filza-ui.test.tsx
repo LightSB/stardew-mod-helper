@@ -140,6 +140,16 @@ async function flush(): Promise<void> {
   await act(async () => { await Promise.resolve(); });
 }
 
+/** 【v50/T03】ⓘ 已移除：所有原信息按钮用例改走既有长按 500ms 菜单路径。 */
+async function longPressRow(key: string): Promise<void> {
+  vi.useFakeTimers();
+  const row = document.querySelector(`[data-fm-key="${key}"]`)!;
+  await act(async () => { row.dispatchEvent(touchEvent('touchstart', [{ clientX: 15, clientY: 100 }])); });
+  await act(async () => { vi.advanceTimersByTime(500); });
+  await flush();
+  vi.useRealTimers();
+}
+
 function fileNode(nodeId: string, name: string, mime: string, content: string): FSTreeNode {
   return { nodeId, name, kind: 'file', children: [], data: new Blob([content], { type: mime }), size: content.length, mime };
 }
@@ -233,7 +243,7 @@ describe('v46 · 干净文件行', () => {
     expect(folderRow!.querySelector('.fm-folder-icon')?.textContent).toBe(''); // 非 emoji
     expect(folderRow!.textContent).toContain('Docs');
     expect(folderRow!.textContent).toContain('0 项');                    // 文件夹=项数
-    expect(byLabel('信息 Docs')).toBeTruthy();                          // ⓘ
+    expect(document.querySelector('[aria-label="信息 Docs"]')).toBeNull(); // v50：ⓘ 已移除
     // 无行内 7 文字按钮（它们在菜单中）
     for (const label of ['复制 Docs', '剪切 Docs', '移动 Docs', '改名 Docs', '下载 Docs', '删除 Docs']) {
       expect(document.querySelector(`[aria-label="${label}"]`)).toBeNull();
@@ -250,7 +260,14 @@ describe('v46 · 干净文件行', () => {
     expect(row).toBeTruthy();
     expect(row!.textContent).toContain('manifest.json');
     expect(row!.textContent).toMatch(/\d+(\.\d+)?\s?(KB|B)/);
-    expect(byLabel('信息 manifest.json')).toBeTruthy();
+    expect(document.querySelector('[aria-label="信息 manifest.json"]')).toBeNull(); // v50：ⓘ 已移除
+  });
+
+  it('v50：ⓘ 移除后长按仍可达操作菜单', async () => {
+    await render();
+    expect(document.querySelector('[aria-label^="信息 "]')).toBeNull();
+    await longPressRow('m1::f1');
+    expect(document.querySelector('[aria-label="操作 manifest.json"]')).toBeTruthy();
   });
 });
 
@@ -302,10 +319,9 @@ describe('v46 · 长按 / ⓘ 菜单与 click 抑制', () => {
     vi.useRealTimers();
   });
 
-  it('ⓘ 弹同一菜单，文件节点含「下载」不含「移动 / 复制 / 剪切」', async () => {
+  it('长按弹同一菜单，文件节点含「下载」不含「移动 / 复制 / 剪切」', async () => {
     await render();
-    await click(byLabel('信息 manifest.json'));
-    await flush();
+    await longPressRow('m1::f1');
     expect(document.querySelector('[aria-label="操作 manifest.json"]')).toBeTruthy();
     expect(byLabel('下载 manifest.json')).toBeTruthy();
     expect(byLabel('压缩 manifest.json')).toBeTruthy();
@@ -467,8 +483,7 @@ describe('v46 · 任务栏入口与打包所选文案', () => {
 describe('v46 · 五套勾选严格隔离', () => {
   it('菜单「压缩」只把第五套 ref 交给 fmCompress，不碰其余四套', async () => {
     await render();
-    await click(byLabel('信息 manifest.json'));
-    await flush();
+    await longPressRow('m1::f1');
     mocks.actions.fmCompress.mockClear();
     await click(byLabel('压缩 manifest.json'));
     await flush();

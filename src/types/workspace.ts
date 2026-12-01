@@ -360,10 +360,10 @@ export interface VirtualNode {
   mod?: LocalMod;
 }
 
-/** 【v45】单一剪贴板的一项；modId + nodeId 唯一定位，nodeId 非空。 */
+/** 【v45 / v50】单一剪贴板的一项；modId + nodeId 唯一定位。nodeId 为 null 表示整包挂载点。 */
 export interface FMClipboardItem {
   modId: string;
-  nodeId: string;
+  nodeId: string | null;
 }
 
 /** 【v45】单一剪贴板；会话态，不持久化。copy 保留至清空/替换，cut 粘贴成功后清空。 */
