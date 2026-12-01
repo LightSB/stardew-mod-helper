@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useApp } from '../../hooks/useAppState';
 import { useRestoreScroll } from '../../hooks/useRestoreScroll';
-import type { LocalMod } from '../../types/workspace';
+import type { LocalMod, SortMode } from '../../types/workspace';
 import { folderBackground } from '../../utils/folderBackground';
 import { formatFileSize } from '../../utils/format';
 import {
@@ -23,6 +23,7 @@ import {
   searchLibraryByIds,
   type LibraryHit,
 } from '../../utils/librarySearch';
+import { compareModsBySort, compareNodesBySort } from '../../utils/librarySort';
 import EmptyState from '../ui/EmptyState';
 import FileTreeExplorer from './FileTreeExplorer';
 
@@ -32,10 +33,14 @@ interface LibrarySearchProps {
   embedded?: boolean;
   /** 【v45】嵌入时由 FM 接管「浏览模组」，实现关闭浏览回原位；不传则沿用 openFolder。 */
   onOpenMod?: (id: string) => void;
+  /** 【v52/T03】命中树排序模式；缺省 'name' 与旧 localeCompare 顺序逐字一致。 */
+  sort?: SortMode;
 }
 
 interface SearchTreeRowProps {
   node: FolderTreeNode;
+  /** 【v52/T03】命中树排序模式，递归透传。 */
+  sort: SortMode;
   /** 【v29】与本地库共用 6 档层级配色；根调用传 0。 */
   depth?: number;
   checkedModIds: ReadonlySet<string>;
@@ -121,11 +126,26 @@ function SearchModRow({ mod, depth, checked, onToggle, onOpen }: SearchModRowPro
 }
 
 /**
+ * 【v52/T03】命中树排序：'name' 沿用旧 modFolderLabel / 节点名 localeCompare 保证零回归；
+ * 其余三态复用既有比较器，末级仍以展示名打破平局。
+ */
+function compareSearchMods(a: LocalMod, b: LocalMod, sort: SortMode): number {
+  const byLabel = modFolderLabel(a).localeCompare(modFolderLabel(b), 'zh-CN');
+  return sort === 'name' ? byLabel : compareModsBySort(a, b, sort) || byLabel;
+}
+
+function compareSearchNodes(a: FolderTreeNode, b: FolderTreeNode, sort: SortMode): number {
+  const byLabel = a.name.localeCompare(b.name, 'zh-CN');
+  return sort === 'name' ? byLabel : compareNodesBySort(a, b, sort) || byLabel;
+}
+
+/**
  * 树节点行：叶子「模组文件夹」本身即模组节点（标题=rootFolder，点击进浏览）；
  * 非叶文件夹可折叠 + 子树三态打包勾选，其内部直属模组另起模组行。
  */
 function SearchTreeRow({
   node,
+  sort,
   depth = 0,
   checkedModIds,
   expanded,
@@ -138,10 +158,8 @@ function SearchTreeRow({
   const checkState = getFolderCheckStateByModIds(node, checkedModIds);
   const isOpen = expanded.has(node.key);
   const stats = subtreeStats(node);
-  const children = [...node.children].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
-  const mods = [...node.mods].sort((a, b) =>
-    modFolderLabel(a).localeCompare(modFolderLabel(b), 'zh-CN'),
-  );
+  const children = [...node.children].sort((a, b) => compareSearchNodes(a, b, sort));
+  const mods = [...node.mods].sort((a, b) => compareSearchMods(a, b, sort));
   const isLeafModFolder =
     node.key !== UNGROUPED_FOLDER_KEY && node.children.length === 0 && mods.length === 1;
 
@@ -219,6 +237,7 @@ function SearchTreeRow({
             <SearchTreeRow
               key={child.key}
               node={child}
+              sort={sort}
               depth={depth + 1}
               checkedModIds={checkedModIds}
               expanded={expanded}
@@ -245,7 +264,12 @@ function SearchTreeRow({
 }
 
 /** 分段②：模组库本地搜索 → 文件夹单元 → 勾选 / 浏览；纯本地实时过滤，零网络。 */
-export default function LibrarySearch({ onGoPack, embedded = false, onOpenMod }: LibrarySearchProps) {
+export default function LibrarySearch({
+  onGoPack,
+  embedded = false,
+  onOpenMod,
+  sort = 'name',
+}: LibrarySearchProps) {
   const { state, actions } = useApp();
 
   // 【v15/R1-d】搜索页位置独立存档；嵌入 FM 时由父页面统一控制滚动恢复。
@@ -292,32 +316,22 @@ export default function LibrarySearch({ onGoPack, embedded = false, onOpenMod }:
     return buildFolderTree(hitMods);
   }, [hits, state.localMods]);
 
+  // 【v52/T03】命中树顶层也要响应 sort；'name' 保持旧插入序（hits 顺序）逐字不变。
+  const rootNodes = useMemo(
+    () => (sort === 'name'
+      ? tree.roots
+      : [...tree.roots].sort((a, b) => compareSearchNodes(a, b, sort))),
+    [tree.roots, sort],
+  );
+
   const checkedModIds = useMemo(
     () => new Set<string>(state.selectedPackIds),
     [state.selectedPackIds],
   );
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set<string>());
-  const lastAutoSelectRef = useRef<string>('');
-  const selectByIds = actions.selectByIds;
 
-  // 【v25】仅当解析出的 ID 集合变化、且停止输入 250ms 后调用一次 selectByIds；
-  // 解析/匹配/ADD_SELECTED/持久化/toast 全部复用已有 action，避免逐字符输入重复弹窗。
-  useEffect(() => {
-    const currentQuery = state.librarySearch.query;
-    const signature = idQueryIds ? idQueryIds.join(',') : '';
-    if (signature.length === 0) {
-      lastAutoSelectRef.current = '';
-      return;
-    }
-    if (signature === lastAutoSelectRef.current) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      lastAutoSelectRef.current = signature;
-      selectByIds(currentQuery);
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [idQueryIds, state.librarySearch.query, selectByIds]);
+  // 【v52/T02】250ms 自动勾选 effect 已移除：粘贴 ID 只命中显示，不再写 selectedPackIds。
+  // selectByIds action / parseIdListQuery / searchLibraryByIds 命中链路全部保留为兼容壳。
 
   const toggleExpanded = (key: string): void => {
     setExpanded((previous) => {
@@ -341,7 +355,6 @@ export default function LibrarySearch({ onGoPack, embedded = false, onOpenMod }:
     return <FileTreeExplorer />;
   }
 
-  const rootNodes = tree.roots;
   const hasUngrouped = tree.ungrouped.subtreeModIds.length > 0;
   const totalCount = rootNodes.length + (hasUngrouped ? 1 : 0);
 
@@ -394,6 +407,7 @@ export default function LibrarySearch({ onGoPack, embedded = false, onOpenMod }:
               <SearchTreeRow
                 key={node.key}
                 node={node}
+                sort={sort}
                 depth={0}
                 checkedModIds={checkedModIds}
                 expanded={expanded}
@@ -406,6 +420,7 @@ export default function LibrarySearch({ onGoPack, embedded = false, onOpenMod }:
             {hasUngrouped && (
               <SearchTreeRow
                 node={tree.ungrouped}
+                sort={sort}
                 depth={0}
                 checkedModIds={checkedModIds}
                 expanded={expanded}

@@ -1,0 +1,120 @@
+sequenceDiagram
+  autonumber
+
+  %% ===== 统一声明（避免 rect 内声明参与者导致渲染歧义） =====
+  actor U as 用户
+  participant SB as FMSearchBar
+  participant P as FileManagerPage
+  participant A as useAppState
+  participant LS as LibrarySearch
+  participant TB as FMTaskBar / FM 更多菜单
+  participant L as librarySort
+  participant T as archiveTree
+  participant R as workspaceReducer
+  participant M as ⋯菜单 / DedupeReportPanel
+  participant D as DedupeReportPage
+  participant S as state.dedupeLog
+  participant PP as PackPanel
+  participant H as useAppState.packSelected
+  participant Z as packTreeToZip
+  participant DL as downloadBlobFile
+
+  %% ===== ① 搜索命中保留 / 自动勾选移除 / 顶部清空联动 =====
+  rect rgb(245,248,255)
+  Note over U,SB: 场景一：粘贴 ID 只命中显示，不再自动勾选；顶部「清空」同时清勾选
+  U->>SB: 粘贴 1915, 2400
+  SB->>P: onChange(query)
+  P->>A: setLibraryQuery(query)
+  A->>R: SET_LIBRARY_QUERY
+  A-->>LS: query 更新
+  LS->>LS: parseIdListQuery → searchLibraryByIds（命中显示）
+  LS-->>U: 命中树「①前置 / 3个子模组·51个文件·3.5MB」
+  Note over LS: v52：250ms 防抖 selectByIds effect 已移除
+  Note over LS: 树内「打包」勾选框保持未勾选，用户可手动点
+
+  U->>SB: 点「清空搜索」（aria-label 逐字不变）
+  SB->>A: onChange('')
+  SB->>P: onClear?.()
+  P->>P: if selectedPackIds.length > 0
+  P->>A: clearPackSelection()
+  A->>R: CLEAR_ALL_PACK_SELECT
+  A->>A: dbService.saveMeta('selectedPackIds', [])
+  A-->>U: toast「已清空 N 个勾选」
+  Note over R: selectedUpdateIds / folderTreeUi / fmSelectedNodeKeys 零触碰
+  end
+
+  %% ===== ② 排序真正生效（底部 + ⋯ 统一） =====
+  rect rgb(245,255,248)
+  Note over U,TB: 场景二：排序按钮与菜单切换产生真实顺序差异
+  U->>TB: 点「排序」或「排序切换」
+  TB->>P: onSort（同一 handleToggleSort）
+  P->>L: nextSortMode(sort) → status
+  P->>R: SET_LIBRARY_SORT
+  P->>P: pushToast('已切换排序：状态优先')
+  P->>L: decorateVirtualNodesForSort(children, mods, archiveIndex, archiveView)
+  alt 归档视图
+    L->>T: collectSubtreeModIds(index, node)
+    T-->>L: 子树真实 modId[]
+  else 兼容视图
+    L->>L: 取 node.mod / node.ref.modId
+  end
+  L->>L: sortStatusRank / sortFolderPath / sortModId
+  P->>L: [...nodes].sort(compareVirtualNodesBySort(_, _, 'status'))
+  L-->>P: kindOrder → statusRank → name
+  P-->>U: outdated 子树置顶 + toast 反馈（顺序可见变化）
+  Note over P: 搜索态把 sort 传给 LibrarySearch，命中树同步重排
+  end
+
+  %% ===== ③ 重复报告记事本式新页 =====
+  rect rgb(255,250,245)
+  Note over U,M: 场景三：⋯ 与常驻摘要卡统一打开全屏记事本
+  U->>M: 点「重复报告」/「展开重复报告」
+  M->>P: onOpenReportPage / onOpenReport
+  P->>P: setReportPageOpen(true)
+  P->>D: render(entries = state.dedupeLog)
+  D->>S: 按 batchId 分组（只读）
+  D-->>U: 全屏纸面：序号 / 分组 / 两侧路径分行 / 可滚动
+  alt 点「返回」或遮罩 / Escape
+    D->>P: onClose() → setReportPageOpen(false)
+    Note over S: dedupeLog 不清空
+  else 点「清空报告」
+    D->>P: onClearDedupe()
+    P->>S: CLEAR_DEDUPE_LOG
+    D->>P: onClose()
+  end
+  Note over M: 常驻卡「关闭」旧语义不变：直接 clearDedupeLog
+  Note over D: UploadZone 不传 onOpenReport，折叠卡行为零改
+  end
+
+  %% ===== ④ packSelected 带父目录 + 归档项数 =====
+  rect rgb(248,245,255)
+  Note over U,Z: 场景四：图二打包含前置父目录；图三项数显示真实值
+  U->>LS: 在「①前置」下勾选 ContentPatcher-1915
+  U->>LS: 点「去打包（已选 1）」
+  LS->>PP: onGoPack
+  PP->>H: packSelected()
+  H->>T: resolvePackRelativePath(mod)
+  T->>T: deriveSourcePath → '前置/ContentPatcher-1915/'
+  T->>T: 逐段 sanitize；__root__/缺失 → 回退 rootFolder
+  T-->>H: '前置/ContentPatcher-1915'
+  H->>Z: packTreeToZip(mods, cb, undefined, undefined, resolver)
+  Z->>Z: shouldWrap=true → 前缀 + 相对 fileTree 路径
+  Z->>Z: used map 以完整路径为键，-2 加到最后一段
+  Z-->>H: Blob（前置/ContentPatcher-1915/manifest.json ...）
+  H->>DL: downloadBlobFile(blob, buildPackFileName()='Mods.zip')
+  Note over H,Z: fmCompress 不传 resolver：v45 所见即所得与 Docs/a.txt 零改
+
+  U->>P: 进入归档目录「①前置」
+  P->>T: buildArchiveIndex(mods)
+  T->>T: 每个 ArchiveNode.childCount = children.length
+  T-->>P: 合成目录 [CP] xxx 的 childCount > 0
+  P->>P: toArchiveVirtualNode 注入 childCount
+  P-->>U: 行尾显示「N 项」而非「0 项」
+  end
+
+  %% ===== v52 实现回填（已落地，IS_PASS: YES） =====
+  %% 场景一：粘贴 ID 不再触发 selectByIds；清空加 length>0 守卫，其余四套勾选零触碰。
+  %% 场景二：底栏与 ⋯ 共用 handleToggleSort；命中树顶层在非 name 模式下同步重排。
+  %% 场景三：新页 role=dialog + fixed inset-0 + z-[60]；「返回」不清日志，「清空报告」清日志并关页。
+  %% 场景四：zip 产物形如 前置/ContentPatcher-1915/manifest.json；共享父级合并、同名末段 -2；fmCompress 零改。
+  %% 验证：基线 104/1052 → 交付 109/1080 全绿；A1~A9 逐条适配，清单外仅 2 处常态格数口径同步。

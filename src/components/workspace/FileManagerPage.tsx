@@ -6,11 +6,9 @@
  * 点击分派与 7 项操作文案逐字保留；五套勾选严格隔离——FM 只写 fmSelectedNodeKeys。
  */
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { APP_CONFIG } from '../../config';
 import { useApp } from '../../hooks/useAppState';
 import useFMGesture from '../../hooks/useFMGesture';
 import useUnifiedSelection from '../../hooks/useUnifiedSelection';
-import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { useRestoreScroll } from '../../hooks/useRestoreScroll';
 import { useToast } from '../../hooks/useToast';
 import type { ExportFormat } from '../../services/exportService';
@@ -60,7 +58,9 @@ import {
 import {
   compareNodesBySort,
   compareVirtualNodesBySort,
+  decorateVirtualNodesForSort,
   nextSortMode,
+  SORT_LABELS,
 } from '../../utils/librarySort';
 import { collectOutdatedModIds } from '../../utils/outdatedMods';
 import {
@@ -74,6 +74,7 @@ import EmptyState from '../ui/EmptyState';
 import Portal from '../ui/Portal';
 import BatchSuffixDialog from './BatchSuffixDialog';
 import Breadcrumb from './Breadcrumb';
+import DedupeReportPage from './DedupeReportPage';
 import DedupeReportPanel from './DedupeReportPanel';
 import FMClipboardBar from './FMClipboardBar';
 import FMImportDialog from './FMImportDialog';
@@ -84,7 +85,6 @@ import FMSearchBar from './FMSearchBar';
 import FMTaskBar from './FMTaskBar';
 import FMMoreMenu from './FMMoreMenu';
 import FolderTreeNodeRow from './FolderTreeNodeRow';
-import IdAutoSelect from './IdAutoSelect';
 import ImagePreviewDialog from './ImagePreviewDialog';
 import JsonEditDialog from './JsonEditDialog';
 import LibrarySearch from './LibrarySearch';
@@ -177,6 +177,8 @@ function toArchiveVirtualNode(node: ArchiveNode): VirtualNode {
     navRef: node.navRef,
     isSynthetic: node.isSynthetic,
     archivePath: node.archivePath,
+    // 【v52/T03】归档视图真实直接子项数；FMNodeRow 优先读它，compat 视图不受影响。
+    ...(typeof node.childCount === 'number' ? { childCount: node.childCount } : {}),
   };
 }
 
@@ -265,7 +267,9 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     const list = archiveView && archiveIndex
       ? listArchiveChildren(archiveIndex, currentArchivePath ? [currentArchivePath] : []).map(toArchiveVirtualNode)
       : listVirtualChildren(path, mods);
-    return [...list].sort((a, b) => compareVirtualNodesBySort(a, b, sort));
+    // 【v52/T03】渲染派生排序键（浅拷贝，不写 state）；缺键/老夹具由比较器回退名称排序。
+    const decorated = decorateVirtualNodesForSort(list, mods, archiveIndex, archiveView);
+    return [...decorated].sort((a, b) => compareVirtualNodesBySort(a, b, sort));
   }, [archiveView, archiveIndex, currentArchivePath, path, mods, sort]);
   const crumbNames = useMemo(
     () => (archiveView
@@ -318,7 +322,9 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const [moveSource, setMoveSource] = useState<NodeRef | null>(null);
   const [movePickerOpen, setMovePickerOpen] = useState(false);
   const [folderCheckOpen, setFolderCheckOpen] = useState(false);
-  const [showIds, setShowIds] = useLocalStorage<boolean>(APP_CONFIG.storageKeys.showIds, false);
+  // 【v52/T02】按 ID 勾选卡片与 showIds 局部态已移除；存储键常量保留兼容。
+  // 【v52/T04】重复报告全屏页唯一真值（会话态，不持久化）。
+  const [reportPageOpen, setReportPageOpen] = useState(false);
   const [exportFormat, setExportFormat] = useState<ExportFormat>('md');
   const [batchSuffixOpen, setBatchSuffixOpen] = useState(false);
   const [batchScope, setBatchScope] = useState<'all' | 'selected'>('all');
@@ -340,6 +346,23 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const handleCheckUpdate = (): void => {
     pushToast('正在检查更新…', 'info');
     window.dispatchEvent(new CustomEvent('sdmh:check-update'));
+  };
+
+  /**
+   * 【v52/T03】底栏「排序」与 ⋯「排序切换」共用的唯一入口：
+   * 一次 dispatch + 可见 toast；文案取 SORT_LABELS 唯一来源。
+   */
+  const handleToggleSort = (): void => {
+    const next = nextSortMode(sort);
+    actions.setLibrarySort(next);
+    pushToast(`已切换排序：${SORT_LABELS[next]}`, 'info');
+  };
+
+  /** 【v52/T02】顶部「清空」仅在打包勾选非 0 时联动清空，避免空勾选噪音（Q8）。 */
+  const handleSearchClear = (): void => {
+    if (state.selectedPackIds.length > 0) {
+      actions.clearPackSelection();
+    }
   };
 
   /* ===== 既有功能入口所需派生数据（与 LocalModLibrary 同口径） ===== */
@@ -771,9 +794,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         anchorRef={moreBtnRef}
         sort={sort}
         exportFormat={exportFormat}
-        showIds={showIds}
-        onToggleSort={() => actions.setLibrarySort(nextSortMode(sort))}
-        onToggleIds={() => setShowIds((value) => !value)}
+        onToggleSort={handleToggleSort}
         onExportFormatChange={setExportFormat}
         onExport={(format) => actions.exportLibrary(format)}
         onClear={() => actions.clearLocalLibrary()}
@@ -788,6 +809,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         onCollapseAll={() => actions.setFolderExpandMode('none')}
         dedupeEntries={state.dedupeLog ?? []}
         onClearDedupe={actions.clearDedupeLog}
+        onOpenReportPage={() => setReportPageOpen(true)}
         onCheckAll={doCheckAll}
         onCheckSelected={doCheckSelected}
         checkedFolderCount={checkedKeys.size}
@@ -813,14 +835,10 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           onChange={(value) => actions.setLibraryQuery(value)}
           expanded={searchExpanded}
           onToggle={() => setSearchExpanded((value) => !value)}
+          onClear={handleSearchClear}
         />
 
-        {/* 【v47/T03】按 ID 勾选跟随 showIds，仅在搜索面板展开时显示；多 ID 勾选口径逐字不变。 */}
-        {searchExpanded && showIds && (
-          <div className="mt-2">
-            <IdAutoSelect />
-          </div>
-        )}
+        {/* 【v52/T02】按 ID 勾选卡片已停止渲染；IdAutoSelect 文件与 action 保留为兼容壳。 */}
 
         <ProgressBar progress={state.packProgress} />
 
@@ -832,7 +850,11 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         )}
         {Array.isArray(state.dedupeLog) && state.dedupeLog.length > 0 && (
           <div className="mt-2" aria-label="重复报告常驻区">
-            <DedupeReportPanel entries={state.dedupeLog} onClose={actions.clearDedupeLog} />
+            <DedupeReportPanel
+              entries={state.dedupeLog}
+              onClose={actions.clearDedupeLog}
+              onOpenReport={() => setReportPageOpen(true)}
+            />
           </div>
         )}
 
@@ -857,6 +879,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           <>
             <LibrarySearch
               embedded
+              sort={sort}
               onGoPack={onGoPack}
               onOpenMod={(id) => {
                 // 【v51】归档视图下进入该模组 sourcePath；旧挂载点视图逐字不变。
@@ -940,6 +963,15 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           {updateCount > 0 ? ` · 待更新 ${updateCount}` : ''}
         </p>
       </div>
+
+      {/* 【v52/T04】唯一全屏记事本实例：常驻卡与 ⋯ 菜单两入口共用同一开关。 */}
+      {reportPageOpen && (
+        <DedupeReportPage
+          entries={state.dedupeLog ?? []}
+          onClose={() => setReportPageOpen(false)}
+          onClearDedupe={actions.clearDedupeLog}
+        />
+      )}
 
       {/* ===== 复用既有弹窗：唯一写入口 writeManifest / writeTextFile ===== */}
       {manifestEdit && (
@@ -1146,7 +1178,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
             selection.enter('node');
           }
         }}
-        onSort={() => actions.setLibrarySort(nextSortMode(sort))}
+        onSort={handleToggleSort}
         onSearch={() => setSearchExpanded(true)}
         onUpload={() => setImportOpen(true)}
         onPack={onGoPack}

@@ -679,13 +679,24 @@ export function buildPackFileName(_now: Date = new Date()): string {
  * 目录 → `Docs/a.txt`，单文件 → `a.txt`；顶层同名仍走 -2 去重。
  * 【P3】可选 modWrapFlags 按伪 mod 逐项指定是否包裹 rootFolder，用于同一次压缩混合勾选
  * 挂载点与子目录的场景；未传或某项非 boolean 时回落到 wrapRootFolder，既有调用零变化。
+ * 【v52/T05】新增可选第 5 参 pathResolver：仅 packSelected 传入完整父链前缀；
+ * 前 4 参与默认值全部冻结，缺省时逐字旧产物（fmCompress / Mods.zip 零改）。
  */
 export async function packTreeToZip(
   mods: LocalMod[],
   onProgress?: ProgressCallback,
   wrapRootFolder = true,
   modWrapFlags?: boolean[],
+  pathResolver?: (mod: LocalMod) => string,
 ): Promise<Blob> {
+  /** -2 后缀只加到最后一段，保留「前置/SomeMod-2」而非「前置-2/SomeMod」。 */
+  const withSuffix = (path: string, suffix: number): string => {
+    const parts = path.split('/');
+    const last = parts[parts.length - 1] ?? path;
+    parts[parts.length - 1] = `${last}-${suffix}`;
+    return parts.join('/');
+  };
+
   const used = new Map<string, number>();
   const items: ZipWriteItem[] = [];
   const list = Array.isArray(mods) ? mods : [];
@@ -701,15 +712,21 @@ export async function packTreeToZip(
     const shouldWrap = Array.isArray(modWrapFlags) && typeof modWrapFlags[modIndex] === 'boolean'
       ? modWrapFlags[modIndex]
       : wrapRootFolder;
-    const baseFolder = resolveModFolderName(mod);
+    // 第 5 参未提供时逐字沿用旧口径；提供时取完整父链前缀（逐段净化由 resolver 保证）。
+    const resolved = typeof pathResolver === 'function' ? pathResolver(mod) : '';
+    const baseFolder = typeof resolved === 'string' && resolved.length > 0
+      ? resolved
+      : resolveModFolderName(mod);
     let folder = baseFolder;
     let suffix = used.get(baseFolder) ?? 1;
     while (used.has(folder)) {
       suffix += 1;
-      folder = `${baseFolder}-${suffix}`;
+      folder = withSuffix(baseFolder, suffix);
     }
     used.set(baseFolder, suffix);
     used.set(folder, suffix);
+    // 不套 rootFolder 时仅用最后一段做顶层节点名，避免把 '/' 写进文件名。
+    const topName = folder.includes('/') ? (folder.split('/').pop() ?? folder) : folder;
 
     const walk = (nodes: FSTreeNode[], prefix: string, topOverride?: string): void => {
       for (let index = 0; index < nodes.length; index += 1) {
@@ -735,7 +752,7 @@ export async function packTreeToZip(
         });
       }
     };
-    walk(mod.fileTree, '', shouldWrap ? undefined : folder);
+    walk(mod.fileTree, '', shouldWrap ? undefined : topName);
   }
 
   const blob = await writeZip(items);

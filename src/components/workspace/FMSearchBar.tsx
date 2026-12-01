@@ -11,6 +11,8 @@ export interface FMSearchBarProps {
   onChange: (value: string) => void;
   expanded?: boolean;
   onToggle?: () => void;
+  /** 【v52/T02】顶部「清空」的附加副作用；文案 / aria-label / 显示条件逐字不变。 */
+  onClear?: () => void;
 }
 
 export default function FMSearchBar({
@@ -18,6 +20,7 @@ export default function FMSearchBar({
   onChange,
   expanded = true,
   onToggle,
+  onClear,
 }: FMSearchBarProps): ReactElement {
   return (
     <div className="fm-search-bar" aria-label="文件管理搜索">
@@ -49,7 +52,10 @@ export default function FMSearchBar({
             type="button"
             className="secondary-btn shrink-0 text-xs"
             aria-label="清空搜索"
-            onClick={() => onChange('')}
+            onClick={() => {
+              onChange('');
+              onClear?.();
+            }}
           >
             清空
           </button>

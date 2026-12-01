@@ -29,6 +29,8 @@ export interface ArchiveNode {
   source?: FSTreeNode;
   /** 直接子节点；归档文件的 children 恒为空数组。 */
   children: ArchiveNode[];
+  /** 【v52】直接子项数 = children.length；buildArchiveIndex 返回前统一回填。 */
+  childCount?: number;
   size: number;
   mime?: string;
 }
@@ -289,6 +291,12 @@ export function buildArchiveIndex(mods: LocalMod[]): ArchiveIndex {
     walk(Array.isArray(mod.fileTree) ? mod.fileTree : [], parent, accumulated);
   }
 
+  // 【v52/T01】返回前一次性回填直接子项数：仅改刚构造的节点，绝不改入参 mods / fileTree。
+  // 口径与 compat 视图 source.children.length 完全同义；不做递归文件计数。
+  byPath.forEach((node) => {
+    node.childCount = Array.isArray(node.children) ? node.children.length : 0;
+  });
+
   return {
     roots,
     byPath,
@@ -402,4 +410,60 @@ export function collectArchiveFiles(mods: LocalMod[], archivePaths: string[]): F
     }
   }
   return result;
+}
+
+/**
+ * 【v52/T01】收集归档节点子树内的真实模组 id（去重，返回顺序即 DFS 顺序）。
+ * 合成目录自身 ref.modId === '__archive__' 不计入，但其下真实文件节点的 modId 照常收集；
+ * index 用于取回规范化节点（虚拟视图传来的节点可能只有 archivePath）。
+ * 纯函数：不读 Blob、不改入参、不改树。
+ */
+export function collectSubtreeModIds(
+  index: ArchiveIndex | null | undefined,
+  node: ArchiveNode | null | undefined,
+): string[] {
+  if (!node || typeof node !== 'object') {
+    return [];
+  }
+  const canonical = index?.byPath?.get(node.archivePath) ?? node;
+  const found = new Set<string>();
+  const walk = (current: ArchiveNode): void => {
+    if (!current || typeof current !== 'object') {
+      return;
+    }
+    const modId = current.ref?.modId;
+    if (typeof modId === 'string' && modId.length > 0 && modId !== ARCHIVE_MOD_ID) {
+      found.add(modId);
+    }
+    for (const child of Array.isArray(current.children) ? current.children : []) {
+      walk(child);
+    }
+  };
+  walk(canonical);
+  return Array.from(found);
+}
+
+/**
+ * 【v52/T01】packSelected 的包内前缀：逐段净化的 deriveSourcePath(mod)（含「前置」父链）。
+ *
+ * 路径公式（唯一来源）：有 sourcePath 且归一后非空 → 用它；sourcePath 缺失或 '__root__'
+ * → 回退 rootFolder（Q5/Q6），绝不尝试 groupPath 猜测，逐字保留老产物。
+ * 每段单独调用与 zipService.sanitizeFileName 同规则的净化，中文段名逐字保留。
+ * 纯函数：不读 Blob、不改入参。
+ */
+export function resolvePackRelativePath(mod: LocalMod | null | undefined): string {
+  if (!mod || typeof mod !== 'object') {
+    return 'mod';
+  }
+  const hasSourcePath = typeof mod.sourcePath === 'string' && mod.sourcePath.length > 0;
+  const derived = hasSourcePath ? deriveSourcePath(mod) : '';
+  const raw = derived.length > 0
+    ? derived
+    : splitSegments(mod.rootFolder).join('/')
+      || sanitizeTopName(typeof mod.name === 'string' ? mod.name : '', '')
+      || `mod-${mod.id}`;
+  const segments = splitSegments(raw)
+    .map((segment) => sanitizeTopName(segment, ''))
+    .filter((segment) => segment.length > 0);
+  return segments.length > 0 ? segments.join('/') : `mod-${mod.id}`;
 }

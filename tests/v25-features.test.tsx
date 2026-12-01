@@ -248,7 +248,8 @@ describe('v25/R2 · 空态插画已彻底下线', () => {
 });
 
 describe('v25/R3 · 库搜索粘贴 ID 自动选中', () => {
-  it('粘贴多个 ID 后自动 selectByIds 一次，且只展示命中模组', async () => {
+  // 【v52/A7】粘贴 ID 只命中显示，不再调用 selectByIds 自动勾选。
+  it('粘贴多个 ID 后不自动 selectByIds，且只展示命中模组', async () => {
     mocks.state.localMods = [
       makeMod('m1', 1915, 'Alpha'),
       makeMod('m2', 2400, 'Beta'),
@@ -258,8 +259,7 @@ describe('v25/R3 · 库搜索粘贴 ID 自动选中', () => {
     await typeInto(byLabel('搜索模组库') as HTMLInputElement, '1915, 2400');
     expect(mocks.state.librarySearch.query).toBe('1915, 2400');
     await wait(320);
-    expect(mocks.actions.selectByIds).toHaveBeenCalledTimes(1);
-    expect(mocks.actions.selectByIds).toHaveBeenCalledWith('1915, 2400');
+    expect(mocks.actions.selectByIds).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain('Alpha');
     expect(document.body.textContent).toContain('Beta');
     expect(document.body.textContent).not.toContain('Gamma');
@@ -278,7 +278,8 @@ describe('v25/R3 · 库搜索粘贴 ID 自动选中', () => {
     expect(document.body.textContent).not.toContain('Beta');
   });
 
-  it('逐字符输入同一 ID 集合只触发一次（防抖去重）', async () => {
+  // 【v52/A7】逐字符输入全程不触发 selectByIds，命中树只展示一次。
+  it('逐字符输入同一 ID 集合全程不触发 selectByIds', async () => {
     mocks.state.localMods = [
       makeMod('m1', 1915, 'Alpha'),
       makeMod('m2', 2400, 'Beta'),
@@ -289,7 +290,8 @@ describe('v25/R3 · 库搜索粘贴 ID 自动选中', () => {
     await typeInto(input, '1915,');
     await typeInto(input, '1915,2400');
     await wait(320);
-    expect(mocks.actions.selectByIds).toHaveBeenCalledTimes(1);
-    expect(mocks.actions.selectByIds).toHaveBeenCalledWith('1915,2400');
+    expect(mocks.actions.selectByIds).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('Alpha');
+    expect(document.body.textContent).toContain('Beta');
   });
 });

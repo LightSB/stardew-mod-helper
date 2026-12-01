@@ -182,20 +182,21 @@ describe('QA 边界 · parseIdListQuery 纯函数', () => {
   });
 });
 
-describe('QA 边界 · LibrarySearch 自动选中', () => {
-  it('真·逐字符输入 "1915,2400" 仅触发一次 selectByIds', async () => {
+describe('QA 边界 · LibrarySearch 自动选中（v52/A8：副作用已移除）', () => {
+  // 【v52/A8】逐字符输入全程不触发 selectByIds，命中树保持稳定展示。
+  it('真·逐字符输入 "1915,2400" 全程不触发 selectByIds', async () => {
     mocks.state.localMods = [makeMod('m1', 1915, 'Alpha'), makeMod('m2', 2400, 'Beta')];
     await render(React.createElement(LibrarySearch, { onGoPack: vi.fn() }));
     const input = byLabel('搜索模组库') as HTMLInputElement;
     let value = '';
-    // 逐字符输入，中途不等待 250ms：任何「每次输入都触发」的实现都会 >1 次。
     for (const ch of '1915,2400') {
       value += ch;
       await typeInto(input, value);
     }
     await wait(320);
-    expect(mocks.actions.selectByIds).toHaveBeenCalledTimes(1);
-    expect(mocks.actions.selectByIds).toHaveBeenCalledWith('1915,2400');
+    expect(mocks.actions.selectByIds).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('Alpha');
+    expect(document.body.textContent).toContain('Beta');
   });
 
   it('普通关键词 / 单个纯数字均不触发 selectByIds、不弹 toast', async () => {

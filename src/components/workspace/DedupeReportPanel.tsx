@@ -4,6 +4,8 @@ import { DUPE_KIND_LABELS, type DedupeLogEntry } from '../../types/dedupeLog';
 interface DedupeReportPanelProps {
   entries: DedupeLogEntry[];
   onClose: () => void;
+  /** 【v52/T04】传值时「展开重复报告」改为打开全屏新页；未传（UploadZone）旧行为逐字不变。 */
+  onOpenReport?: () => void;
 }
 
 /**
@@ -13,6 +15,7 @@ interface DedupeReportPanelProps {
 export default function DedupeReportPanel({
   entries,
   onClose,
+  onOpenReport,
 }: DedupeReportPanelProps): JSX.Element | null {
   const [open, setOpen] = useState<boolean>(false);
 
@@ -32,7 +35,13 @@ export default function DedupeReportPanel({
           className="tap-target text-left text-xs font-semibold text-[var(--app-text)]"
           aria-label={open ? '折叠重复报告' : '展开重复报告'}
           aria-expanded={open}
-          onClick={() => setOpen((previous) => !previous)}
+          onClick={() => {
+            if (onOpenReport !== undefined) {
+              onOpenReport();
+              return;
+            }
+            setOpen((previous) => !previous);
+          }}
         >
           {open ? '▾' : '▸'} {entries.length} 处重复（查看详情）
         </button>

@@ -1,7 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { APP_CONFIG } from '../../config';
 import { useApp } from '../../hooks/useAppState';
-import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { useRestoreScroll } from '../../hooks/useRestoreScroll';
 import { useToast } from '../../hooks/useToast';
 import type { ExportFormat } from '../../services/exportService';
@@ -23,7 +22,6 @@ import Skeleton from '../ui/Skeleton';
 import BatchSuffixDialog from './BatchSuffixDialog';
 import FileTreeExplorer from './FileTreeExplorer';
 import FolderTreeNodeRow from './FolderTreeNodeRow';
-import IdAutoSelect from './IdAutoSelect';
 import LibraryActionsMenu from './LibraryActionsMenu';
 import UploadZone from './UploadZone';
 
@@ -45,8 +43,7 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
     actions.setLibraryScrollY(0),
   );
   const { pushToast } = useToast();
-  /** 【v24】按 ID 面板展开态持久化，重新启动工具保持一致。 */
-  const [showIds, setShowIds] = useLocalStorage<boolean>(APP_CONFIG.storageKeys.showIds, false);
+  // 【v52/T02】按 ID 勾选卡片与 showIds 局部态已移除；APP_CONFIG.storageKeys.showIds 常量保留兼容。
   const [exportFormat, setExportFormat] = useState<ExportFormat>('md');
   const [batchSuffixOpen, setBatchSuffixOpen] = useState(false);
   /** 【v14】两个入口共用同一弹窗，仅作用范围不同；全改入口保持原行为。 */
@@ -191,9 +188,7 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                   <LibraryActionsMenu
                     sort={sort}
                     exportFormat={exportFormat}
-                    showIds={showIds}
                     onToggleSort={() => actions.setLibrarySort(nextSortMode(sort))}
-                    onToggleIds={() => setShowIds((value) => !value)}
                     onExportFormatChange={(format) => setExportFormat(format)}
                     onExport={(format) => actions.exportLibrary(format)}
                     onClear={() => actions.clearLocalLibrary()}
@@ -218,11 +213,6 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                 </div>
               )}
 
-              {showIds && (
-                <div className="mt-3">
-                  <IdAutoSelect />
-                </div>
-              )}
               {state.localMods.length === 0 ? (
                 <div className="mt-3">
                   <EmptyState

@@ -163,12 +163,13 @@ afterEach(async () => {
 });
 
 describe('v50/T01 · 底栏 fixed 与层级', () => {
-  it('常态 7 格与多选 8 格均 fixed z-30，与 TabBar bottom-0 z-40 不重叠', async () => {
+  // 【v52 清单外·口径同步】设计 §0-1d / §2 明确「常态 7 格 → 6 格」；仅同步格数，非掩盖回归。
+  it('常态 6 格与多选 8 格均 fixed z-30，与 TabBar bottom-0 z-40 不重叠', async () => {
     await mount([makeMod('m1', { rootFolder: 'Desert', fileTree: [dir('d1', 'Docs')] })], true);
     const normal = document.querySelector('.fm-task-bar') as HTMLElement;
     expect(normal.className).toContain('fixed');
     expect(normal.className).toContain('z-30');
-    expect(normal.querySelectorAll('button')).toHaveLength(7);
+    expect(normal.querySelectorAll('button')).toHaveLength(6);
 
     await click(byLabel('选择'));
     const multi = document.querySelector('.fm-task-bar') as HTMLElement;

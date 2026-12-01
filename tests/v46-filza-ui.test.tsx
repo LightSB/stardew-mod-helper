@@ -440,9 +440,10 @@ describe('v46 · 点击分派逐字保留', () => {
 });
 
 describe('v46 · 任务栏入口与打包所选文案', () => {
-  it('8 个入口齐全，「打包所选」textContent 逐字不变', async () => {
+  // 【v52/A5】底部「搜索」格已移除；其余 7 个入口与「打包所选」textContent 逐字不变。
+  it('7 个入口齐全，「打包所选」textContent 逐字不变', async () => {
     await render();
-    for (const label of ['选择', '搜索', '排序', '上传', '打包所选', '粘贴到此处', '压缩所选', '更多操作']) {
+    for (const label of ['选择', '排序', '上传', '打包所选', '粘贴到此处', '压缩所选', '更多操作']) {
       expect(allByLabel(label).length, `任务栏入口 ${label}`).toBeGreaterThan(0);
     }
     const packButton = Array.from(document.querySelectorAll('button')).find(
@@ -463,10 +464,11 @@ describe('v46 · 任务栏入口与打包所选文案', () => {
     expect(mocks.actions.fmToggleSelect).toHaveBeenCalledWith('m1::f1', true);
   });
 
-  it('搜索入口展开 FMSearchBar（保留 搜索模组库 锚点）', async () => {
+  // 【v52/A6】底部搜索格移除；展开入口改用顶部 FMSearchBar 的「展开搜索」锚点。
+  it('顶部展开搜索（保留 搜索模组库 / 收起搜索 锚点）', async () => {
     await render();
     expect(byLabel('搜索模组库')).toBeTruthy();
-    await click(allByLabel('搜索')[0]);
+    await click(byLabel('展开搜索'));
     await flush();
     expect(byLabel('搜索模组库')).toBeTruthy();
     expect(byLabel('收起搜索')).toBeTruthy();

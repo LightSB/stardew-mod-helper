@@ -199,9 +199,9 @@ describe('v48/T02 · ⋯ 是唯一入口', () => {
     ]) {
       expect(byLabel(label), `菜单条目 ${label}`).toBeTruthy();
     }
-    // 这几行沿用旧 MenuRow 的纯文案契约（没有 aria-label），逐条按标题核验。
+    // 【v52/A4】「按 ID 勾选」行已移除；其余 5 项沿用旧 MenuRow 纯文案契约逐条核验。
     for (const title of [
-      '按 ID 勾选', '排序切换', '导出清单', '清空本地库', '批量追加名称后缀', '只改勾选模组名称',
+      '排序切换', '导出清单', '清空本地库', '批量追加名称后缀', '只改勾选模组名称',
     ]) {
       expect(panel!.textContent, `菜单条目 ${title}`).toContain(title);
     }
@@ -296,11 +296,12 @@ describe('v48/T02 · ⋯ 是唯一入口', () => {
 });
 
 describe('v48/T03 · 底部任务栏收敛', () => {
-  it('常态 7 格均分，多选态 8 格不变', async () => {
+  // 【v52 清单外·口径同步】设计 §0-1d / §2 明确「常态 7 格 → 6 格」；仅同步格数，非掩盖回归。
+  it('常态 6 格均分，多选态 8 格不变', async () => {
     await render();
     const bar = document.querySelector('.fm-task-bar')!;
     expect(bar.getAttribute('aria-label')).toBe('文件管理任务栏');
-    expect(bar.querySelectorAll('button').length).toBe(7);
+    expect(bar.querySelectorAll('button').length).toBe(6);
     expect(bar.textContent).not.toContain('更多操作');
 
     await click(allByLabel('选择')[allByLabel('选择').length - 1]);

@@ -480,13 +480,14 @@ describe('V13 · QA 补强：菜单 scroll/resize 重算与 menuRef 外部点击
     await click(mounted, document.querySelector('[aria-label="更多操作"]')!);
     const menu = document.querySelector('[role="menu"]') as HTMLElement;
 
-    const idRow = Array.from(document.querySelectorAll('[role="menuitem"]'))
-      .find((item) => item.querySelector('.whitespace-nowrap')?.textContent === '按 ID 勾选')!;
+    // 【v52/A2】「按 ID 勾选」行已移除；改用「排序切换」行验证同一 mousedown+click 序列不误关菜单。
+    const sortRow = Array.from(document.querySelectorAll('[role="menuitem"]'))
+      .find((item) => item.querySelector('.whitespace-nowrap')?.textContent === '排序切换')!;
     await act(async () => {
-      idRow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-      idRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      sortRow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      sortRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
-    expect(props.onToggleIds).toHaveBeenCalledTimes(1);
+    expect(props.onToggleSort).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[role="menu"]')).not.toBeNull();
 
     const jsonButton = document.querySelector('[aria-label="导出格式 JSON"]')!;

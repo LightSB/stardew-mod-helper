@@ -8,6 +8,8 @@ interface FMMoreMenuProps extends LibraryActionsMenuProps {
   /** 重复报告条目来自既有会话态；缺省空数组时菜单不渲染该入口。 */
   dedupeEntries?: DedupeLogEntry[];
   onClearDedupe?: () => void;
+  /** 【v52/T04】传值时委托 FM 全屏新页；未传时保留旧 Portal 小弹窗（独立使用场景）。 */
+  onOpenReportPage?: () => void;
   /** 【v47/T01】检查更新兜底入口：父级派发真实检查事件并给出 toast。 */
   onCheckUpdate?: () => void;
   /** 【v47/T03】旧列表按钮归位：关闭浏览 / 添加文件 / 新建文件夹 / 清空勾选。 */
@@ -35,6 +37,7 @@ interface FMMoreMenuProps extends LibraryActionsMenuProps {
 export default function FMMoreMenu({
   dedupeEntries = [],
   onClearDedupe,
+  onOpenReportPage,
   onCheckUpdate,
   onCloseBrowse,
   canCloseBrowse = false,
@@ -121,7 +124,13 @@ export default function FMMoreMenu({
         checkAllBusy={checkAllBusy}
         checkAllSubtitle={checkAllSubtitle}
         dedupeCount={entries.length}
-        onShowDedupe={onClearDedupe ? () => setReportOpen(true) : undefined}
+        onShowDedupe={onClearDedupe ? () => {
+          if (onOpenReportPage !== undefined) {
+            onOpenReportPage();
+          } else {
+            setReportOpen(true);
+          }
+        } : undefined}
       />
       {reportOpen && (
         <Portal>

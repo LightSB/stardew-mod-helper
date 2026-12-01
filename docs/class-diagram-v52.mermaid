@@ -1,0 +1,201 @@
+classDiagram
+  %% ===== v52 契约增量：全部可选，旧字面量/夹具零改动 =====
+  class VirtualNode {
+    +ref: NodeRef
+    +name: string
+    +kind: "dir" | "file"
+    +isMountPoint: boolean
+    +size: number
+    +source?: FSTreeNode
+    +mod?: LocalMod
+    +childCount?: number
+    +sortStatusRank?: number
+    +sortFolderPath?: string
+    +sortModId?: number
+    +note: "v52 四个可选字段均为渲染派生，不进 state"
+  }
+  class LocalMod {
+    +id: string
+    +name: string
+    +rootFolder: string
+    +sourcePath?: string
+    +groupPath?: string
+    +fileTree: FSTreeNode[]
+    +nexusModIds: number[]
+    +updateStatus: "latest" | "outdated"
+    +note: "sourcePath=完整 folderPath（含前置），非末级 rootFolder"
+  }
+  class ArchiveNode {
+    +name: string
+    +archivePath: string
+    +kind: "dir" | "file"
+    +isSynthetic: boolean
+    +children: ArchiveNode[]
+    +childCount?: number
+    +ref: NodeRef
+    +note: "childCount = children.length（直接子项）"
+  }
+  class ArchiveIndex {
+    +roots: ArchiveNode[]
+    +byPath: Map~string, ArchiveNode~
+    +filesByPrefix(path) FlatFileItem[]
+  }
+
+  %% ===== v52 纯函数层 =====
+  class ArchiveTreeModule {
+    +buildArchiveIndex(mods) ArchiveIndex
+    +listArchiveChildren(index, segments) ArchiveNode[]
+    +collectSubtreeModIds(index, node) string[]
+    +resolvePackRelativePath(mod) string
+    +deriveSourcePath(mod) string
+    +note: "路径公式与 v51 一致；缺 sourcePath/__root__ 回退 rootFolder"
+  }
+  class LibrarySortModule {
+    +SORT_LABELS: Record~SortMode,string~
+    +decorateVirtualNodesForSort(nodes, mods, index, archiveView) VirtualNode[]
+    +compareVirtualNodesBySort(a, b, mode) number
+    +compareModsBySort(a, b, mode) number
+    +compareNodesBySort(a, b, mode) number
+    +nextSortMode(mode) SortMode
+    +note: "status=子树 outdated 置顶 / folder=路径 / modId=最小N网ID；缺键回退名称"
+  }
+
+  %% ===== v52 UI 组件 =====
+  class FMSearchBar {
+    +value: string
+    +onChange(value) void
+    +onClear?() void
+    +note: "aria-label=清空搜索 与文案逐字保留"
+  }
+  class FMTaskBar {
+    +onSort() void
+    +onSearch?() void
+    +onPack() void
+    +note: "常态 6 格（移除搜索格），多选 8 格不变"
+  }
+  class LibraryActionsMenu {
+    +showIds?: boolean
+    +onToggleIds?() void
+    +onToggleSort() void
+    +onShowDedupe?() void
+    +note: "按 ID 勾选行移除；showIds/onToggleIds 弃用壳保留"
+  }
+  class LibrarySearch {
+    +sort?: SortMode
+    +hits: LibraryHit[]
+    +note: "250ms 自动勾选 effect 移除；ID 命中显示保留"
+  }
+  class DedupeReportPanel {
+    +entries: DedupeLogEntry[]
+    +onClose() void
+    +onOpenReport?() void
+    +note: "折叠摘要；未传 onOpenReport 时旧行为逐字不变"
+  }
+  class DedupeReportPage {
+    +entries: DedupeLogEntry[]
+    +onClose() void
+    +onClearDedupe?() void
+    +note: "全屏 Portal / z-[60] / aria-label=重复报告浏览"
+  }
+  class FMMoreMenu {
+    +onShowDedupe() void
+    +onOpenReportPage?() void
+    +dedupeEntries: DedupeLogEntry[]
+    +note: "重复报告菜单行逐字不动；传委托时不用旧 Portal 小弹窗"
+  }
+  class FileManagerPage {
+    +reportPageOpen: boolean
+    +handleToggleSort() void
+    +handleSearchClear() void
+    +children: VirtualNode[]
+    +renderNode(node) ReactElement
+  }
+  class LocalModLibrary {
+    +note: "移除 IdAutoSelect 渲染；其余 UI 零改"
+  }
+  class FMNodeRow {
+    +node: VirtualNode
+    +nodeMeta(node) string
+    +note: "childCount 优先，缺则回退 source.children.length"
+  }
+
+  %% ===== 服务与状态 =====
+  class ZipService {
+    +packTreeToZip(mods, cb, wrapRootFolder, modWrapFlags, pathResolver?) Blob
+    +resolveModFolderName(mod) string
+    +sanitizeFileName(name, fallback) string
+    +buildPackFileName() string
+    +note: "前 4 参与默认值冻结；第 5 参仅 packSelected 使用"
+  }
+  class useAppState {
+    +selectByIds(input) void
+    +clearPackSelection() void
+    +setLibrarySort(sort) void
+    +packSelected() Promise~void~
+    +fmCompress(refs) Promise~void~
+    +note: "action 层零删；packSelected 新增 resolver 传参"
+  }
+  class workspaceReducer {
+    +note: "本轮零改：SET_LIBRARY_SORT / CLEAR_ALL_PACK_SELECT / ADD_SELECTED 全保留"
+  }
+  class DedupeLogEntry {
+    +kind: DedupeKind
+    +batchId: string
+    +timestamp: string
+    +incoming: ModRef
+    +existing: ModRef
+    +hint: string
+  }
+  class ModRef {
+    +name: string
+    +version: string
+    +path: string
+  }
+
+  %% ===== 关系 =====
+  LocalMod *-- ArchiveNode : sourcePath 投影（只读）
+  LocalMod --> VirtualNode : mod（挂载点 / 排序键来源）
+  ArchiveTreeModule ..> ArchiveIndex : build
+  ArchiveTreeModule ..> ArchiveNode : 回填 childCount
+  ArchiveTreeModule ..> LocalMod : 只读 sourcePath / fileTree
+  ArchiveIndex *-- ArchiveNode
+  ArchiveNode --> VirtualNode : toArchiveVirtualNode 注入 childCount
+  LibrarySortModule ..> VirtualNode : 派生/消费排序键
+  LibrarySortModule ..> LocalMod : updateStatus / rootFolder / nexusModIds
+  FileManagerPage --> LibrarySortModule : handleToggleSort / children 排序
+  FileManagerPage --> FMSearchBar : onClear 联动
+  FileManagerPage --> FMTaskBar : 6 格 + onSort
+  FileManagerPage --> LibraryActionsMenu : 经 FMMoreMenu 透传
+  FileManagerPage --> FMMoreMenu : onOpenReportPage
+  FileManagerPage --> DedupeReportPanel : onOpenReport
+  FileManagerPage --> DedupeReportPage : reportPageOpen
+  FileManagerPage --> LibrarySearch : sort
+  FileManagerPage --> FMNodeRow : node
+  FMMoreMenu --> LibraryActionsMenu : 组合
+  FMMoreMenu ..> DedupeReportPage : 委托打开（可选）
+  DedupeReportPanel ..> DedupeReportPage : onOpenReport（可选）
+  DedupeReportPage --> DedupeLogEntry : 只读 state.dedupeLog
+  DedupeLogEntry *-- ModRef : incoming / existing
+  useAppState --> ZipService : packSelected 传 pathResolver
+  useAppState --> ArchiveTreeModule : resolvePackRelativePath
+  useAppState --> workspaceReducer : 既有 action 零改
+  useAppState --> FileManagerPage : state / actions
+  LocalModLibrary --> LibraryActionsMenu : 菜单（ID 行已移除）
+
+  %% ===== v52 设计要点 =====
+  %% 减项：保留 IdAutoSelect 文件/selectByIds action/showIds props 兼容壳，仅移除渲染与自动触发。
+  %% 排序：status=子树 outdated 置顶；folder=archivePath/formatModFullPath；modId=子树最小 nexusModId；缺键回退名称。
+  %% 报告：全屏记事本页统一 FM 两入口；UploadZone 零改；返回不清日志、清空报告清日志。
+  %% 打包：packTreeToZip 新增可选第 5 参 pathResolver；packSelected 传 resolvePackRelativePath；fmCompress 不传。
+  %% 项数：childCount = ArchiveNode.children.length（直接子项），compat 视图回退 source.children.length。
+
+  %% ===== v52 实现回填（已落地，IS_PASS: YES） =====
+  %% [T01] VirtualNode 四键全部可选；decorateVirtualNodesForSort 返回浅拷贝，不改入参。
+  %% [T01] resolvePackRelativePath：有 sourcePath 用完整父链逐段净化；缺失/__root__ 回退 rootFolder。
+  %% [T02] 四处减项完成：两宿主 ID 卡片 / 菜单行 / 底栏搜索格 / 250ms 自动勾选 effect；接口壳全保留。
+  %% [T02] FMSearchBar.onClear → FileManagerPage.handleSearchClear：仅 selectedPackIds.length>0 时清。
+  %% [T03] compareVirtualNodesBySort 去 void mode；四模式互异；dir 恒先；缺键回退名称。
+  %% [T03] LibrarySearch.sort 默认 name；非 name 时才排序 tree.roots（默认保持旧插入序）。
+  %% [T04] DedupeReportPage 为唯一全屏实例；aria-label=重复报告浏览，与常驻卡分离。
+  %% [T05] packTreeToZip 第 5 参 pathResolver 可选；-2 加末段；packSelected 显式 undefined/undefined/resolver。
+  %% [验证] 109 文件 / 1080 项全绿；tsc --noEmit 与 build 通过；红线文件零 diff。

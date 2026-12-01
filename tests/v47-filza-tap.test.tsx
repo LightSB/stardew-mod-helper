@@ -242,11 +242,11 @@ describe('v47 · 旧按钮区清除与导入模态', () => {
   });
 });
 
-describe('v47 · 搜索面板与「按 ID 勾选」归位', () => {
-  it('默认不显示 ID 勾选；搜索展开且 showIds 时才显示', async () => {
+describe('v47 · 搜索面板（v52/A3：ID 勾选卡片恒不存在）', () => {
+  it('卡片恒不出现；顶部「展开搜索」仍可展开并保留「收起搜索」锚点', async () => {
     await render();
     expect(document.querySelector('[aria-label="按 ID 勾选模组"]')).toBeNull();
-    await click(allByLabel('搜索')[0]);
+    await click(byLabel('展开搜索'));
     await flush();
     expect(byLabel('收起搜索')).toBeTruthy();
     expect(document.querySelector('[aria-label="按 ID 勾选模组"]')).toBeNull();
@@ -255,9 +255,9 @@ describe('v47 · 搜索面板与「按 ID 勾选」归位', () => {
     localStorage.setItem(APP_CONFIG.storageKeys.showIds, 'true');
     await render();
     expect(document.querySelector('[aria-label="按 ID 勾选模组"]')).toBeNull();
-    await click(allByLabel('搜索')[0]);
+    await click(byLabel('展开搜索'));
     await flush();
-    expect(byLabel('按 ID 勾选模组')).toBeTruthy();
+    expect(document.querySelector('[aria-label="按 ID 勾选模组"]')).toBeNull();
   });
 });
 

@@ -30,9 +30,11 @@ const SAFE_BOTTOM = 76;
 export interface LibraryActionsMenuProps {
   sort: SortMode;
   exportFormat: ExportFormat;
-  showIds: boolean;
+  /** 【v52/T02】弃用壳：按 ID 勾选行已移除，保留可选 prop 兼容旧调用点。 */
+  showIds?: boolean;
   onToggleSort: () => void;
-  onToggleIds: () => void;
+  /** 【v52/T02】弃用壳：不再读取、不再触发。 */
+  onToggleIds?: () => void;
   onExportFormatChange: (format: ExportFormat) => void;
   onExport: (format: ExportFormat) => void;
   onClear: () => void;
@@ -109,6 +111,9 @@ function IdCheckIcon({ className }: IconProps): ReactElement {
     </svg>
   );
 }
+
+// 【v52/T02】「按 ID 勾选」菜单行已移除；图标函数保留为弃用兼容壳（工程开启 noUnusedLocals）。
+void IdCheckIcon;
 
 /** 【UI 调整】复制待更新 ID 行图标：两张叠放的文档，零新增依赖。 */
 function CopyOutdatedIcon({ className }: IconProps): ReactElement {
@@ -224,9 +229,7 @@ function Separator(): ReactElement {
 export default function LibraryActionsMenu({
   sort,
   exportFormat,
-  showIds,
   onToggleSort,
-  onToggleIds,
   onExportFormatChange,
   onExport,
   onClear,
@@ -461,14 +464,6 @@ export default function LibraryActionsMenu({
               }}
             />
           )}
-          <MenuRow
-            icon={IdCheckIcon}
-            title="按 ID 勾选"
-            subtitle={showIds ? '已展开' : '未展开'}
-            checked={showIds}
-            pressed={showIds}
-            onClick={onToggleIds}
-          />
           {/* 【UI 调整】复制待更新 ID：操作组内；未传回调时不渲染，旧 DOM 契约不变。 */}
           {onCopyOutdatedIds !== undefined && (
             <MenuRow

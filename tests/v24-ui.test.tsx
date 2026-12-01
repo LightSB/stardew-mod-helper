@@ -139,12 +139,13 @@ afterEach(async () => {
 });
 
 describe('v24/R1 · 按 ID 勾选面板展开态持久化', () => {
-  it('U1 从 localStorage 初始化展开态；菜单切换后写回 localStorage', async () => {
+  // 【v52/A1】按 ID 勾选卡片与菜单行已移除；showIds 存储键常量仍保留（U1b 零改）。
+  it('U1 v52：卡片恒不存在，菜单不含「按 ID 勾选」行', async () => {
     mocks.state.localMods = [makeMod('m1', 'Mods/A', 'Alpha')];
 
     localStorage.setItem(APP_CONFIG.storageKeys.showIds, JSON.stringify(true));
     await render(React.createElement(LocalModLibrary, { onGoPack: vi.fn() }));
-    expect(document.querySelector('[aria-label="按 ID 勾选模组"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label="按 ID 勾选模组"]')).toBeNull();
     await cleanup();
 
     localStorage.setItem(APP_CONFIG.storageKeys.showIds, JSON.stringify(false));
@@ -152,9 +153,9 @@ describe('v24/R1 · 按 ID 勾选面板展开态持久化', () => {
     expect(document.querySelector('[aria-label="按 ID 勾选模组"]')).toBeNull();
 
     await click(byLabel('更多操作'));
-    await click(byText('[role="menuitem"]', '按 ID 勾选'));
-    expect(JSON.parse(localStorage.getItem(APP_CONFIG.storageKeys.showIds) ?? 'null')).toBe(true);
-    expect(document.querySelector('[aria-label="按 ID 勾选模组"]')).not.toBeNull();
+    expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('按 ID 勾选');
+    // 没有开关入口，存储值保持原样，不再被菜单写回。
+    expect(JSON.parse(localStorage.getItem(APP_CONFIG.storageKeys.showIds) ?? 'null')).toBe(false);
   });
 
   it('U1b 存储键契约固定为 sdmh.showIds', () => {

@@ -71,6 +71,7 @@ import {
   archivePathDisplayNames,
   collectArchiveFiles,
   isArchiveRef,
+  resolvePackRelativePath,
 } from '../utils/archiveTree';
 import { copyText, downloadBlobFile } from '../utils/download';
 import {
@@ -1868,8 +1869,14 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       progress: { phase: 'packing', current: 0, total: totalFiles, message: '准备打包' },
     });
     try {
-      const blob = await packTreeToZip(mods, (progress) =>
-        dispatch({ type: 'SET_PACK_PROGRESS', progress }),
+      // 【v52/T05】显式传 undefined 第 3/4 参，保证既有断言 call[2] === undefined 仍成立；
+      // 第 5 参带完整父链前缀；fmCompress 不走这条路径，v45 所见即所得零改。
+      const blob = await packTreeToZip(
+        mods,
+        (progress) => dispatch({ type: 'SET_PACK_PROGRESS', progress }),
+        undefined,
+        undefined,
+        resolvePackRelativePath,
       );
       // 【v37/A5】改用统一下载通道：iOS 优先 Web Share，objectURL 生命周期由它管理。
       await downloadBlobFile(blob, buildPackFileName(), 'application/zip');

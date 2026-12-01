@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import { useApp } from '../../hooks/useAppState';
 
-/** 按一组 ID 自动勾选对应模组；输入解析与匹配全在 action 内完成，零网络请求（R51）。 */
+/**
+ * 【v52/T02 弃用保留】按 ID 勾选卡片已从 FileManagerPage / LocalModLibrary 两处停止渲染，
+ * selectByIds action 与本文件均保留为兼容壳（旧测试与未来回退零成本）；不参与构建产物。
+ * 按一组 ID 自动勾选对应模组；输入解析与匹配全在 action 内完成，零网络请求（R51）。
+ */
 export default function IdAutoSelect() {
   const { actions } = useApp();
   const [input, setInput] = useState('');

@@ -368,6 +368,15 @@ export interface VirtualNode {
   isSynthetic?: boolean;
   /** 【v51】从归档根起的完整路径，'/' 分隔；仅归档视图节点携带。 */
   archivePath?: string;
+  /* ===== 【v52】排序键与项数：渲染派生，全部可选，绝不进 state / 持久化 ===== */
+  /** 【v52】归档视图合成目录的直接子项数；compat 视图缺省回退 source.children.length。 */
+  childCount?: number;
+  /** 【v52】0=子树含 outdated 真实模组，1=否则；缺键回退名称排序。 */
+  sortStatusRank?: number;
+  /** 【v52】排序用完整路径：archivePath / formatModFullPath(mod) / 父路径+自身名。 */
+  sortFolderPath?: string;
+  /** 【v52】子树内真实模组的最小正整数 Nexus ID；缺键回退名称排序。 */
+  sortModId?: number;
 }
 
 /** 【v45 / v50】单一剪贴板的一项；modId + nodeId 唯一定位。nodeId 为 null 表示整包挂载点。 */

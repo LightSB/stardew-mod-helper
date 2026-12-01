@@ -108,8 +108,9 @@ async function settleAutoSelect(): Promise<void> {
   });
 }
 
-describe('v44 · 搜索页交互与自动勾选隔离', () => {
-  it('多 ID：真实模组自动勾选，命中的文件夹只显示不勾选且标注「文件夹」', async () => {
+describe('v44 · 搜索页交互与自动勾选隔离（v52/A9：不再自动勾选）', () => {
+  // 【v52/A9】ID 命中显示与「文件夹」标注零改；自动勾选断言改为空数组。
+  it('多 ID：真实模组只命中显示不勾选，命中的文件夹只显示不勾选且标注「文件夹」', async () => {
     await mountProvider([
       makeV44Mod('real', { nexusModIds: [2400], rootFolder: 'RealMod' }),
       makePlainFolder('folder', { displayName: '2400Bundle', sourcePath: 'Mods/2400Bundle/' }),
@@ -119,7 +120,7 @@ describe('v44 · 搜索页交互与自动勾选隔离', () => {
     });
     await settleAutoSelect();
 
-    expect(captured.state!.selectedPackIds).toEqual(['real']);
+    expect(captured.state!.selectedPackIds).toEqual([]);
     expect(captured.state!.selectedPackIds).not.toContain('folder');
     expect(mountedContainer!.textContent).toContain('2400Bundle');
     expect(mountedContainer!.textContent).toContain('文件夹');

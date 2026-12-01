@@ -33,8 +33,12 @@ function nodeMeta(node: VirtualNode): string {
     }
     return '模组';
   }
-  const children = Array.isArray(node.source?.children) ? node.source?.children : [];
-  return `${children?.length ?? 0} 项`;
+  // 【v52/T03】归档合成目录优先读回填的 childCount（直接子项数）；
+  // compat 视图无该键，回退 source.children.length，旧「0 项」断言逐字不变。
+  const count = typeof node.childCount === 'number'
+    ? node.childCount
+    : (Array.isArray(node.source?.children) ? node.source.children.length : 0);
+  return `${count} 项`;
 }
 
 function FMNodeRowImpl({
