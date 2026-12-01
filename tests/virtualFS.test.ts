@@ -1,7 +1,8 @@
 /** 【v45】虚拟文件系统纯函数单测：ref 编解码 / 聚合 / 同名 / 子树 / 深度命中。 */
 import { describe, expect, it } from 'vitest';
-import type { FSTreeNode, LocalMod } from '../src/types/workspace';
+import type { FSTreeNode, LocalMod, VirtualNode } from '../src/types/workspace';
 import { cloneSubtree, insertNode } from '../src/utils/fsTree';
+import { compareVirtualNodesBySort } from '../src/utils/librarySort';
 import { findDeepNodeHits } from '../src/utils/librarySearch';
 import {
   buildVirtualRoot,
@@ -80,12 +81,12 @@ describe('v45 · 虚拟根聚合与下钻', () => {
     }),
   ];
 
-  it('虚拟根列出全部挂载点，显示名按 displayName ?? rootFolder ?? name', () => {
+  it('虚拟根列出全部挂载点，显示名按 rootFolder ?? name（真实文件夹名）', () => {
     const root = buildVirtualRoot(mods);
     expect(root.name).toBe('全部文件');
     expect(root.ref).toEqual({ modId: '', nodeId: null });
     const nodes = listVirtualChildren([], mods);
-    expect(nodes.map((node) => node.name)).toEqual(['展示名一', '__root__/']);
+    expect(nodes.map((node) => node.name)).toEqual(['RootOne', '__root__/']);
     expect(nodes.every((node) => node.isMountPoint)).toBe(true);
     expect(nodes[0].mod?.id).toBe('m1');
   });
@@ -107,13 +108,16 @@ describe('v45 · 虚拟根聚合与下钻', () => {
     const byPath = findNodeByPath([{ modId: 'm1', nodeId: null }, { modId: 'm1', nodeId: 'd1' }], mods);
     expect(byPath && 'nodeId' in byPath && byPath.nodeId).toBe('d1');
     expect(pathDisplayNames([{ modId: 'm1', nodeId: null }, { modId: 'm1', nodeId: 'd1' }], mods))
-      .toEqual(['展示名一', '子目录']);
+      .toEqual(['RootOne', '子目录']);
   });
 
-  it('挂载点显示名优先级：displayName > rootFolder > name', () => {
-    expect(mountPointName(makeMod('x', { name: 'N', rootFolder: 'R', displayName: 'D' }))).toBe('D');
+  it('挂载点显示名优先级：rootFolder > name > displayName，空值回退不空白', () => {
+    // 口径变更：优先文件树层级名，不再显示 manifest 模组名 / displayName。
+    expect(mountPointName(makeMod('x', { name: 'N', rootFolder: 'R', displayName: 'D' }))).toBe('R');
     expect(mountPointName(makeMod('x', { name: 'N', rootFolder: 'R' }))).toBe('R');
     expect(mountPointName(makeMod('x', { name: 'N', rootFolder: undefined }))).toBe('N');
+    expect(mountPointName(makeMod('x', { name: 'N', rootFolder: '' }))).toBe('N');
+    expect(mountPointName(makeMod('x', { name: '', rootFolder: '  ', displayName: 'D' }))).toBe('D');
   });
 });
 
@@ -178,5 +182,23 @@ describe('v45 · findDeepNodeHits（仅定位不勾选）', () => {
     expect(findDeepNodeHits(mods, 'WOOD').map((hit) => hit.nodeId)).toEqual(['f1']);
     expect(findDeepNodeHits(mods, 'textures')[0]).toMatchObject({ nodeId: 'd1', path: 'Textures' });
     expect(findDeepNodeHits(mods, 'textures/wood')[0].path).toBe('Textures/wood.png');
+  });
+});
+
+describe('显示口径修正 · 虚拟节点默认按名称排序', () => {
+  const nodes: VirtualNode[] = [
+    { ref: { modId: 'm', nodeId: null }, name: 'zeta', kind: 'dir', isMountPoint: true, size: 0 },
+    { ref: { modId: 'm', nodeId: 'f2' }, name: 'b.json', kind: 'file', isMountPoint: false, size: 1 },
+    { ref: { modId: 'm', nodeId: 'd1' }, name: 'alpha', kind: 'dir', isMountPoint: false, size: 0 },
+    { ref: { modId: 'm', nodeId: 'f1' }, name: 'a.json', kind: 'file', isMountPoint: false, size: 1 },
+  ];
+
+  it('文件夹在前、名称升序，非 name 模式退化为按名称且不改动原数组', () => {
+    const expected = ['alpha', 'zeta', 'a.json', 'b.json'];
+    expect([...nodes].sort((a, b) => compareVirtualNodesBySort(a, b, 'name')).map((n) => n.name))
+      .toEqual(expected);
+    expect([...nodes].sort((a, b) => compareVirtualNodesBySort(a, b, 'modId')).map((n) => n.name))
+      .toEqual(expected);
+    expect(nodes.map((n) => n.name)).toEqual(['zeta', 'b.json', 'alpha', 'a.json']);
   });
 });

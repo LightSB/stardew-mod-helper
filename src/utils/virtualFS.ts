@@ -45,11 +45,24 @@ export function parseRefKey(key: string): NodeRef | null {
 }
 
 /**
- * 【主理人拍板 #2】挂载点显示名：displayName ?? rootFolder ?? name。
- * 普通文件夹与散文件虚拟文件夹统一走此口径。
+ * 挂载点显示名：按文件树层级显示真实文件夹名（rootFolder），不再显示 manifest 模组名。
+ * 真实模组取 zip 内末级文件夹名；普通文件夹 / 散文件虚拟文件夹的 rootFolder 即文件夹名。
+ * 老数据 rootFolder 可能为空串，逐级回退 name / displayName，绝不显示空白。
  */
 export function mountPointName(mod: LocalMod): string {
-  return mod.displayName ?? mod.rootFolder ?? mod.name;
+  const rootFolder = typeof mod.rootFolder === 'string' ? mod.rootFolder.trim() : '';
+  if (rootFolder.length > 0) {
+    return mod.rootFolder;
+  }
+  const name = typeof mod.name === 'string' ? mod.name.trim() : '';
+  if (name.length > 0) {
+    return mod.name;
+  }
+  const displayName = mod.displayName;
+  if (typeof displayName === 'string' && displayName.trim().length > 0) {
+    return displayName;
+  }
+  return '未命名模组';
 }
 
 /** FSTreeNode → VirtualNode（非挂载点）。 */

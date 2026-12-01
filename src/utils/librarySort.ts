@@ -2,7 +2,7 @@
  * 【v23】本地库四态排序：名称 → 状态 → 文件夹 → Nexus ID → 名称。
  * 纯函数，零副作用；所有标签与轮换顺序的唯一来源。
  */
-import type { LocalMod, SortMode } from '../types/workspace';
+import type { LocalMod, SortMode, VirtualNode } from '../types/workspace';
 import { formatModFullPath } from './format';
 import type { FolderTreeNode } from './folderTree';
 
@@ -163,4 +163,20 @@ export function compareNodesBySort(a: FolderTreeNode, b: FolderTreeNode, mode: S
     return 1;
   }
   return byName;
+}
+
+/**
+ * 【显示口径修正】虚拟视图节点排序比较器：文件树节点没有 updateStatus / nexusId 语义，
+ * 所有模式统一按名称排序；文件夹排在文件前（Filza 惯例）。
+ * 调用方用 [...nodes].sort 保持稳定，不改动源数组顺序。
+ */
+export function compareVirtualNodesBySort(
+  a: VirtualNode,
+  b: VirtualNode,
+  mode: SortMode,
+): number {
+  // 保留 mode 形参，与 compareModsBySort / compareNodesBySort 的调用形态一致。
+  void mode;
+  const kindOrder = (node: VirtualNode): number => (node?.kind === 'dir' ? 0 : 1);
+  return kindOrder(a) - kindOrder(b) || compareText(a?.name, b?.name);
 }

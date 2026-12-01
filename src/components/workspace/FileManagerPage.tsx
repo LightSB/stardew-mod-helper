@@ -46,7 +46,11 @@ import {
   findDeepNodeHits,
   parseIdListQuery,
 } from '../../utils/librarySearch';
-import { compareNodesBySort, nextSortMode } from '../../utils/librarySort';
+import {
+  compareNodesBySort,
+  compareVirtualNodesBySort,
+  nextSortMode,
+} from '../../utils/librarySort';
 import { collectOutdatedModIds } from '../../utils/outdatedMods';
 import {
   listVirtualChildren,
@@ -188,7 +192,11 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     () => (searchMode && !idModeIds ? findDeepNodeHits(mods, query) : []),
     [searchMode, idModeIds, mods, query],
   );
-  const children = useMemo(() => listVirtualChildren(path, mods), [path, mods]);
+  const sort = state.librarySort ?? 'name';
+  const children = useMemo(
+    () => [...listVirtualChildren(path, mods)].sort((a, b) => compareVirtualNodesBySort(a, b, sort)),
+    [path, mods, sort],
+  );
   const crumbNames = useMemo(() => pathDisplayNames(path, mods), [path, mods]);
   const currentModId = path.length > 0 ? path[0].modId : '';
   const parentId: string | null = path.length > 0 ? path[path.length - 1].nodeId : null;
@@ -250,7 +258,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   };
 
   /* ===== 既有功能入口所需派生数据（与 LocalModLibrary 同口径） ===== */
-  const sort = state.librarySort ?? 'name';
   const folderTreeUi = state.folderTreeUi ?? DEFAULT_FOLDER_TREE_UI;
   const tree = useMemo(() => buildFolderTree(mods), [mods]);
   const checkedKeys = useMemo(() => new Set(folderTreeUi.checkedFolderKeys ?? []), [folderTreeUi.checkedFolderKeys]);
