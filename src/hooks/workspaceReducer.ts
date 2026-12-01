@@ -99,8 +99,8 @@ export function createWorkspaceInitialState(): WorkspaceState {
     lastParseIssues: [],
     // 【v44】重复报告同属会话内存，初值 []；绝不持久化。
     dedupeLog: [],
-    // 【v45】FM 会话态：初值均为空/根，绝不持久化。
-    fmNav: { path: [], returnPath: null, scrollY: 0 },
+    // 【v45/v51】FM 会话态：初值均为空/根，默认归档视图；绝不持久化。
+    fmNav: { path: [], returnPath: null, scrollY: 0, view: 'archive' },
     fmClipboard: null,
     fmSelectedNodeKeys: [],
   };
@@ -159,7 +159,12 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
           ? { ...clipboard, items: clipboard.items.filter((item) => item.modId !== action.id) }
           : null,
         fmNav: touches(nav.path) || touches(nav.returnPath)
-          ? { path: [], returnPath: null, scrollY: nav.scrollY }
+          ? {
+              path: [],
+              returnPath: null,
+              scrollY: nav.scrollY,
+              ...(nav.view ? { view: nav.view } : {}),
+            }
           : nav,
       };
     }
@@ -450,8 +455,8 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
         lastParseIssues: [],
         // 【v44】重复报告永不来自持久化。
         dedupeLog: [],
-        // 【v45】FM 全部会话态水合重置，绝不从持久化存储恢复。
-        fmNav: { path: [], returnPath: null, scrollY: 0 },
+        // 【v45/v51】FM 全部会话态水合重置，绝不从持久化存储恢复；升级后默认归档视图。
+        fmNav: { path: [], returnPath: null, scrollY: 0, view: 'archive' },
         fmClipboard: null,
         fmSelectedNodeKeys: [],
       };
@@ -476,6 +481,8 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
           path: nav.path,
           returnPath: Array.isArray(nav.returnPath) ? nav.returnPath : null,
           scrollY: Number.isFinite(nav.scrollY) ? Math.max(0, nav.scrollY) : 0,
+          // 【v51】透传视图会话字段；旧夹具不带 view 时不写该键，自动走兼容视图。
+          ...(nav.view === 'archive' || nav.view === 'mods' ? { view: nav.view } : {}),
         },
       };
     }

@@ -33,14 +33,17 @@ import {
   parseManifestObject as parseManifestObjectFromJsonc,
 } from '../utils/manifestJsonc';
 import { buildTreeFromPaths, computeStats, guessMime, readBlobText } from '../utils/fsTree';
+import { isSystemEntry } from '../utils/systemEntry';
 import { extractNexusModIds } from './updateService';
 
 // v18：判定源下沉到 utils/manifestJsonc 后保持旧导入路径兼容。
 export { parseManifestObject } from '../utils/manifestJsonc';
 
+// 【v51/T01】唯一判定源下沉到共享 util；Thumbs.db 已移出过滤集合（非 macOS 垃圾）。
+export { isSystemEntry } from '../utils/systemEntry';
+
 export type ZipMode = 'folder-zip' | 'single-zip';
 
-const SYSTEM_SEGMENTS = new Set(['__MACOSX', '.DS_Store', 'Thumbs.db']);
 const MANIFEST_NAME = /^manifest\.json$/i;
 /** 逐 slice catch：仅放行已知中文常量，其他一律中文兜底，绝不直取原生 error.message。 */
 const KNOWN_CHINESE_REASONS = new Set(['未找到 manifest.json']);
@@ -57,14 +60,6 @@ const manifestCache = new WeakMap<Blob, Manifest>();
 
 function normalizeEntryName(name: string): string {
   return name.replace(/^\.\//, '').replace(/^\/+/, '');
-}
-
-function isSystemEntry(name: string): boolean {
-  const normalized = normalizeEntryName(name);
-  const segments = normalized.split('/').filter((segment) => segment.length > 0);
-  return segments.some(
-    (segment) => SYSTEM_SEGMENTS.has(segment) || segment.startsWith('._'),
-  );
 }
 
 function createLocalId(): string {

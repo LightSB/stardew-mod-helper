@@ -1,0 +1,104 @@
+sequenceDiagram
+  autonumber
+  %% ===== ① 导入 → 归档树还原 → 逐级浏览 =====
+  actor U as 用户
+  participant Z as parseModsZip(zipService)
+  participant S as systemEntry
+  participant C as zipEntryClassifier
+  participant A as archiveTree
+  participant P as FileManagerPage
+  participant V as virtualFS(compat 视图·零改动)
+
+  rect rgb(245,248,255)
+  Note over U,Z: 阶段一：导入拆解（本轮零改动）
+  U->>Z: 上传 zip
+  Z->>Z: withZipReader 枚举中央目录
+  loop 每个 zip 条目
+    Z->>S: isSystemEntry(path)
+    S-->>Z: true=__MACOSX/._*/.DS_Store → 丢弃；其余全保留
+  end
+  Z->>Z: skeleton 预读 manifest（共享判定已过滤）
+  Z->>Z: splitTreeByManifests → 逐组解压 → buildModFromLocation
+  Z->>C: collectOrphanEntries → buildPlainFolderMod（__root__ 桶）
+  Z-->>U: LocalMod[]（sourcePath + 剥离后的 fileTree，无损分解）
+  end
+
+  rect rgb(245,255,248)
+  Note over U,P: 阶段二：归档视图浏览（view='archive', path=[]）
+  U->>P: 进入文件管理器
+  P->>A: buildArchiveIndex(mods)
+  loop 每个 LocalMod
+    A->>A: prefix = normalize(sourcePath)；__root__ → ''
+    Note over A: sourcePath 取完整 folderPath（如 前置/SomeMod/），绝不取末段 rootFolder（SomeMod）
+    A->>A: 逐文件：prefix + '/' + 相对 fileTree 根路径
+    A->>S: 拼回后每段防御性 isSystemEntry
+    A->>A: 按段建合成目录树；同段合并（不产 -2）；一律不 stripGeneric
+  end
+  A-->>P: roots（父→子→子→文件，含额外顶层外壳）
+  P-->>U: 列表显示 zip 原始层级
+  U->>P: 点击「Mods」→「Alpha」→「content」
+  P->>A: listArchiveChildren(index, ['Mods','Alpha','content'])
+  A-->>P: ArchiveNode[]（ref=真实 {modId,nodeId}，navRef=归档段）
+  P->>A: archivePathDisplayNames(segments, mods)
+  A-->>P: ['Mods','Alpha','content']
+  P->>P: actions.fmNavigate([...path, node.navRef])
+  end
+
+  rect rgb(255,250,245)
+  Note over P,V: 兼容分支：view 缺失 / 'mods' → 旧挂载点视图（夹具天然命中）
+  P->>V: listVirtualChildren(path, mods)
+  V-->>P: safeMods.map(toMountNode)（v45 行为逐字不变）
+  end
+
+  %% ===== ② 合成目录压缩：所见即所得 =====
+  actor U2 as 用户
+  participant P2 as FileManagerPage
+  participant H as useAppState.fmCompress
+  participant A2 as archiveTree.collectArchiveFiles
+  participant Z2 as packTreeToZip
+  participant D as downloadBlobFile
+
+  rect rgb(248,245,255)
+  Note over U2,D: 合成目录压缩（真实节点/挂载点走 v45 旧分支，零改动）
+  U2->>P2: 勾选合成目录「Mods」→ 点压缩
+  P2->>H: fmCompress([{modId:'__archive__', nodeId:'Mods'}])
+  H->>A2: collectArchiveFiles(mods, ['Mods'])
+  A2->>A2: suppressAncestorPaths：祖先+后代同选时只留最外层
+  Note over A2: 若选「前置」，须同时收集 前置/SomeMod/ 与 前置/ 两类 mod，产物顶层=前置，内部 前置/SomeMod/... 原样
+  loop 每个 LocalMod × 每个 file 节点
+    A2->>A2: full = normalize(sourcePath) + '/' + 相对路径
+    A2->>A2: full === 'Mods' 或 startsWith('Mods/') → 命中
+    A2->>A2: 顶层 = basename('Mods') → 'Mods'；同名 -2 规整
+    A2->>A2: items.push({path:'Mods/' + 相对层级, blob})
+  end
+  A2-->>H: FlatFileItem[]（无 Blob 字节复制，仅引用共享）
+  H->>H: buildTreeFromPaths(items) → pseudoMod(rootFolder='Mods')
+  H->>Z2: packTreeToZip([pseudoMod], cb, false)
+  Z2->>Z2: writeZip(items) 流式写包
+  Z2-->>H: Blob（zip 内以 Mods/ 为顶，内部层级原样）
+  H->>D: downloadBlobFile(blob, 'Mods.zip')
+  D-->>U2: 下载完成
+  Note over H: 多选/混合仍单次 zip、单次下载；PackPanel 走 wrapRootFolder=true → Mods.zip 不动
+  end
+
+  %% ===== ③ 存量数据兼容（零迁移） =====
+  participant DB as IndexedDB
+  participant N as normalizeLocalMod
+  participant R as workspaceReducer
+
+  rect rgb(255,255,245)
+  Note over DB,R: HYDRATE_LIBRARY：老记录无 sourcePath 也能正常展示
+  DB->>N: 旧 LocalMod（v44 前，无 sourcePath/groupPath）
+  N->>N: 必填字段兜底；可选字段逐字透传（SCHEMA_VERSION=4 不变）
+  N-->>A: LocalMod
+  A->>A: modPathSegments(mod, {stripGeneric:false}) 兜底（保留 Mods 顶层）
+  A-->>A: 归档树仍完整，零崩溃、零数据丢失
+  R->>R: HYDRATE_LIBRARY → fmNav={path:[], returnPath:null, scrollY:0, view:'archive'}
+  R-->>P: 默认进入原始文件树
+  end
+
+  %% ===== 【v51 实现回填】=====
+  %% 归档导航 ref 的 nodeId 是累积完整路径：下钻取末段做 listArchiveChildren，面包屑逐段取 basename。
+  %% 合成目录只读；归档视图内写入（粘贴/新增）目标取真实 ArchiveNode.ref。
+  %% 前置嵌套端到端已锁定：根层只有 前置，压缩产物顶层=所选目录且内部多层原样。
+  %% 实测：基线 1019 全绿 -> 实现后 1044 全绿（新增 5 文件 / 25 项），既有断言零改动。

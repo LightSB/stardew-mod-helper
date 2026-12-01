@@ -24,6 +24,16 @@ import type {
   VirtualNode,
 } from '../../types/workspace';
 import { isRealMod } from '../../types/workspace';
+import {
+  archivePathDisplayNames,
+  archivePathOfNode,
+  archiveRef,
+  buildArchiveIndex,
+  deriveSourcePath,
+  isArchiveRef,
+  listArchiveChildren,
+  type ArchiveNode,
+} from '../../utils/archiveTree';
 import { downloadBlobFile, resolveBlobMime } from '../../utils/download';
 import {
   buildFolderTree,
@@ -35,6 +45,7 @@ import {
 } from '../../utils/folderTree';
 import { formatFileSize } from '../../utils/format';
 import {
+  findNode,
   isImageFile,
   isTextFile,
   readBlobText,
@@ -153,6 +164,46 @@ function hitToPath(hit: DeepNodeHit, mods: LocalMod[]): FMPath | null {
   return path;
 }
 
+/** 【v51】ArchiveNode → VirtualNode：额外携带归档导航 ref / 合成标记，旧字段口径不变。 */
+function toArchiveVirtualNode(node: ArchiveNode): VirtualNode {
+  return {
+    ref: node.ref,
+    name: node.name,
+    kind: node.kind,
+    isMountPoint: false,
+    size: node.size,
+    ...(typeof node.mime === 'string' ? { mime: node.mime } : {}),
+    ...(node.source ? { source: node.source } : {}),
+    navRef: node.navRef,
+    isSynthetic: node.isSynthetic,
+    archivePath: node.archivePath,
+  };
+}
+
+/** 【v51】深度命中在归档视图下的定位路径：逐段归档 ref；文件命中定位到其父目录。 */
+function archiveHitToPath(hit: DeepNodeHit, mods: LocalMod[]): FMPath | null {
+  const mod = mods.find((item) => item.id === hit.modId);
+  if (!mod) {
+    return null;
+  }
+  const full = archivePathOfNode(mod, hit.nodeId);
+  if (full === null) {
+    return null;
+  }
+  const parts = full.split('/').filter((segment) => segment.length > 0);
+  const node = findNode(Array.isArray(mod.fileTree) ? mod.fileTree : [], hit.nodeId);
+  if (node?.kind !== 'dir') {
+    parts.pop();
+  }
+  return parts.map((_, index) => archiveRef(parts.slice(0, index + 1).join('/')));
+}
+
+/** 【v51】搜索页「进入模组」在归档视图下进入该模组的 sourcePath 目录。 */
+function archiveModRootPath(mod: LocalMod): FMPath {
+  const parts = deriveSourcePath(mod).split('/').filter((segment) => segment.length > 0);
+  return parts.map((_, index) => archiveRef(parts.slice(0, index + 1).join('/')));
+}
+
 /** 全部可移动目标（挂载点 + 各级目录），供移动目标选择器使用。 */
 function collectMoveTargets(mods: LocalMod[]): Array<{ ref: NodeRef; label: string }> {
   const targets: Array<{ ref: NodeRef; label: string }> = [];
@@ -193,13 +244,47 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     [searchMode, idModeIds, mods, query],
   );
   const sort = state.librarySort ?? 'name';
-  const children = useMemo(
-    () => [...listVirtualChildren(path, mods)].sort((a, b) => compareVirtualNodesBySort(a, b, sort)),
-    [path, mods, sort],
+  // 【v51】view 缺失 / 'mods' 走 v45 挂载点视图。归档视图依赖 sourcePath 投影：
+  // 整库都是 v44 前无 sourcePath 的老记录时保持旧展示口径（既有断言零改）；
+  // 只要库里有任意 sourcePath 记录，全部模组（含老记录 G1 兜底）统一走归档树。
+  const archiveView = nav.view === 'archive'
+    && mods.some((mod) => typeof mod.sourcePath === 'string');
+  const archiveIndex = useMemo(
+    () => (archiveView ? buildArchiveIndex(mods) : null),
+    [archiveView, mods],
   );
-  const crumbNames = useMemo(() => pathDisplayNames(path, mods), [path, mods]);
+  const archiveSegments = useMemo(
+    () => (archiveView
+      ? path.map((ref) => (typeof ref.nodeId === 'string' ? ref.nodeId : '')).filter((segment) => segment.length > 0)
+      : []),
+    [archiveView, path],
+  );
+  // 归档段 ref 的 nodeId 是从根起的完整路径（逐层累积），当前层只取最后一段。
+  const currentArchivePath = archiveSegments.length > 0 ? archiveSegments[archiveSegments.length - 1] : '';
+  const children = useMemo(() => {
+    const list = archiveView && archiveIndex
+      ? listArchiveChildren(archiveIndex, currentArchivePath ? [currentArchivePath] : []).map(toArchiveVirtualNode)
+      : listVirtualChildren(path, mods);
+    return [...list].sort((a, b) => compareVirtualNodesBySort(a, b, sort));
+  }, [archiveView, archiveIndex, currentArchivePath, path, mods, sort]);
+  const crumbNames = useMemo(
+    () => (archiveView
+      ? archivePathDisplayNames(archiveSegments, mods)
+      : pathDisplayNames(path, mods)),
+    [archiveView, archiveSegments, path, mods],
+  );
   const currentModId = path.length > 0 ? path[0].modId : '';
   const parentId: string | null = path.length > 0 ? path[path.length - 1].nodeId : null;
+  // 【v51】合成父目录只读：粘贴 / 新建 / 移动入口在合成层不可用；真实节点保持旧行为。
+  const currentArchiveNode = archiveView && archiveIndex
+    ? archiveIndex.byPath.get(currentArchivePath) ?? null
+    : null;
+  const canEditHere = !archiveView || currentArchiveNode?.isSynthetic !== true;
+  // 归档视图的真实目录沿用既有写入语义：写入目标取真实 node ref；
+  // 兼容视图仍是 { currentModId, parentId }，一行不改。
+  const currentTargetRef: NodeRef = archiveView && currentArchiveNode && !currentArchiveNode.isSynthetic
+    ? currentArchiveNode.ref
+    : { modId: currentModId, nodeId: parentId };
   const moveTargets = useMemo(() => collectMoveTargets(mods), [mods]);
 
   // 【v48/T01+T04】统一勾选门面：phase 不进 WorkspaceState；FM 只写 node 作用域。
@@ -318,15 +403,20 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const isSelected = (ref: NodeRef): boolean => selection.isSelected(nodeKey(ref));
   const selectedRefs = selectedKeys
     .map((key) => parseRefKey(key))
-    .filter((ref): ref is NodeRef => ref !== null && mods.some((mod) => mod.id === ref.modId));
+    .filter((ref): ref is NodeRef => ref !== null
+      && (isArchiveRef(ref) || mods.some((mod) => mod.id === ref.modId)));
   // 【v50/T04】勾选挂载点（nodeId===null）也可复制/剪切，整包语义由数据层处理。
-  const copyableItems = selectedRefs.map((ref) => ({ modId: ref.modId, nodeId: ref.nodeId }));
+  // 【v51】合成归档目录只读，不进剪贴板；真实节点仍按旧口径处理。
+  const copyableItems = selectedRefs
+    .filter((ref) => !isArchiveRef(ref))
+    .map((ref) => ({ modId: ref.modId, nodeId: ref.nodeId }));
   /** 全选 / 反选范围：当前可见列表（虚拟根允许 modId::@root 勾选）。 */
   const visibleKeys = useMemo(() => children.map((node) => fromLegacyKey('node', refToKey(node.ref))), [children]);
 
   const handleOpen = async (node: VirtualNode): Promise<void> => {
     if (node.kind === 'dir') {
-      actions.fmNavigate([...path, node.ref]);
+      // 【v51】归档目录下钻用恒定的归档段 ref；旧视图逐字沿用 node.ref。
+      actions.fmNavigate([...path, archiveView && node.navRef ? node.navRef : node.ref]);
       return;
     }
     const source = node.source;
@@ -463,16 +553,25 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       pushToast('请先勾选要移动的文件夹', 'error');
       return;
     }
+    // 【v51/Q3】合成目录是 sourcePath 的投影，不是可写实体。
+    if (isArchiveRef(source)) {
+      pushToast('合成目录只读，无法移动', 'info');
+      return;
+    }
     setMoveSource(source);
     setMovePickerOpen(true);
   };
 
   const handlePaste = (): void => {
+    if (archiveView && !canEditHere) {
+      pushToast('合成目录只读，无法粘贴', 'info');
+      return;
+    }
     if (!currentModId) {
       pushToast('请先进入一个模组文件夹', 'error');
       return;
     }
-    void actions.fmPaste({ modId: currentModId, nodeId: parentId });
+    void actions.fmPaste(currentTargetRef);
   };
 
   const handleCompress = (): void => {
@@ -493,7 +592,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   };
 
   const handleDeepHit = (hit: DeepNodeHit): void => {
-    const target = hitToPath(hit, mods);
+    const target = archiveView ? archiveHitToPath(hit, mods) : hitToPath(hit, mods);
     if (target) {
       actions.fmNavigate(target);
     }
@@ -572,35 +671,55 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   };
 
   const handleAddFile = (): void => {
+    if (archiveView && !canEditHere) {
+      pushToast('合成目录只读，无法添加文件', 'info');
+      return;
+    }
     fileInput.current?.click();
   };
 
   const handleAddFolder = (): void => {
+    if (archiveView && !canEditHere) {
+      pushToast('合成目录只读，无法新建文件夹', 'info');
+      return;
+    }
     const name = window.prompt('新文件夹名称');
     if (name && name.trim().length > 0) {
-      actions.addFolderIntoNode(currentModId, parentId, name.trim());
+      actions.addFolderIntoNode(currentTargetRef.modId, currentTargetRef.nodeId, name.trim());
     }
   };
 
   /** 节点操作回调：菜单 7 项文案逐字不变，全部只写第五套勾选。 */
-  const menuHandlersFor = (node: VirtualNode) => ({
-    onSelect: () => {
-      selection.enter('node');
-      selection.toggle(nodeKey(node.ref), true);
-    },
-    // 【v50/T04】复制/剪切/移动放开挂载点；改名/删除仍禁挂载点。
-    onCopy: node.kind === 'dir'
-      ? () => actions.fmCopy([{ modId: node.ref.modId, nodeId: node.ref.nodeId }])
-      : undefined,
-    onCut: node.kind === 'dir'
-      ? () => actions.fmCut([{ modId: node.ref.modId, nodeId: node.ref.nodeId }])
-      : undefined,
-    onMove: node.kind === 'dir' ? () => openMovePicker(node.ref) : undefined,
-    onCompress: () => actions.fmCompress([node.ref]),
-    onRename: !node.isMountPoint ? () => handleRename(node) : undefined,
-    onDelete: !node.isMountPoint ? () => handleDelete(node) : undefined,
-    onDownload: node.kind === 'file' ? () => handleDownload(node) : undefined,
-  });
+  const menuHandlersFor = (node: VirtualNode) => {
+    // 【v51/Q3】合成目录只读：仅保留「选择」「压缩」，其余 7 项对真实节点逐字不变。
+    if (node.isSynthetic === true) {
+      return {
+        onSelect: () => {
+          selection.enter('node');
+          selection.toggle(nodeKey(node.ref), true);
+        },
+        onCompress: () => actions.fmCompress([node.ref]),
+      };
+    }
+    return {
+      onSelect: () => {
+        selection.enter('node');
+        selection.toggle(nodeKey(node.ref), true);
+      },
+      // 【v50/T04】复制/剪切/移动放开挂载点；改名/删除仍禁挂载点。
+      onCopy: node.kind === 'dir'
+        ? () => actions.fmCopy([{ modId: node.ref.modId, nodeId: node.ref.nodeId }])
+        : undefined,
+      onCut: node.kind === 'dir'
+        ? () => actions.fmCut([{ modId: node.ref.modId, nodeId: node.ref.nodeId }])
+        : undefined,
+      onMove: node.kind === 'dir' ? () => openMovePicker(node.ref) : undefined,
+      onCompress: () => actions.fmCompress([node.ref]),
+      onRename: !node.isMountPoint ? () => handleRename(node) : undefined,
+      onDelete: !node.isMountPoint ? () => handleDelete(node) : undefined,
+      onDownload: node.kind === 'file' ? () => handleDownload(node) : undefined,
+    };
+  };
 
   const renderNode = (node: VirtualNode): ReactElement => {
     // 【v48/P2-2】同一 key 恒定复用回调引用，memo(FMNodeRow) 浅比较才能命中。
@@ -679,7 +798,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         canCloseBrowse={browsing}
         onAddFile={handleAddFile}
         onAddFolder={handleAddFolder}
-        canAddIntoNode={browsing && currentModId.length > 0}
+        canAddIntoNode={browsing && currentModId.length > 0 && canEditHere}
         onClearSelection={() => selection.clear('node')}
         canClearSelection={selectedKeys.length > 0}
         onClearAllSelection={() => selection.clear('all')}
@@ -726,8 +845,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           aria-label="选择要添加的文件"
           onChange={(event) => {
             const files = Array.from(event.target.files ?? []);
-            if (files.length > 0 && currentModId) {
-              void actions.pickFilesIntoNode(currentModId, parentId, files).catch(() => undefined);
+            if (files.length > 0 && currentModId && canEditHere) {
+              void actions.pickFilesIntoNode(currentTargetRef.modId, currentTargetRef.nodeId, files).catch(() => undefined);
             }
             event.target.value = '';
           }}
@@ -739,7 +858,17 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
             <LibrarySearch
               embedded
               onGoPack={onGoPack}
-              onOpenMod={(id) => actions.fmNavigate([{ modId: id, nodeId: null }])}
+              onOpenMod={(id) => {
+                // 【v51】归档视图下进入该模组 sourcePath；旧挂载点视图逐字不变。
+                if (!archiveView) {
+                  actions.fmNavigate([{ modId: id, nodeId: null }]);
+                  return;
+                }
+                const mod = mods.find((item) => item.id === id);
+                if (mod) {
+                  actions.fmNavigate(archiveModRootPath(mod));
+                }
+              }}
             />
             {deepHits.length > 0 && (
               <section className="app-card p-4" aria-label="深度命中">
@@ -1008,7 +1137,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       <FMTaskBar
         clipboardCount={clipboardCount}
         multiSelectMode={multiSelectMode}
-        canPaste={browsing && clipboardCount > 0}
+        canPaste={browsing && clipboardCount > 0 && canEditHere}
         canCompress={selectedRefs.length > 0}
         onSelect={() => {
           if (multiSelectMode) {

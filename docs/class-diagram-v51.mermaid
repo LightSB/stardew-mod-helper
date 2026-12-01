@@ -1,0 +1,153 @@
+classDiagram
+  %% ===== v51 原始数据模型（零改动，只读消费） =====
+  class LocalMod {
+    +id: string
+    +name: string
+    +fileTree: FSTreeNode[]
+    +sourcePath?: string
+    +groupPath?: string
+    +rootFolder: string
+    +isPlainFolder?: boolean
+    +nexusModIds: number[]
+    +uniqueId: string
+  }
+  class FSTreeNode {
+    +nodeId: string
+    +name: string
+    +kind: "dir" | "file"
+    +children: FSTreeNode[]
+    +data?: Blob
+    +size: number
+    +mime?: string
+  }
+  class FlatFileItem {
+    +path: string
+    +blob: Blob
+    +mime?: string
+  }
+
+  %% ===== v51 新增：共享判定 =====
+  class SystemEntry {
+    +isSystemEntry(name: string) boolean
+    +note: "__MACOSX / ._* / .DS_Store（Thumbs.db 已移出）"
+  }
+
+  %% ===== v51 新增：归档树纯函数层 =====
+  class ArchiveIndex {
+    +roots: ArchiveNode[]
+    +byPath: Map~string, ArchiveNode~
+    +filesByPrefix(path: string) FlatFileItem[]
+  }
+  class ArchiveNode {
+    +name: string
+    +archivePath: string
+    +kind: "dir" | "file"
+    +isSynthetic: boolean
+    +ref: NodeRef
+    +navRef: NodeRef
+    +source?: FSTreeNode
+    +size: number
+    +mime?: string
+  }
+  class ArchiveTreeModule {
+    +ARCHIVE_MOD_ID: string
+    +buildArchiveIndex(mods: LocalMod[]) ArchiveIndex
+    +listArchiveChildren(index, segments) ArchiveNode[]
+    +archivePathDisplayNames(segments, mods) string[]
+    +collectArchiveFiles(mods, paths) FlatFileItem[]
+    +archivePathOfNode(mod, nodeId) string | null
+    +isArchiveRef(ref) boolean
+    +deriveSourcePath(mod) string
+    +suppressAncestorPaths(paths) string[]
+    +note: "sourcePath=完整 folderPath（含前置），非末级 rootFolder"
+  }
+
+  %% ===== 契约增量（全部可选，旧夹具零改动） =====
+  class NodeRef {
+    +modId: string
+    +nodeId: string | null
+  }
+  class FMPath {
+    +segments: NodeRef[]
+  }
+  class FMNavState {
+    +path: FMPath
+    +returnPath: FMPath | null
+    +scrollY: number
+    +view?: "archive" | "mods"
+  }
+  class VirtualNode {
+    +ref: NodeRef
+    +name: string
+    +kind: "dir" | "file"
+    +isMountPoint: boolean
+    +navRef?: NodeRef
+    +isSynthetic?: boolean
+    +archivePath?: string
+    +source?: FSTreeNode
+  }
+
+  %% ===== 复用不改的服务与视图 =====
+  class ZipService {
+    +parseModsZip(file, mode, cb) ModParseOutcome
+    +packTreeToZip(mods, cb, wrapRootFolder, modWrapFlags) Blob
+    +buildTreeFromPaths(items) FSTreeNode[]
+    +resolveModFolderName(mod) string
+    +sanitizeFileName(name, fallback) string
+    +buildPackFileName() string
+    +isSystemEntry(name) boolean
+  }
+  class VirtualFS {
+    +listVirtualChildren(path, mods) VirtualNode$
+    +mountPointName(mod) string
+    +pathDisplayNames(path, mods) string[]
+    +refToKey(ref) string
+    +note: "v51 零改动，compat 视图复用"
+  }
+  class FileManagerPage {
+    +archiveView: boolean
+    +children: VirtualNode[]
+    +crumbNames: string[]
+    +renderNode(node) ReactElement
+    +menuHandlersFor(node) object
+  }
+  class useAppState {
+    +fmNavigate(path) void
+    +fmCompress(refs) Promise~void~
+    +packSelected() Promise~void~
+  }
+  class workspaceReducer {
+    +initialState.fmNav.view: "archive"
+    +HYDRATE_LIBRARY: reset view
+    +SET_FM_NAV: passthrough view
+  }
+
+  %% ===== 关系 =====
+  LocalMod *-- FSTreeNode : fileTree（Blob 节点）
+  ArchiveTreeModule ..> LocalMod : 只读 sourcePath / fileTree
+  ArchiveTreeModule ..> FlatFileItem : 产出（打包中间结构）
+  ArchiveTreeModule ..> SystemEntry : 防御性再过滤
+  ArchiveTreeModule ..> ArchiveIndex : build
+  ArchiveTreeModule ..> ArchiveNode : produce
+  ArchiveIndex *-- ArchiveNode
+  ArchiveNode --> NodeRef : ref=真实目标 / navRef=归档段
+  FMPath o-- NodeRef
+  FMNavState --> FMPath
+  VirtualNode --> NodeRef
+  VirtualNode --> FSTreeNode : source
+  ZipService ..> SystemEntry : 再导出/转调
+  ZipService ..> FlatFileItem : packTreeToZip 消费
+  FileManagerPage --> ArchiveTreeModule : archiveView 时调用
+  FileManagerPage --> VirtualFS : compat 视图（零改动）
+  FileManagerPage --> useAppState : 零新增 action
+  useAppState --> ArchiveTreeModule : fmCompress 归档分支
+  useAppState --> ZipService : 复用 packTreeToZip / buildPackFileName
+  workspaceReducer --> FMNavState : view 会话态管理
+
+  %% ===== 【v51 实现回填】T01~T05 全部完成 =====
+  %% 新增文件：systemEntry.ts / archiveTree.ts；既有契约均可选字段，旧字面量零改动。
+  %% G1：deriveSourcePath 缺 sourcePath 时原样拼接 groupPath + rootFolder，不去重相邻同名段。
+  %% G2：collectArchiveFiles 入口 suppressAncestorPaths，祖先+后代同选只留最外层。
+  %% 归档段 nodeId 为从根起完整路径；当前层取末段，面包屑对每段取 basename。
+  %% fmCompress：collectArchiveFiles -> 按顶层分组 -> packTreeToZip(pseudo, cb, false) -> 单次下载。
+  %% 验证：1019 基线全绿 -> 1044 全绿；tsc --noEmit / npm run build 通过；既有断言 0 变更。

@@ -339,7 +339,11 @@ export interface FolderTreeUiState {
 
 /* ===== 【v45】Filza 式应用内文件管理器：虚拟路径 / 第五套勾选 / 剪贴板 ===== */
 
-/** 【v45】节点引用；nodeId === null 表示挂载点（mod 根），modId 不写入 FSTreeNode。 */
+/**
+ * 【v45】节点引用；nodeId === null 表示挂载点（mod 根），modId 不写入 FSTreeNode。
+ * 【v51】唯一哨兵：modId === '__archive__' 表示合成归档目录，此时 nodeId 为归档路径（非 FSTreeNode id）。
+ * 真实节点一律用真实 modId / nodeId；parseRefKey 已能原样往返，无需新增第二种哨兵。
+ */
 export interface NodeRef {
   modId: string;
   nodeId: string | null;
@@ -358,6 +362,12 @@ export interface VirtualNode {
   mime?: string;
   source?: FSTreeNode;
   mod?: LocalMod;
+  /** 【v51】归档视图下钻目标：恒为归档段 ref；旧视图不写此字段。 */
+  navRef?: NodeRef;
+  /** 【v51】true 表示 sourcePath 投影出的合成目录（只读，无 FSTreeNode）。 */
+  isSynthetic?: boolean;
+  /** 【v51】从归档根起的完整路径，'/' 分隔；仅归档视图节点携带。 */
+  archivePath?: string;
 }
 
 /** 【v45 / v50】单一剪贴板的一项；modId + nodeId 唯一定位。nodeId 为 null 表示整包挂载点。 */
@@ -377,6 +387,11 @@ export interface FMNavState {
   path: FMPath;
   returnPath: FMPath | null;
   scrollY: number;
+  /**
+   * 【v51】视图模式：'archive'=原始文件树（默认），'mods'=v45 挂载点兼容视图。
+   * 可选且仅会话态，不进 localStorage / IndexedDB；字段缺失的旧夹具自动走兼容视图。
+   */
+  view?: 'archive' | 'mods';
 }
 
 /** 【v45】深度命中：仅定位跳转，不带勾选框、不改 selectedPackIds。 */

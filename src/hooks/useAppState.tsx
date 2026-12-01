@@ -55,6 +55,7 @@ import type {
   FolderExpandMode,
   FolderTreeUiState,
   FSTreeNode,
+  FlatFileItem,
   LocalMod,
   NodeRef,
   ProgressInfo,
@@ -66,6 +67,11 @@ import type {
   WriteTextFileResult,
 } from '../types/workspace';
 import { isRealMod } from '../types/workspace';
+import {
+  archivePathDisplayNames,
+  collectArchiveFiles,
+  isArchiveRef,
+} from '../utils/archiveTree';
 import { copyText, downloadBlobFile } from '../utils/download';
 import {
   isInSubtree,
@@ -320,8 +326,8 @@ function createInitialState(
     lastParseIssues: [],
     // 【v44】重复报告同为会话态，展开后显式补回为普通可枚举字段。
     dedupeLog: [],
-    // 【v45】FM 会话态三个字段同样是展开时丢失的非枚举字段，生产态显式补回。
-    fmNav: { path: [], returnPath: null, scrollY: 0 },
+    // 【v45/v51】FM 会话态字段同样是展开时丢失的非枚举字段，生产态显式补回；默认归档视图。
+    fmNav: { path: [], returnPath: null, scrollY: 0, view: 'archive' },
     fmClipboard: null,
     fmSelectedNodeKeys: [],
     // 【v23/v35】同上：folderTreeUi 在生产态恢复为普通可枚举字段；
@@ -1118,6 +1124,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       scrollY: enteringFromRoot && typeof window !== 'undefined'
         ? Math.max(0, window.scrollY)
         : (Number.isFinite(current.scrollY) ? current.scrollY : 0),
+      // 【v51】视图是会话字段：导航原样透传；旧夹具缺字段时不写，继续走兼容视图。
+      ...(current.view === 'archive' || current.view === 'mods' ? { view: current.view } : {}),
     };
     dispatch({ type: 'SET_FM_NAV', nav });
   }, []);
@@ -1449,7 +1457,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const pseudoMods: LocalMod[] = [];
       // 【P3】与 pseudoMods 同序逐项记录包裹方式：挂载点套源包名，子目录/文件以节点自身为根。
       const wrapFlags: boolean[] = [];
+      const archivePaths: string[] = [];
       for (const ref of Array.isArray(refs) ? refs : []) {
+        // 【v51/T04】合成归档目录：先收集路径，统一在下方按所见层级打包。
+        if (isArchiveRef(ref)) {
+          if (typeof ref.nodeId === 'string' && ref.nodeId.length > 0) {
+            archivePaths.push(ref.nodeId);
+          }
+          continue;
+        }
         const mod = mods.find((candidate) => candidate.id === ref?.modId);
         if (!mod) {
           continue;
@@ -1465,13 +1481,62 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           wrapFlags.push(false);
         }
       }
+      if (archivePaths.length > 0) {
+        const items: FlatFileItem[] = collectArchiveFiles(mods, archivePaths);
+        // 按已规整的顶层名分组：每个伪 mod 只有一个顶层，wrapRootFolder=false
+        // 的 topOverride 只会改自己的顶层，不会误伤其他所选目录（-2 已在收集阶段完成）。
+        const grouped = new Map<string, FlatFileItem[]>();
+        for (const item of items) {
+          const top = item.path.split('/')[0] || 'Mods';
+          const bucket = grouped.get(top) ?? [];
+          bucket.push(item);
+          grouped.set(top, bucket);
+        }
+        for (const [top, bucket] of grouped) {
+          const tree = fsTree.buildTreeFromPaths(bucket);
+          const stats = fsTree.computeStats(tree);
+          pseudoMods.push({
+            id: `__archive__:${top}`,
+            name: top,
+            author: '',
+            version: '',
+            description: '',
+            manifest: null,
+            updateKeys: [],
+            nexusModIds: [],
+            fileTree: tree,
+            fileCount: stats.fileCount,
+            totalSize: stats.totalSize,
+            rootFolder: top,
+            source: 'folder-zip',
+            uniqueId: '',
+            updateStatus: 'latest',
+            updateInfo: null,
+            checkError: '',
+            lastCheckedAt: null,
+            addedAt: new Date().toISOString(),
+            manifestFoundPath: '',
+            manifestDepth: -1,
+          });
+          wrapFlags.push(false);
+        }
+      }
       if (pseudoMods.length === 0) {
         pushToast('请先勾选要压缩的文件或文件夹', 'error');
         return;
       }
       // 【主理人拍板 #4】挂载点根=源包名；子目录=当前目录名；多选=当前目录名.zip
       const nav = stateRef.current.fmNav;
-      const currentDir = pathDisplayNames(Array.isArray(nav?.path) ? nav.path : [], mods).pop() ?? '';
+      const navPath = Array.isArray(nav?.path) ? nav.path : [];
+      const archiveNavSegments = navPath
+        .map((ref) => (typeof ref?.nodeId === 'string' ? ref.nodeId : ''))
+        .filter((segment) => segment.length > 0);
+      // 【v51】归档导航由 __archive__ 哨兵标识：面包屑取归档段名；
+      // 旧挂载点 ref 逐字沿用 pathDisplayNames（兼容视图包名口径零改）。
+      const isArchiveNav = navPath.length > 0 && navPath.every((ref) => isArchiveRef(ref));
+      const currentDir = isArchiveNav && archiveNavSegments.length > 0
+        ? archivePathDisplayNames(archiveNavSegments, mods).pop() ?? ''
+        : pathDisplayNames(navPath, mods).pop() ?? '';
       const rawName = pseudoMods.length > 1 ? currentDir : (pseudoMods[0].rootFolder || currentDir);
       const zipName = String(rawName ?? '')
         .replace(/[<>:"/\\|?*\x00-\x1F\x7F]/g, '')
