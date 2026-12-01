@@ -1,13 +1,14 @@
 /**
- * 【v47/T02】文件管理器多选会话态状态机：fmSelectedNodeKeys（第五套）的唯一 UI 写入口。
- * - phase 只存组件内 useState，不进 WorkspaceState、不持久化；
- * - enter/exit/clear 收口退出语义；exit 与 clear 只调 clearFMSelection，零触碰其余四套；
- * - 批量全选复用 reducer 既有 SET_FM_SELECTION（经 actions.setFMSelection），不新增 reducer action。
+ * 【v47 → v48/T04】文件管理器多选会话态适配器。
+ * v48 起唯一勾选写入口是 useUnifiedSelection；本 Hook 只做 node 作用域适配，
+ * 对外签名与行为逐字不变（exit / clear 只调 clearFMSelection，零触碰其余四套），
+ * 保证 v47 直接挂载本 Hook 的测试继续全绿。
  */
-import { useCallback, useMemo, useState } from 'react';
-import { useApp } from './useAppState';
+import { useCallback } from 'react';
+import { fromLegacyKey } from '../utils/selectionKeys';
+import useUnifiedSelection, { type UnifiedPhase } from './useUnifiedSelection';
 
-export type FMSelectPhase = 'idle' | 'selecting';
+export type FMSelectPhase = UnifiedPhase;
 
 export interface FMSelectionApi {
   phase: FMSelectPhase;
@@ -21,66 +22,46 @@ export interface FMSelectionApi {
   clear(): void;
 }
 
-/** 批量写入口：旧调用点 / 测试 mock 未提供 setFMSelection 时退化为逐项复用已有时。 */
-type BatchSelectionAction = (keys: string[], selected: boolean) => void;
+/** 第五套旧裸键（refToKey）→ 统一 node 键。 */
+const nodeKey = (key: string) => fromLegacyKey('node', key);
 
 export default function useFMSelection(): FMSelectionApi {
-  const { state, actions } = useApp();
-  const [phase, setPhase] = useState<FMSelectPhase>('idle');
-  const selectedKeys: string[] = Array.isArray(state.fmSelectedNodeKeys) ? state.fmSelectedNodeKeys : [];
-  const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
+  const unified = useUnifiedSelection();
 
-  const batchAction = (actions as typeof actions & { setFMSelection?: BatchSelectionAction }).setFMSelection;
-  const setSelection: BatchSelectionAction = useCallback((keys, selected) => {
-    const safeKeys = (Array.isArray(keys) ? keys : []).filter(
-      (key): key is string => typeof key === 'string' && key.length > 0,
-    );
-    if (typeof batchAction === 'function') {
-      batchAction(safeKeys, selected);
-      return;
-    }
-    for (const key of safeKeys) {
-      actions.fmToggleSelect(key, selected);
-    }
-  }, [actions, batchAction]);
-
-  const isSelected = useCallback((key: string): boolean => selectedSet.has(key), [selectedSet]);
+  const isSelected = useCallback((key: string): boolean => unified.isSelected(nodeKey(key)), [unified.isSelected]);
 
   const enter = useCallback((): void => {
-    setPhase('selecting');
-  }, []);
+    unified.enter('node');
+  }, [unified.enter]);
 
   const exit = useCallback((): void => {
-    actions.clearFMSelection();
-    setPhase('idle');
-  }, [actions]);
+    unified.exit('node');
+  }, [unified.exit]);
 
   const toggle = useCallback((key: string, on: boolean): void => {
-    actions.fmToggleSelect(key, on);
-  }, [actions]);
+    unified.toggle(nodeKey(key), on);
+  }, [unified.toggle]);
 
   const selectAll = useCallback((keys: string[]): void => {
-    setSelection(keys, true);
-  }, [setSelection]);
+    unified.selectAll((Array.isArray(keys) ? keys : []).map(nodeKey));
+  }, [unified.selectAll]);
 
+  /** 旧契约：invert 逐项 fmToggleSelect（不走批量 action）。 */
   const invert = useCallback((keys: string[]): void => {
-    const safeKeys = (Array.isArray(keys) ? keys : []).filter(
-      (key): key is string => typeof key === 'string' && key.length > 0,
-    );
-    for (const key of safeKeys) {
-      actions.fmToggleSelect(key, !selectedSet.has(key));
+    for (const key of Array.isArray(keys) ? keys : []) {
+      const unifiedKey = nodeKey(key);
+      unified.toggle(unifiedKey, !unified.isSelected(unifiedKey));
     }
-  }, [actions, selectedSet]);
+  }, [unified.isSelected, unified.toggle]);
 
   const clear = useCallback((): void => {
-    actions.clearFMSelection();
-    setPhase('idle');
-  }, [actions]);
+    unified.clear('node');
+  }, [unified.clear]);
 
   return {
-    phase,
+    phase: unified.phase,
     isSelected,
-    selectedCount: selectedKeys.length,
+    selectedCount: unified.count('node'),
     enter,
     exit,
     toggle,

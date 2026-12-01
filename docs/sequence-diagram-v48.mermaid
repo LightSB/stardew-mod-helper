@@ -1,0 +1,72 @@
+sequenceDiagram
+  autonumber
+  actor U as 用户
+  participant N as FMNavBar(⋯)
+  participant P as FileManagerPage
+  participant H as FMMoreMenu(宿主)
+  participant L as LibraryActionsMenu(external)
+  participant S as useUnifiedSelection
+  participant A as AppActions(既有)
+  participant D as document/body
+
+  %% ===== ① ⋯ 打开统一菜单 =====
+  U->>N: 点击 ⋯（aria-label=更多操作）
+  N->>P: onMore()
+  P->>P: setMoreOpen(v => !v)
+  P->>H: open / onOpenChange / anchorRef=moreBtnRef / 全部既有回调
+  H->>L: triggerMode=external + headerContent=文件操作组
+  L->>L: updatePosition()：anchor rect + SAFE_TOP/SAFE_BOTTOM clamp
+  L->>D: 注册 mousedown/click/Escape；body.style.overflow=hidden
+  L-->>U: Portal → body，z-50 单面板（无遮罩）
+
+  %% ===== ② 菜单项点击 =====
+  U->>L: 点击「检查更新」
+  L->>L: requestClose() → onOpenChange(false)
+  L->>P: onCheckUpdate()
+  P->>U: dispatch sdmh:check-update + toast「正在检查更新…」
+  D->>L: cleanup：移除监听、恢复 overflow
+
+  %% ===== ③ 关闭路径（锚点 / 外部 / Escape） =====
+  alt 再点 ⋯
+    U->>N: 点击 ⋯
+    N->>P: onMore() → setMoreOpen(false)
+    Note over L,D: handleOutside 排除 anchorRef → 不会双翻转
+  else 点面板外空白
+    U->>D: mousedown/click 外部
+    D->>L: handleOutside → onOpenChange(false)
+  else Escape
+    U->>D: keydown Escape
+    D->>L: handleKeyDown → onOpenChange(false)
+  end
+  Note over U,P: 无遮罩 → 关闭后下一次点文件行不会被吞
+
+  %% ===== ④ 统一勾选：进入 / 勾选 / 退出 =====
+  U->>N: 点「选择」
+  N->>P: onToggleEdit()
+  P->>S: enter('node')
+  S->>S: phase=selecting, activeScope=node
+  U->>P: 勾选文件行
+  P->>S: toggle(toLegacyKey('node:uuid::nodeId'), true)
+  S->>A: fmToggleSelect(key, true)
+  A->>A: SET_FM_SELECTION（既有 reducer）
+  U->>N: 点「完成」
+  N->>P: onToggleEdit()
+  P->>S: exit('node')
+  S->>A: clearFMSelection()
+  S->>S: phase=idle
+
+  %% ===== ⑤ 一键清空全部勾选 =====
+  U->>L: ⋯ → 清空全部勾选
+  L->>P: onClearAllSelection()
+  P->>S: clear('all')
+  par local + nexus
+    S->>A: clearPackSelection()
+  and update
+    S->>A: setUpdateSelect(selectedUpdateIds, false)
+  and folder
+    S->>A: clearFolderCheck()
+  and node
+    S->>A: clearFMSelection()
+  end
+  A-->>P: 同批次 React 更新 → 四字段归零
+  P->>U: 计数归零，phase=idle，菜单已关闭

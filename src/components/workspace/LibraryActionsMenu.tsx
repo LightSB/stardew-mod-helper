@@ -9,6 +9,8 @@ import type {
   ComponentType,
   KeyboardEvent as ReactKeyboardEvent,
   ReactElement,
+  ReactNode,
+  RefObject,
 } from 'react';
 import type { ExportFormat } from '../../services/exportService';
 import type { SortMode } from '../../types/workspace';
@@ -54,6 +56,20 @@ export interface LibraryActionsMenuProps {
   onCheckAll?: () => void;
   onCheckSelected?: () => void;
   checkedFolderCount?: number;
+
+  /* ===== 【v48/T02】外锚受控模式：全部可选，默认 self，既有 DOM / 行为零变化 ===== */
+  /** self：渲染自身触发按钮（v10~v24 直接挂载契约）；external：不渲染，由父级锚点控制。 */
+  triggerMode?: 'self' | 'external';
+  /** external 模式的唯一真值；internal open state 在 external 下完全不写。 */
+  open?: boolean;
+  onOpenChange?: (next: boolean) => void;
+  /** 外部锚点：定位取它，外部点击判定排除它，避免「开了又关」。 */
+  anchorRef?: RefObject<HTMLElement>;
+  /** 插入同一 Portal 面板顶部的附加内容（FM 文件操作组）。 */
+  headerContent?: ReactNode;
+  /** 「检测全部」行副标题改用检测进度；未传时逐字沿用旧副标题。 */
+  checkAllBusy?: boolean;
+  checkAllSubtitle?: string;
 }
 
 /** 格式说明：竖排每行的副标题，点选仅切换、不导出。 */
@@ -228,8 +244,15 @@ export default function LibraryActionsMenu({
   onCheckAll,
   onCheckSelected,
   checkedFolderCount = 0,
+  triggerMode = 'self',
+  open: controlledOpen,
+  onOpenChange,
+  anchorRef,
+  headerContent,
+  checkAllBusy = false,
+  checkAllSubtitle,
 }: LibraryActionsMenuProps): ReactElement {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   /** 【v13】菜单 Portal 到 body，需单独持有面板节点用于外部点击判定。 */
@@ -240,13 +263,40 @@ export default function LibraryActionsMenu({
     maxHeight: 480,
   });
 
+  /** 【v48/T02】external 时 open 完全由父级持有；self 时旧 state 逐字保留。 */
+  const isExternal = triggerMode === 'external';
+  const open = isExternal ? (controlledOpen ?? false) : internalOpen;
+  const openRef = useRef(open);
+  openRef.current = open;
+
+  /** 所有内部关闭动作统一收口，禁止 external 模式写内部 open state。 */
+  const requestClose = useCallback((): void => {
+    if (isExternal) {
+      onOpenChange?.(false);
+    } else {
+      setInternalOpen(false);
+    }
+  }, [isExternal, onOpenChange]);
+
+  /** setOpen 保持原有调用点不变；external 时映射为 onOpenChange。 */
+  const setOpen = useCallback((next: boolean | ((previous: boolean) => boolean)): void => {
+    if (isExternal) {
+      const value = typeof next === 'function' ? next(openRef.current) : next;
+      onOpenChange?.(value);
+      return;
+    }
+    setInternalOpen(next);
+  }, [isExternal, onOpenChange]);
+
   /**
    * 【v12/R3a → v14】fixed 锚定按钮 rect，左右夹紧、下方不足向上翻；
    * 宽度由样式 min(16rem, calc(100dvw - 2rem)) 控制，不再依赖按钮父容器宽度。
    * v14：maxHeight 与 top 均按安全区 clamp；背景滚动已锁定，无需 scroll 重算。
    */
   const updatePosition = useCallback((): void => {
-    const rect = buttonRef.current?.getBoundingClientRect();
+    // external 以父级 ⋯ 为锚点；self 仍取自身触发按钮 rect，逐字等价。
+    const anchor = isExternal ? anchorRef?.current : buttonRef.current;
+    const rect = anchor?.getBoundingClientRect();
     const viewportWidth = typeof window === 'undefined' ? 375 : window.innerWidth || 375;
     const viewportHeight = typeof window === 'undefined' ? 667 : window.innerHeight || 667;
     const widthPx = Math.min(256, Math.max(0, viewportWidth - 32));
@@ -270,7 +320,7 @@ export default function LibraryActionsMenu({
       : below;
     const top = Math.min(Math.max(preferredTop, minTop), maxTop);
     setPosition({ top, left, maxHeight });
-  }, []);
+  }, [anchorRef, isExternal]);
 
   /**
    * 【v14/P0】打开时锁定背景滚动：fixed 位置一次算好即可；
@@ -303,13 +353,16 @@ export default function LibraryActionsMenu({
       // 必须同时排除菜单自身节点，否则点击菜单项会被外部点击判定误关。
       const inContainer = containerRef.current?.contains(event.target) ?? false;
       const inMenu = menuRef.current?.contains(event.target) ?? false;
-      if (!inContainer && !inMenu) {
-        setOpen(false);
+      // 【v48】锚点 Portal 在 body 且不在 containerRef 内：必须显式排除，
+      // 否则点 ⋯ 会被外部判定先关、再由锚点 onClick 打开，出现双翻转。
+      const inAnchor = isExternal && (anchorRef?.current?.contains(event.target) ?? false);
+      if (!inContainer && !inMenu && !inAnchor) {
+        requestClose();
       }
     };
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
-        setOpen(false);
+        requestClose();
       }
     };
     // 同时监听 mousedown / click，兼容真实指针与测试环境的不同派发方式。
@@ -321,7 +374,7 @@ export default function LibraryActionsMenu({
       document.removeEventListener('click', handleOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open]);
+  }, [anchorRef, isExternal, open, requestClose]);
 
   /** 格式按钮键盘语义与 MenuRow 一致：Enter/Space 触发回调。 */
   const handleFormatKeyDown = (
@@ -338,22 +391,24 @@ export default function LibraryActionsMenu({
 
   return (
     <div className="relative" ref={containerRef}>
-      <button
-        ref={buttonRef}
-        type="button"
-        className="secondary-btn h-11 w-full min-w-0 truncate whitespace-nowrap px-2 text-[11px]"
-        aria-expanded={open}
-        aria-haspopup="menu"
-        aria-label="更多操作"
-        onClick={() => {
-          if (!open) {
-            updatePosition();
-          }
-          setOpen((previous) => !previous);
-        }}
-      >
-        更多操作 <span aria-hidden="true">▾</span>
-      </button>
+      {!isExternal && (
+        <button
+          ref={buttonRef}
+          type="button"
+          className="secondary-btn h-11 w-full min-w-0 truncate whitespace-nowrap px-2 text-[11px]"
+          aria-expanded={open}
+          aria-haspopup="menu"
+          aria-label="更多操作"
+          onClick={() => {
+            if (!open) {
+              updatePosition();
+            }
+            setOpen((previous) => !previous);
+          }}
+        >
+          更多操作 <span aria-hidden="true">▾</span>
+        </button>
+      )}
 
       {open && (
         <Portal>
@@ -361,7 +416,9 @@ export default function LibraryActionsMenu({
           ref={menuRef}
           role="menu"
           aria-label="更多操作菜单"
-          className="app-card fixed left-0 z-40 mt-2 w-64 max-w-[calc(100vw-2rem)] max-h-[60vh] overflow-y-auto overscroll-contain p-1.5"
+          id={isExternal ? 'fm-more-panel' : undefined}
+          data-testid={isExternal ? 'fm-more-panel' : undefined}
+          className={`app-card fixed left-0 ${isExternal ? 'fm-more-panel z-50' : 'z-40'} mt-2 w-64 max-w-[calc(100vw-2rem)] max-h-[60vh] overflow-y-auto overscroll-contain p-1.5`}
           style={{
             position: 'fixed',
             top: position.top,
@@ -371,14 +428,21 @@ export default function LibraryActionsMenu({
             maxWidth: 'calc(100dvw - 2rem)',
           }}
         >
+          {/* 【v48/T02】同面板顶部宿主内容：文件操作组与统一勾选计数由 FMMoreMenu 注入。 */}
+          {headerContent !== undefined && (
+            <div className="border-b pb-1" style={{ borderColor: 'var(--app-border)' }}>
+              {headerContent}
+            </div>
+          )}
           {/* 操作组 */}
           {/* 【v45】检测全部 / 检测所选：口径沿用 LocalModLibrary，未传回调时不渲染。 */}
           {onCheckAll !== undefined && (
             <MenuRow
               icon={ExpandIcon}
               title="检测全部"
-              subtitle="检测所有真实模组"
+              subtitle={checkAllBusy && checkAllSubtitle ? checkAllSubtitle : '检测所有真实模组'}
               ariaLabel="检测全部"
+              disabled={isExternal && checkAllBusy}
               onClick={() => {
                 setOpen(false);
                 onCheckAll();

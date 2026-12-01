@@ -1,7 +1,8 @@
 /**
  * 【v47】Filza 式底部图标任务栏：工作区页面内 sticky，位于全局 TabBar 之上（z-30 < z-40）。
- * 常态承载：选择 / 搜索 / 排序 / 上传 / 打包所选 / 更多操作 / 粘贴 / 压缩；
- * 多选态承载：全选 / 反选 / 复制 / 剪切 / 移动 / 压缩 / 清空勾选 / 完成。
+ * 常态承载：选择 / 搜索 / 排序 / 上传 / 打包所选 / 粘贴 / 压缩（7 格均分）；
+ * 多选态承载：全选 / 反选 / 复制 / 剪切 / 移动 / 压缩 / 清空勾选 / 完成（8 格不变）。
+ * 【v48/T03】「更多操作」统一收口到 FMNavBar 右上角 ⋯；onMore 仅保留为可选弃用 prop。
  * 「打包所选」textContent 逐字不变；disabled 改为「可点 + 明确 toast」，杜绝静默点不动。
  */
 import type { ReactElement } from 'react';
@@ -25,7 +26,8 @@ export interface FMTaskBarProps {
   onSort: () => void;
   onSearch: () => void;
   onUpload: () => void;
-  onMore: () => void;
+  /** 【v48/T03】已弃用：FM 页面不再渲染底部「更多操作」，统一由 ⋯ 打开；保留可选避免外部调用编译失败。 */
+  onMore?: () => void;
   onPack: () => void;
   onPaste: () => void;
   onCompress: () => void;
@@ -101,7 +103,6 @@ export default function FMTaskBar({
   onSort,
   onSearch,
   onUpload,
-  onMore,
   onPack,
   onPaste,
   onCompress,
@@ -180,9 +181,6 @@ export default function FMTaskBar({
         onDisabledHint={onDisabledHint}
       >
         <CompressIcon className="h-5 w-5" />
-      </TaskButton>
-      <TaskButton label="更多操作" onClick={onMore}>
-        <MoreIcon className="h-5 w-5" />
       </TaskButton>
     </div>
   );

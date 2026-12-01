@@ -184,10 +184,11 @@ html[data-font='custom'] body {
   }
   .tree-row:hover { background: var(--chip-main-bg); }
 
-  /* ===== 【v47】z-index 层级规范（固化，禁止随意上调）=====
+  /* ===== 【v47 / v48】z-index 层级规范（固化，禁止随意上调）=====
      StatusBar z-40 top-0(+safe) < NavBar / TaskBar z-30 < TabBar z-40 fixed bottom-0 < Portal 菜单/模态 z-50 fixed inset-0。
      遮罩层只在宿主渲染时存在（menuNode / importOpen / modal state），点击空白必须关闭。
-     body 无 padding-top、StatusBar 无 blur（v42 红线）。 */
+     body 无 padding-top、StatusBar 无 blur（v42 红线）。
+     【v48】⋯ 统一菜单 Portal 到 body 后使用 z-50，且不加全屏遮罩；self 模式旧菜单层级保持 z-40 不动。 */
   /* ===== 【v46】Filza 式交互：导航 / 行 / 任务栏 / 双底栏层级 ===== */
   /* 顶部第二行 sticky：紧贴 StatusBar 之下，z-30 < StatusBar 的 z-40；无 blur。 */
   .fm-nav-bar {
@@ -217,6 +218,12 @@ html[data-font='custom'] body {
     border-color: var(--app-border);
     background-color: var(--app-surface);
     box-shadow: 0 -6px 18px -14px rgba(15, 23, 42, 0.25);
+  }
+
+  /* 【v48/T02】⋯ 统一菜单面板：沿用 app-card 观感，Portal z-50 高于 TabBar/StatusBar；
+     面板自身滚动，不挂 capture scroll 监听，避免 iOS 内部滚动被误判为外部交互。 */
+  .fm-more-panel {
+    @apply fixed z-50 mt-2 w-64 max-w-[calc(100vw-2rem)] max-h-[60vh] overflow-y-auto overscroll-contain p-1.5;
   }
 
   /* 【v4】面包屑：可横向滚动的长路径 */

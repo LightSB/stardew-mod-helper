@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactElement, type ReactNode } from 'react';
 import type { DedupeLogEntry } from '../../types/dedupeLog';
 import Portal from '../ui/Portal';
 import DedupeReportPanel from './DedupeReportPanel';
@@ -18,12 +18,19 @@ interface FMMoreMenuProps extends LibraryActionsMenuProps {
   canAddIntoNode?: boolean;
   onClearSelection?: () => void;
   canClearSelection?: boolean;
+  /** 【v48/T04】一键全清：清四字段；旧 onClearSelection 保留为兼容回退。 */
+  onClearAllSelection?: () => void;
+  canClearAllSelection?: boolean;
+  /** 【v48/T04】统一计数与待更新单列，展示在面板副标题。 */
+  selectionCount?: number;
+  updateCount?: number;
 }
 
 /**
- * 【v47】「更多操作」菜单宿主：既有检测 / 去重 / 批量后缀 / 导出 / 复制过期 ID / 排序 /
- * 展开折叠 / 清空库入口全部透传 LibraryActionsMenu，按钮与结果文案逐字不改；
- * 新增 Filza 文件入口与「检查更新」按条件渲染，未传回调时 DOM 契约零变化。
+ * 【v48/T02】「更多操作」纯宿主：不再渲染常驻 app-card 文件操作横条，
+ * 文件操作组作为 headerContent 塞进 LibraryActionsMenu 的同一个 Portal 面板；
+ * ⋯ 是唯一触发器（external 受控），dedupe 详情仍为独立 Portal 弹窗。
+ * 既有可选 props 全部保留，未传时 DOM 契约零变化。
  */
 export default function FMMoreMenu({
   dedupeEntries = [],
@@ -36,78 +43,83 @@ export default function FMMoreMenu({
   canAddIntoNode = false,
   onClearSelection,
   canClearSelection = false,
+  triggerMode = 'self',
+  open,
+  onOpenChange,
+  anchorRef,
+  headerContent,
+  checkAllBusy = false,
+  checkAllSubtitle,
+  onClearAllSelection,
+  canClearAllSelection = false,
+  selectionCount = 0,
+  updateCount = 0,
   ...menuProps
-}: FMMoreMenuProps) {
+}: FMMoreMenuProps): ReactElement {
   const [reportOpen, setReportOpen] = useState(false);
   const entries = Array.isArray(dedupeEntries) ? dedupeEntries : [];
+  const clearAllHandler = onClearAllSelection ?? onClearSelection;
+  const showClearAll = clearAllHandler !== undefined && (canClearAllSelection || canClearSelection);
   const hasFileActions = onCheckUpdate !== undefined
     || (canCloseBrowse && onCloseBrowse !== undefined)
     || (canAddIntoNode && (onAddFile !== undefined || onAddFolder !== undefined))
-    || (canClearSelection && onClearSelection !== undefined);
+    || showClearAll;
+
+  /** 面板内点击都先收口关闭，再执行父级回调；self 模式无外部控制时不写任何状态。 */
+  const runFileAction = (handler: () => void): void => {
+    onOpenChange?.(false);
+    handler();
+  };
+
+  const fileButton = (label: string, handler: () => void): ReactElement => (
+    <button
+      type="button"
+      role="menuitem"
+      className="tap-target flex w-full items-center rounded-xl px-3 py-2 text-left text-xs text-[var(--app-text)]"
+      onClick={() => runFileAction(handler)}
+      aria-label={label}
+    >
+      {label}
+    </button>
+  );
+
+  const totalCount = typeof selectionCount === 'number' && Number.isFinite(selectionCount)
+    ? Math.max(0, Math.floor(selectionCount))
+    : 0;
+  const pendingCount = typeof updateCount === 'number' && Number.isFinite(updateCount)
+    ? Math.max(0, Math.floor(updateCount))
+    : 0;
+
+  const fileActions: ReactNode = hasFileActions ? (
+    <div role="group" aria-label="文件操作" className="pb-1">
+      {onCheckUpdate && fileButton('检查更新', onCheckUpdate)}
+      {canCloseBrowse && onCloseBrowse && fileButton('关闭浏览', onCloseBrowse)}
+      {canAddIntoNode && onAddFile && fileButton('添加文件', onAddFile)}
+      {canAddIntoNode && onAddFolder && fileButton('新建文件夹', onAddFolder)}
+      {showClearAll && fileButton('清空全部勾选', clearAllHandler as () => void)}
+      {(totalCount > 0 || pendingCount > 0) && (
+        <p className="px-3 py-1 text-[11px] text-[var(--app-muted)]" aria-label="统一勾选计数">
+          已选 {totalCount} 项{pendingCount > 0 ? ` · 待更新 ${pendingCount}` : ''}
+        </p>
+      )}
+    </div>
+  ) : null;
+
+  const mergedHeader: ReactNode = headerContent !== undefined || fileActions !== null
+    ? <>{headerContent}{fileActions}</>
+    : undefined;
 
   return (
     <>
-      {hasFileActions && (
-        <div className="app-card p-2" role="group" aria-label="文件操作">
-          {onCheckUpdate && (
-            <button
-              type="button"
-              role="menuitem"
-              className="tap-target flex w-full items-center rounded-xl px-3 py-2 text-left text-xs text-[var(--app-text)]"
-              onClick={onCheckUpdate}
-              aria-label="检查更新"
-            >
-              检查更新
-            </button>
-          )}
-          {canCloseBrowse && onCloseBrowse && (
-            <button
-              type="button"
-              role="menuitem"
-              className="tap-target flex w-full items-center rounded-xl px-3 py-2 text-left text-xs text-[var(--app-text)]"
-              onClick={onCloseBrowse}
-              aria-label="关闭浏览"
-            >
-              关闭浏览
-            </button>
-          )}
-          {canAddIntoNode && onAddFile && (
-            <button
-              type="button"
-              role="menuitem"
-              className="tap-target flex w-full items-center rounded-xl px-3 py-2 text-left text-xs text-[var(--app-text)]"
-              onClick={onAddFile}
-              aria-label="添加文件"
-            >
-              添加文件
-            </button>
-          )}
-          {canAddIntoNode && onAddFolder && (
-            <button
-              type="button"
-              role="menuitem"
-              className="tap-target flex w-full items-center rounded-xl px-3 py-2 text-left text-xs text-[var(--app-text)]"
-              onClick={onAddFolder}
-              aria-label="新建文件夹"
-            >
-              新建文件夹
-            </button>
-          )}
-          {canClearSelection && onClearSelection && (
-            <button
-              type="button"
-              role="menuitem"
-              className="tap-target flex w-full items-center rounded-xl px-3 py-2 text-left text-xs text-[var(--app-text)]"
-              onClick={onClearSelection}
-              aria-label="清空勾选"
-            >
-              清空勾选
-            </button>
-          )}
-        </div>
-      )}
       <LibraryActionsMenu
         {...menuProps}
+        triggerMode={triggerMode}
+        open={open}
+        onOpenChange={onOpenChange}
+        anchorRef={anchorRef}
+        headerContent={mergedHeader}
+        checkAllBusy={checkAllBusy}
+        checkAllSubtitle={checkAllSubtitle}
         dedupeCount={entries.length}
         onShowDedupe={onClearDedupe ? () => setReportOpen(true) : undefined}
       />

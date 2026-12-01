@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { APP_CONFIG } from '../../config';
 import { useApp } from '../../hooks/useAppState';
 import useFMGesture from '../../hooks/useFMGesture';
-import useFMSelection from '../../hooks/useFMSelection';
+import useUnifiedSelection from '../../hooks/useUnifiedSelection';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { useRestoreScroll } from '../../hooks/useRestoreScroll';
 import { useToast } from '../../hooks/useToast';
@@ -41,6 +41,7 @@ import {
   textPreview,
   type TextPreview,
 } from '../../utils/fsTree';
+import { fromLegacyKey } from '../../utils/selectionKeys';
 import {
   findDeepNodeHits,
   parseIdListQuery,
@@ -193,9 +194,11 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const parentId: string | null = path.length > 0 ? path[path.length - 1].nodeId : null;
   const moveTargets = useMemo(() => collectMoveTargets(mods), [mods]);
 
-  // 【v47/T02】多选会话态：状态机是唯一写入口，phase 不进 WorkspaceState。
-  const selection = useFMSelection();
+  // 【v48/T01+T04】统一勾选门面：phase 不进 WorkspaceState；FM 只写 node 作用域。
+  const selection = useUnifiedSelection();
   const multiSelectMode = selection.phase === 'selecting';
+  const unifiedCount = selection.count('all');
+  const updateCount = selection.count('update');
 
   // 【v46】UI 会话态：刷新即失，不进 WorkspaceState，不碰五套勾选。
   const [menuNode, setMenuNode] = useState<VirtualNode | null>(null);
@@ -211,7 +214,9 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   );
 
   const fileInput = useRef<HTMLInputElement>(null);
-  const moreMenuRef = useRef<HTMLDivElement>(null);
+  /** 【v48/T02】⋯ 菜单唯一受控真值：不进 WorkspaceState，锚点即导航栏 ⋯。 */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
   const checkingTotalRef = useRef(0);
   const [manifestEdit, setManifestEdit] = useState<EditState | null>(null);
   const [jsonEdit, setJsonEdit] = useState<EditState | null>(null);
@@ -233,6 +238,11 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     window.addEventListener('sdmh:update-notice', onNotice);
     return () => window.removeEventListener('sdmh:update-notice', onNotice);
   }, [pushToast]);
+
+  /** 【v48/T03】切页 / 搜索态 / 多选态变化即关菜单，避免旧页面上下文里的条目被误点。 */
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [state.tab, query, path, multiSelectMode]);
 
   const handleCheckUpdate = (): void => {
     pushToast('正在检查更新…', 'info');
@@ -296,8 +306,9 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     void actions.checkUpdates(false, targetLocalIds);
   };
 
-  /* ===== 第五套勾选与 FM 操作 ===== */
-  const isSelected = (ref: NodeRef): boolean => selection.isSelected(refToKey(ref));
+  /* ===== 第五套勾选与 FM 操作（统一门面 node 作用域） ===== */
+  const nodeKey = (ref: NodeRef) => fromLegacyKey('node', refToKey(ref));
+  const isSelected = (ref: NodeRef): boolean => selection.isSelected(nodeKey(ref));
   const selectedRefs = selectedKeys
     .map((key) => parseRefKey(key))
     .filter((ref): ref is NodeRef => ref !== null && mods.some((mod) => mod.id === ref.modId));
@@ -305,7 +316,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     .filter((ref) => ref.nodeId !== null)
     .map((ref) => ({ modId: ref.modId, nodeId: ref.nodeId as string }));
   /** 全选 / 反选范围：当前可见列表（虚拟根允许 modId::@root 勾选）。 */
-  const visibleKeys = useMemo(() => children.map((node) => refToKey(node.ref)), [children]);
+  const visibleKeys = useMemo(() => children.map((node) => fromLegacyKey('node', refToKey(node.ref))), [children]);
 
   const handleOpen = async (node: VirtualNode): Promise<void> => {
     if (node.kind === 'dir') {
@@ -529,7 +540,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     }
     const callbacks: FMNodeRowCallbacks = {
       onToggleSelect: (selected: boolean): void => {
-        selectionRef.current.toggle(key, selected);
+        selectionRef.current.toggle(fromLegacyKey('node', key), selected);
       },
       onOpen: (): void => {
         if (suppressClickRef.current()) {
@@ -547,10 +558,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     };
     rowCallbacksRef.current.set(key, callbacks);
     return callbacks;
-  };
-
-  const openMoreMenu = (): void => {
-    moreMenuRef.current?.querySelector<HTMLButtonElement>('[aria-label="更多操作"]')?.click();
   };
 
   const handleDisabledHint = (label: string): void => {
@@ -571,8 +578,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   /** 节点操作回调：菜单 7 项文案逐字不变，全部只写第五套勾选。 */
   const menuHandlersFor = (node: VirtualNode) => ({
     onSelect: () => {
-      selection.enter();
-      selection.toggle(refToKey(node.ref), true);
+      selection.enter('node');
+      selection.toggle(nodeKey(node.ref), true);
     },
     onCopy: node.ref.nodeId !== null && node.kind === 'dir'
       ? () => actions.fmCopy([{ modId: node.ref.modId, nodeId: node.ref.nodeId as string }])
@@ -619,12 +626,58 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         onBack={navigateUp}
         onToggleEdit={() => {
           if (multiSelectMode) {
-            selection.exit();
+            selection.exit('node');
           } else {
-            selection.enter();
+            selection.enter('node');
           }
         }}
-        onMore={openMoreMenu}
+        onMore={() => setMoreOpen((value) => !value)}
+        moreOpen={moreOpen}
+        moreButtonRef={moreBtnRef}
+      />
+
+      {/* 【v48/T02】唯一「更多操作」面板：文件操作组 + 旧菜单全部条目同处一个 Portal。 */}
+      <FMMoreMenu
+        triggerMode="external"
+        open={moreOpen}
+        onOpenChange={setMoreOpen}
+        anchorRef={moreBtnRef}
+        sort={sort}
+        exportFormat={exportFormat}
+        showIds={showIds}
+        onToggleSort={() => actions.setLibrarySort(nextSortMode(sort))}
+        onToggleIds={() => setShowIds((value) => !value)}
+        onExportFormatChange={setExportFormat}
+        onExport={(format) => actions.exportLibrary(format)}
+        onClear={() => actions.clearLocalLibrary()}
+        onBatchAppendSuffix={() => { setBatchScope('all'); setBatchSuffixOpen(true); }}
+        batchSuffixDisabled={mods.length === 0}
+        onBatchAppendSuffixSelected={() => { setBatchScope('selected'); setBatchSuffixOpen(true); }}
+        selectedCount={state.selectedPackIds.length}
+        selectedSuffixDisabled={mods.length === 0 || state.selectedPackIds.length === 0}
+        onCopyOutdatedIds={() => void actions.copyOutdatedIds()}
+        outdatedCount={collectOutdatedModIds(mods).length}
+        onExpandAll={() => actions.setFolderExpandMode('all')}
+        onCollapseAll={() => actions.setFolderExpandMode('none')}
+        dedupeEntries={state.dedupeLog ?? []}
+        onClearDedupe={actions.clearDedupeLog}
+        onCheckAll={doCheckAll}
+        onCheckSelected={doCheckSelected}
+        checkedFolderCount={checkedKeys.size}
+        checkAllBusy={checking}
+        checkAllSubtitle={checking ? `检测中 ${checkingDone}/${checkingTotal}` : undefined}
+        onCheckUpdate={handleCheckUpdate}
+        onCloseBrowse={handleCloseBrowse}
+        canCloseBrowse={browsing}
+        onAddFile={handleAddFile}
+        onAddFolder={handleAddFolder}
+        canAddIntoNode={browsing && currentModId.length > 0}
+        onClearSelection={() => selection.clear('node')}
+        canClearSelection={selectedKeys.length > 0}
+        onClearAllSelection={() => selection.clear('all')}
+        canClearAllSelection={unifiedCount > 0}
+        selectionCount={unifiedCount}
+        updateCount={updateCount}
       />
 
       <div className="fm-body">
@@ -740,55 +793,14 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           </section>
         ) : null}
 
-        {/* 精简操作条：检测全部 / 更多（FMMoreMenu 宿主，文案逐字不变，入口全部可达）。 */}
-        <div className="fm-more-anchor mt-3" ref={moreMenuRef}>
-          <button
-            type="button"
-            className="secondary-btn h-10 text-xs"
-            disabled={checking}
-            onClick={doCheckAll}
-            aria-label="检测全部"
-          >
-            {checking ? `检测中 ${checkingDone}/${checkingTotal}` : '检测全部'}
-          </button>
-          <FMMoreMenu
-            sort={sort}
-            exportFormat={exportFormat}
-            showIds={showIds}
-            onToggleSort={() => actions.setLibrarySort(nextSortMode(sort))}
-            onToggleIds={() => setShowIds((value) => !value)}
-            onExportFormatChange={setExportFormat}
-            onExport={(format) => actions.exportLibrary(format)}
-            onClear={() => actions.clearLocalLibrary()}
-            onBatchAppendSuffix={() => { setBatchScope('all'); setBatchSuffixOpen(true); }}
-            batchSuffixDisabled={mods.length === 0}
-            onBatchAppendSuffixSelected={() => { setBatchScope('selected'); setBatchSuffixOpen(true); }}
-            selectedCount={state.selectedPackIds.length}
-            selectedSuffixDisabled={mods.length === 0 || state.selectedPackIds.length === 0}
-            onCopyOutdatedIds={() => void actions.copyOutdatedIds()}
-            outdatedCount={collectOutdatedModIds(mods).length}
-            onExpandAll={() => actions.setFolderExpandMode('all')}
-            onCollapseAll={() => actions.setFolderExpandMode('none')}
-            dedupeEntries={state.dedupeLog ?? []}
-            onClearDedupe={actions.clearDedupeLog}
-            onCheckAll={doCheckAll}
-            onCheckSelected={doCheckSelected}
-            checkedFolderCount={checkedKeys.size}
-            onCheckUpdate={handleCheckUpdate}
-            onCloseBrowse={handleCloseBrowse}
-            canCloseBrowse={browsing}
-            onAddFile={handleAddFile}
-            onAddFolder={handleAddFolder}
-            canAddIntoNode={browsing && currentModId.length > 0}
-            onClearSelection={() => selection.clear()}
-            canClearSelection={selectedKeys.length > 0}
-          />
-        </div>
+        {/* 【v48/T03】旧 fm-more-anchor 横条整段删除；入口统一到右上角 ⋯。 */}
 
         {/* 模组库统计（原文件管理标题信息，文案保留）。 */}
         <p className="fm-summary mt-2 text-[11px] leading-relaxed text-[var(--app-muted)]">
           共 {mods.length} 个模组与文件夹 · {formatFileSize(mods.reduce((sum, mod) => sum + (Number(mod.totalSize) || 0), 0) / 1024)}
           {selectedRefs.length > 0 ? ` · 已选 ${selectedRefs.length} 项` : ''}
+          {unifiedCount > 0 ? ` · 全部勾选 ${unifiedCount} 项` : ''}
+          {updateCount > 0 ? ` · 待更新 ${updateCount}` : ''}
         </p>
       </div>
 
@@ -992,15 +1004,14 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         canCompress={selectedRefs.length > 0}
         onSelect={() => {
           if (multiSelectMode) {
-            selection.exit();
+            selection.exit('node');
           } else {
-            selection.enter();
+            selection.enter('node');
           }
         }}
         onSort={() => actions.setLibrarySort(nextSortMode(sort))}
         onSearch={() => setSearchExpanded(true)}
         onUpload={() => setImportOpen(true)}
-        onMore={openMoreMenu}
         onPack={onGoPack}
         onPaste={handlePaste}
         onCompress={handleCompress}
@@ -1009,8 +1020,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         onCopy={() => actions.fmCopy(copyableItems)}
         onCut={() => actions.fmCut(copyableItems)}
         onMove={() => openMovePicker(null)}
-        onClear={() => selection.clear()}
-        onDone={() => selection.exit()}
+        onClear={() => selection.clear('node')}
+        onDone={() => selection.exit('node')}
         canCopy={copyableItems.length > 0}
         canMove={selectedRefs.length > 0}
         onDisabledHint={handleDisabledHint}

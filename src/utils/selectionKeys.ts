@@ -61,3 +61,87 @@ export function splitSelection(ids: string[]): SelectionSplit {
   }
   return { localIds, modIds };
 }
+
+/* ======================== 【v48/T01】统一勾选命名空间 ========================
+ * 仅追加纯函数，上方 v20 既有导出一字不改。
+ * 五个前缀彼此隔离；磁盘格式零变化：local:* ↔ 裸 UUID，nexus:* ↔ mod:<n>。
+ */
+
+/** 统一勾选作用域（五命名空间）。 */
+export type UnifiedScope = 'local' | 'nexus' | 'update' | 'folder' | 'node';
+
+/** 统一勾选键：作用域前缀 + 底层字段原值。 */
+export type UnifiedKey =
+  | `local:${string}`
+  | `nexus:${string}`
+  | `update:${string}`
+  | `folder:${string}`
+  | `node:${string}`;
+
+/** decodeSelectionKey 的返回值。 */
+export interface DecodedSelectionKey {
+  scope: UnifiedScope;
+  raw: string;
+}
+
+/** 作用域白名单；非法前缀一律拒绝。 */
+const UNIFIED_SCOPES: readonly UnifiedScope[] = ['local', 'nexus', 'update', 'folder', 'node'];
+
+/** 文件夹旧键自带的前缀；编解码时只保留一份，避免 folder:folder:xxx。 */
+const FOLDER_KEY_PREFIX = 'folder:';
+
+/** 统一键 → 底层字段旧键。node:* 去掉前缀即 refToKey；local/update 原样。 */
+export function toLegacyKey(key: UnifiedKey): string {
+  const decoded = decodeSelectionKey(key);
+  if (!decoded) {
+    return '';
+  }
+  switch (decoded.scope) {
+    case 'nexus': {
+      const id = modIdFromKey(modKey(Number(decoded.raw)));
+      return id !== null ? modKey(id) : `${MOD_KEY_PREFIX}${decoded.raw}`;
+    }
+    case 'folder':
+      return decoded.raw.startsWith(FOLDER_KEY_PREFIX)
+        ? decoded.raw
+        : `${FOLDER_KEY_PREFIX}${decoded.raw}`;
+    default:
+      return decoded.raw;
+  }
+}
+
+/** 底层字段旧键 → 统一键；已带 mod:/folder: 前缀的旧键先归一化。 */
+export function fromLegacyKey(scope: UnifiedScope, raw: string): UnifiedKey {
+  const value = typeof raw === 'string' ? raw : '';
+  if (scope === 'nexus' && value.startsWith(MOD_KEY_PREFIX)) {
+    return encodeSelectionKey(scope, value.slice(MOD_KEY_PREFIX.length));
+  }
+  if (scope === 'folder' && value.startsWith(FOLDER_KEY_PREFIX)) {
+    return encodeSelectionKey(scope, value.slice(FOLDER_KEY_PREFIX.length));
+  }
+  return encodeSelectionKey(scope, value);
+}
+
+/** 作用域 + 原值 → 统一键；第一个冒号之后的内容（含 ::）原样保留。 */
+export function encodeSelectionKey(scope: UnifiedScope, raw: string): UnifiedKey {
+  if (!UNIFIED_SCOPES.includes(scope)) {
+    return 'node:' as UnifiedKey;
+  }
+  return `${scope}:${typeof raw === 'string' ? raw : ''}` as UnifiedKey;
+}
+
+/** 统一键 → 作用域 + 原值；非法前缀或空键返回 null。 */
+export function decodeSelectionKey(key: UnifiedKey): DecodedSelectionKey | null {
+  if (typeof key !== 'string') {
+    return null;
+  }
+  const separator = key.indexOf(':');
+  if (separator <= 0) {
+    return null;
+  }
+  const scope = key.slice(0, separator) as UnifiedScope;
+  if (!UNIFIED_SCOPES.includes(scope)) {
+    return null;
+  }
+  return { scope, raw: key.slice(separator + 1) };
+}

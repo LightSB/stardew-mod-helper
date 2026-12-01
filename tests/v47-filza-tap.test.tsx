@@ -311,10 +311,14 @@ describe('v47 · 点不动 / 手势健壮性', () => {
 
   it('更多操作内的「检查更新」派发真实检查事件', async () => {
     await render();
+    // 【v48/T03 唯一适配】条目从常驻横条移入 ⋯ 面板，先展开再点击，断言目标逐字不变。
+    await click(byLabel('更多操作'));
+    expect(byLabel('检查更新')).toBeTruthy();
     const dispatch = vi.spyOn(window, 'dispatchEvent');
     await click(byLabel('检查更新'));
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'sdmh:check-update' }));
     expect(pushToast).toHaveBeenCalledWith('正在检查更新…', 'info');
+    expect(document.querySelector('[data-testid="fm-more-panel"]')).toBeNull();
     dispatch.mockRestore();
   });
 });

@@ -1,0 +1,144 @@
+classDiagram
+  %% v48 · 右上角统一更多操作 + 统一勾选门面
+  %% 底层四字段零改动；门面只做编解码与 action 路由
+
+  class FileManagerPage {
+    -moreOpen: boolean
+    -moreBtnRef: RefObject~HTMLButtonElement~
+    -selection: UnifiedSelectionApi
+    -browsing: boolean
+    -searchMode: boolean
+    +openMoreMenu() void
+    +closeMoreMenu() void
+    +handleDisabledHint(label) void
+    +handleCheckUpdate() void
+    +doCheckAll() void
+    +doCheckSelected() void
+  }
+
+  class FMNavBar {
+    +crumbNames: string[]
+    +currentName: string
+    +parentName: string
+    +canGoUp: boolean
+    +editActive: boolean
+    +moreOpen: boolean
+    +moreButtonRef: RefObject~HTMLButtonElement~
+    +onBack() void
+    +onToggleEdit() void
+    +onMore() void
+  }
+
+  class FMTaskBar {
+    -normalSlots: number
+    +clipboardCount: number
+    +multiSelectMode: boolean
+    +onMore() void
+    +onSelectAll() void
+    +onInvert() void
+    +onClear() void
+  }
+
+  class FMMoreMenu {
+    +open: boolean
+    +anchorRef: RefObject~HTMLElement~
+    +onOpenChange(next: boolean) void
+    +dedupeEntries: DedupeLogEntry[]
+    +onClearAllSelection() void
+    +canClearAllSelection: boolean
+    +checkAllBusy: boolean
+    +renderHeaderContent() ReactNode
+  }
+
+  class LibraryActionsMenu {
+    +sort: SortMode
+    +exportFormat: ExportFormat
+    +showIds: boolean
+    +triggerMode: string
+    +open: boolean
+    +anchorRef: RefObject~HTMLElement~
+    +headerContent: ReactNode
+    +onOpenChange(next: boolean) void
+    +updatePosition() void
+    +requestClose() void
+    +handleOutside(event: Event) void
+  }
+
+  class useUnifiedSelection {
+    +phase: string
+    +activeScope: string
+    +count(scope: string) number
+    +isSelected(key: string) boolean
+    +toggle(key: string, on: boolean) void
+    +set(keys: string[], on: boolean) void
+    +selectAll(keys: string[]) void
+    +invert(keys: string[]) void
+    +clear(scope: string) void
+    +enter(scope: string) void
+    +exit(scope: string) void
+  }
+
+  class useFMSelection {
+    +phase: string
+    +selectedCount: number
+    +enter() void
+    +exit() void
+    +toggle(key: string, on: boolean) void
+    +selectAll(keys: string[]) void
+    +invert(keys: string[]) void
+    +clear() void
+  }
+
+  class selectionKeys {
+    +MOD_KEY_PREFIX: string
+    +modKey(modId: number) string
+    +isModKey(key: string) boolean
+    +modIdFromKey(key: string) number
+    +splitSelection(ids: string[]) SelectionSplit
+    +encodeSelectionKey(scope: string, raw: string) string
+    +decodeSelectionKey(key: string) DecodedKey
+    +toLegacyKey(key: string) string
+    +fromLegacyKey(scope: string, raw: string) string
+  }
+
+  class workspaceReducer {
+    +persistableSelection(ids: string[]) string[]
+    +createWorkspaceInitialState() WorkspaceState
+    +workspaceReducer(state: AppState, action: WorkspaceAction) AppState
+  }
+
+  class WorkspaceState {
+    +selectedPackIds: string[]
+    +selectedUpdateIds: string[]
+    +checkedFolderKeys: string[]
+    +fmSelectedNodeKeys: string[]
+    +folderTreeUi: FolderTreeUiState
+  }
+
+  class AppActions {
+    +togglePackSelect(id: string) void
+    +setPackSelect(ids: string[], selected: boolean) void
+    +clearPackSelection() void
+    +toggleModSelect(modId: number) void
+    +setModSelect(modIds: number[], selected: boolean) void
+    +toggleUpdateSelect(localId: string) void
+    +setUpdateSelect(ids: string[], selected: boolean) void
+    +setFolderCheck(keys: string[], selected: boolean) void
+    +clearFolderCheck() void
+    +fmToggleSelect(key: string, selected: boolean) void
+    +setFMSelection(keys: string[], selected: boolean) void
+    +clearFMSelection() void
+  }
+
+  FileManagerPage --> FMNavBar : onMore + moreButtonRef
+  FileManagerPage --> FMTaskBar : 常态7格 / 多选8格
+  FileManagerPage --> FMMoreMenu : open + anchorRef + 回调
+  FileManagerPage --> useUnifiedSelection : selection
+  FMMoreMenu --> LibraryActionsMenu : triggerMode=external + headerContent
+  FMNavBar ..> FileManagerPage : setMoreOpen
+  useFMSelection ..> useUnifiedSelection : node 作用域适配器
+  useUnifiedSelection --> selectionKeys : 编解码
+  useUnifiedSelection --> AppActions : 路由写入
+  AppActions --> workspaceReducer : 既有 action 零改动
+  workspaceReducer --> WorkspaceState : 四字段
+  selectionKeys ..> WorkspaceState : local/nexus 兼容旧格式

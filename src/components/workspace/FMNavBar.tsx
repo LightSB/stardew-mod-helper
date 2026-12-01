@@ -3,7 +3,7 @@
  * 左：‹ 上级目录名（返回父目录，手势兜底双通道）；中：当前目录名；右：编辑 / 更多。
  * 只做事件转发，不含任何数据层逻辑；StatusBar 本体零改动。
  */
-import type { ReactElement } from 'react';
+import type { ReactElement, RefObject } from 'react';
 import { BackIcon, MoreIcon, SelectIcon } from './FMIcons';
 
 export interface FMNavBarProps {
@@ -18,6 +18,9 @@ export interface FMNavBarProps {
   onBack: () => void;
   onToggleEdit: () => void;
   onMore: () => void;
+  /** 【v48/T02】⋯ 是 FM 页面「更多操作」的唯一触发器；缺省 false 保持旧纯转发用法。 */
+  moreOpen?: boolean;
+  moreButtonRef?: RefObject<HTMLButtonElement>;
 }
 
 export default function FMNavBar({
@@ -29,6 +32,8 @@ export default function FMNavBar({
   onBack,
   onToggleEdit,
   onMore,
+  moreOpen = false,
+  moreButtonRef,
 }: FMNavBarProps): ReactElement {
   // crumbNames 仅用于无障碍文本，避免调用方漏传 currentName 时完全失去路径上下文。
   const depth = Array.isArray(crumbNames) ? crumbNames.length : 0;
@@ -65,10 +70,14 @@ export default function FMNavBar({
           <SelectIcon className="h-5 w-5" />
         </button>
         <button
+          ref={moreButtonRef}
           type="button"
           className="fm-nav-more tap-target flex h-10 w-10 items-center justify-center rounded-lg text-[var(--app-muted)]"
           onClick={onMore}
-          aria-label="文件导航更多操作"
+          aria-label="更多操作"
+          aria-expanded={moreOpen}
+          aria-haspopup="menu"
+          aria-controls="fm-more-panel"
         >
           <MoreIcon className="h-5 w-5" />
         </button>
