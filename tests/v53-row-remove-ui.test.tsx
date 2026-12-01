@@ -305,10 +305,11 @@ describe('v53/T03+T04 · 行内左滑移除', () => {
 
     vi.useFakeTimers();
     await renderPage();
-    const row = document.querySelector('[data-fm-key="m1::d2"]')!;
-    await act(async () => { row.dispatchEvent(touchEvent('touchstart', [{ clientX: 15, clientY: 100 }])); });
-    await act(async () => { vi.advanceTimersByTime(500); });
-    await flush();
+    // 【v54/Q2 连带适配】搜索态优先：列表容器被隐藏（!searchMode 才渲染），
+    // 无 [data-fm-key] 行可 touch——搜索态手势天然禁用。核心 enabled===false 断言保留。
+    // （原测试假设"搜索态仍渲染文件行"，该假设被 Q2「搜索结果独占」主动推翻，非行为回归。）
+    expect(document.querySelector('section.fm-list-section')).toBeNull();
+    expect(document.querySelector('[data-fm-key="m1::d2"]')).toBeNull();
     expect(options().enabled).toBe(false);
   });
 

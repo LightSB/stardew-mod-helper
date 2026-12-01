@@ -221,7 +221,7 @@ describe('v47 · 旧按钮区清除与导入模态', () => {
     expect(document.querySelector('[data-testid="fm-import-dialog"]')).toBeNull();
   });
 
-  it('报告面板顶层常驻：开关模态不消失也无双份', async () => {
+  it('【v54/A3】报告常驻卡已移除（0 份）：解析失败明细仍常驻、无双份，模态开关不影响', async () => {
     mocks.state.lastParseIssues = [{ name: 'Bad', reason: '解析失败' }];
     mocks.state.dedupeLog = [{
       kind: 'uid', batchId: 'b1', timestamp: '2024-01-01T00:00:00Z',
@@ -230,15 +230,16 @@ describe('v47 · 旧按钮区清除与导入模态', () => {
     }];
     await render();
     expect(document.querySelectorAll('[aria-label="解析失败明细"]').length).toBe(1);
-    expect(document.querySelectorAll('[aria-label="重复报告"]').length).toBe(1);
+    // v54/T04：重复报告常驻卡删除，只留 ⋯ 菜单入口 → 常驻 0 份。
+    expect(document.querySelectorAll('[aria-label="重复报告"]').length).toBe(0);
     await click(allByLabel('上传')[0]);
     await flush();
     expect(document.querySelectorAll('[aria-label="解析失败明细"]').length).toBe(1);
-    expect(document.querySelectorAll('[aria-label="重复报告"]').length).toBe(1);
+    expect(document.querySelectorAll('[aria-label="重复报告"]').length).toBe(0);
     await click(document.querySelector('[data-testid="fm-import-dialog"]')!);
     await flush();
     expect(document.querySelectorAll('[aria-label="解析失败明细"]').length).toBe(1);
-    expect(document.querySelectorAll('[aria-label="重复报告"]').length).toBe(1);
+    expect(document.querySelectorAll('[aria-label="重复报告"]').length).toBe(0);
   });
 });
 

@@ -1,0 +1,112 @@
+sequenceDiagram
+  autonumber
+  actor U as 用户
+  participant P as FileManagerPage
+  participant G as useFMGesture
+  participant Row as ul.fm-node-list / FMNodeRow
+  participant L as LibrarySearch
+  participant R as workspaceReducer
+  participant E as TextFileEditor
+  participant S as useTextSearch
+  participant D as DedupeReportPage
+  participant Pack as PackPanel
+
+  %% ===== ① 长按：只弹自定义菜单，禁系统弹窗 =====
+  rect rgb(245,248,252)
+  Note over U,Row: ① 长按禁系统文字选择弹窗
+  U->>Row: 长按文件夹行(touchstart，命中 data-fm-key)
+  Row->>G: touch 冒泡(React onTouchStart，非 passive)
+  G->>G: 500ms longPressTimer 到期
+  G->>G: window.getSelection()?.removeAllRanges() 清蓝色选区
+  Note right of Row: CSS .fm-node-list * {user-select:none;<br/>-webkit-touch-callout:none} 阻断系统菜单/选区
+  G->>P: onLongPress(node) → setMenuNode(node)
+  G->>G: suppressClick=true (吞抬手 click)
+  P-->>U: 弹出自定义操作菜单(FMNodeMenu)
+  end
+
+  %% ===== ② 下钻后右滑返回 =====
+  rect rgb(245,252,245)
+  Note over U,G: ② 文件夹内右滑返回(监听提升到 section)
+  U->>P: 在 Breadcrumb/ClipboardBar 区左边缘右滑(ΔX=50, 700ms)
+  P->>G: touchstart/touchend 冒泡至 section.fm-list-section
+  G->>G: end-start 计算 ΔX/ΔY/duration
+  G->>G: isSwipeBack=false(ΔX<60 或 >500ms)
+  G->>G: isSwipeBackRelaxed=true(起手<=45,ΔX>=45,横向主导,<=800ms)
+  alt 命中放宽档
+    G->>P: onSwipeBack() → navigateUp()
+    P->>P: actions.fmNavigate(path.slice(0,-1))
+    P-->>U: 返回上一级(兜底：导航栏 ← 按钮)
+  else ΔX<=-64 行内左滑
+    G->>P: onRowRemoveSwipe(node) → 露出红按钮
+  else |ΔY|>=40 纵向
+    G-->>U: 不判定，正常滚动
+  end
+  end
+
+  %% ===== ③ 编辑器：点下一个不弹键盘 + 顶部固定 =====
+  rect rgb(252,248,245)
+  Note over U,S: ③ 编辑器定位不弹键盘、行号对齐、工具条固定
+  U->>E: 输入关键词(EditorSearchField → setQuery)
+  E->>S: setQuery(value) → matches 重算, activeIndex=-1
+  U->>E: 点工具栏「下一个」(EditorToolBar 已在 header 下方固定)
+  E->>S: move(1)
+  S->>S: setActiveIndex((safeIndex+1)%count)
+  S->>Row: textareaRef.setSelectionRange(start,end)
+  Note right of S: 【v54 关键】删除 textarea.focus()<br/>→ 不弹键盘、不触发 :focus 16px、行号/正文 1:1
+  S->>S: revealMatch(textarea,start) 读 computed 行高算 scrollTop
+  S-->>E: countLabel 更新(EditorToolBar/EditorSearchField)
+  E-->>U: 关键词高亮定位、工具条与顶栏固定可见
+  end
+
+  %% ===== ④ 搜索态全选：写第一套 + toast，零串台 =====
+  rect rgb(248,245,252)
+  Note over U,R: ④ 搜索态点全选(搜索结果场景)
+  U->>P: 输入关键词(searchMode=true，任意层级)
+  P->>L: 渲染 LibrarySearch(searchMode && !browsing → searchMode)
+  L-->>U: 显示命中模组树(勾选读 selectedPackIds 第一套)
+  U->>P: 点底栏「全选」
+  P->>P: searchHitIds = parseIdListQuery + searchLibrary/ByIds + mods 过滤
+  alt searchMode=true
+    P->>R: actions.setPackSelect(searchHitIds, true) [第一套]
+    P-->>U: toast「已勾选 N 个模组：A、B、C…」
+    Note right of P: 不调用 selection.selectAll(第五套)<br/>绝不串台 node/local/nexus/update/folder
+    L-->>U: 命中树 N 个模组显示已勾选
+  else 浏览态(multiSelect)
+    P->>P: selection.selectAll(visibleKeys) [第五套 node]
+    Note right of P: 既有行为逐字不变
+  end
+  end
+
+  %% ===== ⑤ 搜索命中定位 & 回原位 =====
+  rect rgb(252,250,245)
+  Note over U,P: ⑤ 命中定位与回原位
+  U->>P: 点击深度命中/模组(任意层级)
+  P->>P: handleDeepHit → archiveHitToPath/hitToPath(全库定位)
+  P->>P: actions.fmNavigate(target) + setLibraryQuery('') [Q3]
+  P-->>U: 进入目录浏览(退出搜索态)
+  U->>P: 关闭浏览 handleCloseBrowse
+  P->>P: actions.fmNavigate(nav.returnPath) [path 零改，回原位]
+  end
+
+  %% ===== ⑥ 重复报告真全屏 + 去常驻卡 =====
+  rect rgb(245,250,248)
+  Note over U,D: ⑥ 重复报告
+  U->>P: ⋯ 更多操作 → 重复报告(唯一入口)
+  P->>D: setReportPageOpen(true) 挂载 DedupeReportPage
+  D->>D: body.overflow=hidden + Escape 监听
+  Note right of D: 内容区去 modal-scroll(max-h-45vh)<br/>外层 h-[100dvh] + safe-area → 真全屏
+  D-->>U: 返回/清空报告按钮恒定可见
+  U->>D: 点「返回」
+  D->>P: onClose() → setReportPageOpen(false) (不清 dedupeLog)
+  Note over P: FileManagerPage:937-945 常驻卡段已删；<br/>DedupeReportPanel.tsx 保留兼容壳
+  end
+
+  %% ===== ⑦ 打包浮层四角 =====
+  rect rgb(250,248,245)
+  Note over U,Pack: ⑦ 打包浮层四角干净
+  U->>P: 工具栏「打包所选」
+  P->>Pack: overlay=true 挂载
+  Pack->>Pack: wrapper=pack-overlay-scroll(background:transparent)
+  Note right of Pack: 移除 modal-scroll 方形背景<br/>内层 app-card 圆角为唯一边界
+  Pack-->>U: 浮层为一张干净圆角卡片(按钮/文案/aria 零改)
+  end

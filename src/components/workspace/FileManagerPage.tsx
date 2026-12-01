@@ -54,6 +54,8 @@ import { fromLegacyKey } from '../../utils/selectionKeys';
 import {
   findDeepNodeHits,
   parseIdListQuery,
+  searchLibrary,
+  searchLibraryByIds,
 } from '../../utils/librarySearch';
 import {
   compareNodesBySort,
@@ -76,7 +78,6 @@ import Portal from '../ui/Portal';
 import BatchSuffixDialog from './BatchSuffixDialog';
 import Breadcrumb from './Breadcrumb';
 import DedupeReportPage from './DedupeReportPage';
-import DedupeReportPanel from './DedupeReportPanel';
 import FMClipboardBar from './FMClipboardBar';
 import FMImportDialog from './FMImportDialog';
 import FMNavBar from './FMNavBar';
@@ -252,6 +253,29 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     () => (searchMode && !idModeIds ? findDeepNodeHits(mods, query) : []),
     [searchMode, idModeIds, mods, query],
   );
+  /**
+   * 【v54/T04】搜索态全选/反选口径：与 LibrarySearch:285-317 完全同源——
+   * parseIdListQuery 命中走 searchLibraryByIds，否则 searchLibrary；再经 mods 的 byId
+   * 过滤，只保留真实存在且 fileCount>0（可勾选）的本地模组 id（与 tree 的 byId.get(hit.id) 一致），
+   * 避免"勾的不是看到的"。fileCount>0 与 setPackSelect 的写入口径（useAppState/workspaceReducer）一致，
+   * 保证 toast 数量/前 3 名称、反选差集与实际写入全对齐；LibraryHit.selectable 同源。
+   * 仅搜索态消费，浏览态 zero-touch（仍走第五套 selection）。
+   */
+  const searchHitIds = useMemo<string[]>(() => {
+    if (!searchMode) {
+      return [];
+    }
+    const byId = new Map(mods.map((mod) => [mod.id, mod]));
+    const hits = idModeIds
+      ? searchLibraryByIds(mods, idModeIds)
+      : searchLibrary(mods, { query });
+    return hits
+      .map((hit) => byId.get(hit.id))
+      // 保持 Boolean(mod) 的存在性守卫（byId.get 可能 undefined），并排除不可勾选空模组；
+      // mod !== undefined 收敛类型后 mod.fileCount 访问安全，类型守卫仍返回 LocalMod。
+      .filter((mod): mod is LocalMod => mod !== undefined && mod.fileCount > 0)
+      .map((mod) => mod.id);
+  }, [searchMode, idModeIds, mods, query]);
   const sort = state.librarySort ?? 'name';
   // 【v51】view 缺失 / 'mods' 走 v45 挂载点视图。归档视图依赖 sourcePath 投影：
   // 整库都是 v44 前无 sourcePath 的老记录时保持旧展示口径（既有断言零改）；
@@ -452,6 +476,45 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   /** 全选 / 反选范围：当前可见列表（虚拟根允许 modId::@root 勾选）。 */
   const visibleKeys = useMemo(() => children.map((node) => fromLegacyKey('node', refToKey(node.ref))), [children]);
 
+  /**
+   * 【v54/T04】全选按场景分流，零串台：
+   *  - 搜索态：只写第一套 selectedPackIds（actions.setPackSelect），绝不走 selection.*（第五套）；
+   *    toast 带数量 + 前 3 个模组名称（Q1）。
+   *  - 浏览态：维持原第五套 selection.selectAll(visibleKeys)，逐字不变。
+   */
+  const handleSelectAll = (): void => {
+    if (searchMode) {
+      actions.setPackSelect(searchHitIds, true);
+      const byId = new Map(mods.map((mod) => [mod.id, mod]));
+      const names = searchHitIds
+        .map((id) => byId.get(id)?.name ?? '')
+        .filter((name) => name.length > 0);
+      const shown = names.slice(0, 3).join('、') + (names.length > 3 ? '…' : '');
+      pushToast(`已勾选 ${searchHitIds.length} 个模组：${shown}`);
+      return;
+    }
+    selection.selectAll(visibleKeys);
+  };
+
+  /**
+   * 【v54/T04/Q10】反选同口径分流：搜索态对第一套命中集做差集，浏览态第五套零改。
+   */
+  const handleInvert = (): void => {
+    if (searchMode) {
+      const current = new Set(state.selectedPackIds);
+      const toRemove = searchHitIds.filter((id) => current.has(id));
+      const toAdd = searchHitIds.filter((id) => !current.has(id));
+      if (toRemove.length > 0) {
+        actions.setPackSelect(toRemove, false);
+      }
+      if (toAdd.length > 0) {
+        actions.setPackSelect(toAdd, true);
+      }
+      return;
+    }
+    selection.invert(visibleKeys);
+  };
+
   const handleOpen = async (node: VirtualNode): Promise<void> => {
     if (node.kind === 'dir') {
       // 【v51】归档目录下钻用恒定的归档段 ref；旧视图逐字沿用 node.ref。
@@ -634,6 +697,9 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     const target = archiveView ? archiveHitToPath(hit, mods) : hitToPath(hit, mods);
     if (target) {
       actions.fmNavigate(target);
+      // 【v54/T04/Q3】导航即退出搜索态：清空 query，否则搜索态优先会遮住刚定位的目录。
+      // returnPath / handleCloseBrowse 语义零改（清的是 query，不碰 path）。
+      actions.setLibraryQuery('');
     }
   };
 
@@ -928,21 +994,14 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
 
         <ProgressBar progress={state.packProgress} />
 
-        {/* 【v47/T03】解析失败 / 重复报告顶层常驻：关导入模态后仍可见，且仅一份。 */}
+        {/* 【v47/T03】解析失败报告顶层常驻：关导入模态后仍可见，且仅一份。 */}
         {Array.isArray(state.lastParseIssues) && state.lastParseIssues.length > 0 && (
           <div className="mt-2" aria-label="解析失败报告常驻区">
             <ParseIssuesPanel issues={state.lastParseIssues} onClose={actions.clearParseIssues} />
           </div>
         )}
-        {Array.isArray(state.dedupeLog) && state.dedupeLog.length > 0 && (
-          <div className="mt-2" aria-label="重复报告常驻区">
-            <DedupeReportPanel
-              entries={state.dedupeLog}
-              onClose={actions.clearDedupeLog}
-              onOpenReport={() => setReportPageOpen(true)}
-            />
-          </div>
-        )}
+        {/* 【v54/T04】重复报告常驻卡已移除；唯一入口为 ⋯ 菜单 onOpenReportPage。
+            DedupeReportPanel.tsx 保留零改兼容壳，供旧测试直接挂载。 */}
 
         {/* 隐藏 file input：由「更多操作 → 添加文件」唤起，沿用既有 pickFilesIntoNode。 */}
         <input
@@ -960,8 +1019,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           }}
         />
 
-        {/* 搜索模式：多 ID 自动勾选与关键词深度命中并存，两个滚动位置独立 */}
-        {searchMode && !browsing && (
+        {/* 【v54/T04/Q2】搜索态优先：去 browsing 门控，任意层级输入关键词即出结果。 */}
+        {searchMode && (
           <>
             <LibrarySearch
               embedded
@@ -969,13 +1028,16 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
               onGoPack={onGoPack}
               onOpenMod={(id) => {
                 // 【v51】归档视图下进入该模组 sourcePath；旧挂载点视图逐字不变。
+                // 【v54/T04/Q3】导航同时清 query 退出搜索态；path/returnPath 语义零改。
                 if (!archiveView) {
                   actions.fmNavigate([{ modId: id, nodeId: null }]);
+                  actions.setLibraryQuery('');
                   return;
                 }
                 const mod = mods.find((item) => item.id === id);
                 if (mod) {
                   actions.fmNavigate(archiveModRootPath(mod));
+                  actions.setLibraryQuery('');
                 }
               }}
             />
@@ -1005,9 +1067,11 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           </>
         )}
 
-        {/* 浏览模式：虚拟根 / 逐级下钻；旧 secondary-btn 按钮区已全部归位到导航栏/菜单/长按菜单。 */}
-        {!searchMode || browsing ? (
-          <section className="fm-list-section" aria-label="文件列表">
+        {/* 【v54/T04/Q2】搜索态隐藏浏览列表，结果独占；清空 query 即回原目录（path 不变）。 */}
+        {!searchMode ? (
+          // 【v54/T02】touch 监听从 ul 提升到 section：Breadcrumb / ClipboardBar / hint 区左边缘右滑
+          // 也能冒泡触发返回；长按/行移除仍靠 [data-fm-key] 命中行内节点，不受影响。
+          <section className="fm-list-section" aria-label="文件列表" {...listHandlers}>
             {browsing && <Breadcrumb path={path} names={crumbNames} onJump={handleJump} />}
 
             {browsing && (
@@ -1028,7 +1092,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
                 />
               </div>
             ) : (
-              <ul className="fm-node-list mt-2" {...listHandlers}>
+              <ul className="fm-node-list mt-2">
                 {children.map(renderNode)}
               </ul>
             )}
@@ -1270,8 +1334,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         onPack={onGoPack}
         onPaste={handlePaste}
         onCompress={handleCompress}
-        onSelectAll={() => selection.selectAll(visibleKeys)}
-        onInvert={() => selection.invert(visibleKeys)}
+        onSelectAll={handleSelectAll}
+        onInvert={handleInvert}
         onCopy={() => actions.fmCopy(copyableItems)}
         onCut={() => actions.fmCut(copyableItems)}
         onMove={() => openMovePicker(null)}

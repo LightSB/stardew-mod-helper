@@ -2,7 +2,7 @@
  * 【v52/T04】全屏记事本式重复报告浏览页。
  *
  * iOS 15.4 兼容：Portal + fixed inset-0 + z-[60]；不用 <dialog> / Popover API / :has()。
- * 只读 state.dedupeLog；按 batchId 分组、全局序号、路径分行 break-all、modal-scroll 可滚动。
+ * 只读 state.dedupeLog；按 batchId 分组、全局序号、路径分行 break-all；内容区 flex-1 独立滚动（v54 去 45vh 限高，真全屏）。
  * 语义三分：本页「返回」只关页；本页「清空报告」清日志并关页；常驻卡「关闭」仍清日志。
  */
 import { useEffect, type ReactElement } from 'react';
@@ -74,11 +74,19 @@ export default function DedupeReportPage({
   return (
     <Portal>
       <div
-        className="fixed inset-0 z-[60] flex flex-col"
+        className="fixed inset-0 z-[60] flex h-[100dvh] flex-col"
         role="dialog"
         aria-modal="true"
         aria-label="重复报告浏览"
-        style={{ backgroundColor: 'var(--app-surface)', color: 'var(--app-text)' }}
+        style={{
+          backgroundColor: 'var(--app-surface)',
+          color: 'var(--app-text)',
+          // 【v54/T04】真全屏 + iOS safe-area；与编辑器同款 inline 写法，不用 :has()/Popover。
+          paddingTop: 'env(safe-area-inset-top)',
+          paddingBottom: 'env(safe-area-inset-bottom)',
+          paddingLeft: 'env(safe-area-inset-left)',
+          paddingRight: 'env(safe-area-inset-right)',
+        }}
       >
         <header
           className="shrink-0 border-b px-4 py-3"
@@ -116,7 +124,7 @@ export default function DedupeReportPage({
         </header>
 
         <div
-          className="modal-scroll overscroll-contain flex-1 overflow-y-auto px-4 py-5"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5"
           onClick={(event) => {
             if (event.target === event.currentTarget) {
               onClose();

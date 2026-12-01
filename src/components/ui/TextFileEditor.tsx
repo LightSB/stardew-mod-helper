@@ -128,6 +128,17 @@ export default function TextFileEditor({
             onSave={() => void handleSave()}
           />
 
+          {/* 【v54/T03】工具条上移到顶栏之后、正文之前：dialog 已 fixed，顶栏与工具条均
+              shrink-0，天然固定不随正文滚动、不被键盘挤走；testid/aria/回调零改。 */}
+          <EditorToolBar
+            countLabel={search.countLabel}
+            hasQuery={search.query.length > 0}
+            hasMatches={search.count > 0}
+            onPrev={() => search.move(-1)}
+            onNext={() => search.move(1)}
+            onReplace={openReplace}
+          />
+
           <p className="mt-2 text-[11px] leading-relaxed text-[var(--app-muted)]">
             {hintText}
           </p>
@@ -155,15 +166,6 @@ export default function TextFileEditor({
               {error}
             </p>
           )}
-
-          <EditorToolBar
-            countLabel={search.countLabel}
-            hasQuery={search.query.length > 0}
-            hasMatches={search.count > 0}
-            onPrev={() => search.move(-1)}
-            onNext={() => search.move(1)}
-            onReplace={openReplace}
-          />
 
           <ReplaceInputDialog
             mode={replaceMode}

@@ -149,9 +149,12 @@ afterEach(async () => {
 });
 
 describe('v52 · 重复报告两入口统一', () => {
-  it('⑤ 常驻摘要卡仍恰好 1 份，新页尚未打开', async () => {
+  it('⑤ 【v54/A2】常驻卡已移除（0 份），⋯ 菜单入口保留，新页尚未打开', async () => {
     await render();
-    expect(document.querySelectorAll('[aria-label="重复报告"]')).toHaveLength(1);
+    // v54/T04：常驻卡删除，页面重复报告提示去除，只留 ⋯ 菜单入口。
+    expect(document.querySelectorAll('[aria-label="重复报告"]')).toHaveLength(0);
+    await click(byLabel('更多操作'));
+    expect(document.querySelector('[role="menuitem"][aria-label="重复报告"]')).toBeTruthy();
     expect(page()).toBeNull();
   });
 
@@ -174,27 +177,31 @@ describe('v52 · 重复报告两入口统一', () => {
     expect(page()!.querySelectorAll('p.break-all.font-mono').length).toBeGreaterThanOrEqual(2);
   });
 
-  it('① 常驻卡「展开重复报告」打开同一页面', async () => {
+  it('① 【v54/A2】⋯ 菜单「重复报告」打开唯一页面（常驻卡已移除）', async () => {
     await render();
-    await click(byLabel('展开重复报告'));
+    await click(byLabel('更多操作'));
+    await click(document.querySelector('[role="menuitem"][aria-label="重复报告"]')!);
     expect(document.querySelectorAll('[aria-label="重复报告浏览"]')).toHaveLength(1);
-    expect(document.querySelectorAll('[aria-label="重复报告"]')).toHaveLength(1);
+    // 打开页面后 ⋯ 入口仍唯一；常驻卡 0 份。
+    expect(document.querySelectorAll('[aria-label="重复报告"]')).toHaveLength(0);
   });
 });
 
 describe('v52 · 报告语义三分', () => {
-  it('③ 「返回」只关页，不清 dedupeLog', async () => {
+  it('③ 【v54/A2】「返回」只关页，不清 dedupeLog', async () => {
     await render();
-    await click(byLabel('展开重复报告'));
+    await click(byLabel('更多操作'));
+    await click(document.querySelector('[role="menuitem"][aria-label="重复报告"]')!);
     await click(byLabel('关闭重复报告页面'));
     expect(page()).toBeNull();
     expect(mocks.actions.clearDedupeLog).not.toHaveBeenCalled();
     expect(mocks.state.dedupeLog).toHaveLength(3);
   });
 
-  it('④ 「清空报告」清日志并关页', async () => {
+  it('④ 【v54/A2】「清空报告」清日志并关页', async () => {
     await render();
-    await click(byLabel('展开重复报告'));
+    await click(byLabel('更多操作'));
+    await click(document.querySelector('[role="menuitem"][aria-label="重复报告"]')!);
     await click(byLabel('清空重复报告'));
     expect(page()).toBeNull();
     expect(mocks.actions.clearDedupeLog).toHaveBeenCalledTimes(1);

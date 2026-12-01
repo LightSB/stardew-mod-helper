@@ -277,7 +277,8 @@ describe('v29/R2 · 编辑弹窗文本搜索', () => {
     await click(byTestId('search-next'));
     expect(byTestId('search-count').textContent).toBe('1 / 3');
     expect(setSelection).toHaveBeenLastCalledWith(expected[0].start, expected[0].end);
-    expect(focusSpy).toHaveBeenCalled();
+    // 【v54/A1 同类】move() 已去掉 focus()：点上一个/下一个不弹键盘；setSelectionRange 断言零改。
+    expect(focusSpy).not.toHaveBeenCalled();
 
     await click(byTestId('search-next'));
     await click(byTestId('search-next'));

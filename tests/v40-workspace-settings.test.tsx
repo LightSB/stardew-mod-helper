@@ -231,7 +231,7 @@ describe('v40 · 统一文件管理器工作区（v45 三段收敛）', () => {
     expect(mocks.state.selectedUpdateIds).toEqual([]);
   });
 
-  it('搜索结果进入浏览仍标记 search，过滤词保持原样', async () => {
+  it('【v54/A4】搜索结果进入浏览：导航后退出搜索态，过滤词清空（Q3）', async () => {
     await act(async () => {
       mocks.actions.setLibraryQuery('Alpha');
     });
@@ -242,7 +242,9 @@ describe('v40 · 统一文件管理器工作区（v45 三段收敛）', () => {
     const browse = document.querySelector('[aria-label^="浏览 "]') as HTMLElement;
     expect(browse).not.toBeNull();
     await click(browse);
+    // fmNavigate 目标断言零改；Q3 追加清 query 期望（导航即退出搜索态）。
     expect(mocks.actions.fmNavigate).toHaveBeenCalledWith([{ modId: 'm1', nodeId: null }]);
-    expect(mocks.state.librarySearch.query).toBe('Alpha');
+    expect(mocks.actions.setLibraryQuery).toHaveBeenCalledWith('');
+    expect(mocks.state.librarySearch.query).toBe('');
   });
 });

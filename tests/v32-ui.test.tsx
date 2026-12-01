@@ -247,7 +247,8 @@ describe('v32/R2 · 查找替换', () => {
     await click(byTestId('search-next'));
     expect(byTestId('search-count').textContent).toBe('1 / 1');
     expect(setSelection).toHaveBeenCalledWith(text.indexOf('ALPHA'), text.indexOf('ALPHA') + 5);
-    expect(focus).toHaveBeenCalled();
+    // 【v54/A1】move() 已去掉 focus()：点「下一个」不弹键盘；setSelection / scrollTop 断言零改。
+    expect(focus).not.toHaveBeenCalled();
     expect(scrollTop).toBeGreaterThan(0);
   });
 

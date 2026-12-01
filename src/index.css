@@ -189,7 +189,8 @@ html[data-font='custom'] body {
      遮罩层只在宿主渲染时存在（menuNode / importOpen / modal state），点击空白必须关闭。
      body 无 padding-top、StatusBar 无 blur（v42 红线）。
      【v48】⋯ 统一菜单 Portal 到 body 后使用 z-50，且不加全屏遮罩；self 模式旧菜单层级保持 z-40 不动。
-     【v50/T01】TaskBar 由 sticky 改 fixed，bottom = 56px + safe-area，z-30 不变；TabBar z-40 fixed bottom-0 不变，两栏物理贴合；替换弹窗 z-[60] 高于 Portal z-50。 */
+     【v50/T01】TaskBar 由 sticky 改 fixed，bottom = 56px + safe-area，z-30 不变；TabBar z-40 fixed bottom-0 不变，两栏物理贴合；替换弹窗 z-[60] 高于 Portal z-50。
+     【v54/T04】重复报告全屏页同用 z-[60]（真全屏、返回按钮 shrink-0 恒可见）；层级规范本身不变。 */
   /* ===== 【v46】Filza 式交互：导航 / 行 / 任务栏 / 双底栏层级 ===== */
   /* 顶部第二行 sticky：紧贴 StatusBar 之下，z-30 < StatusBar 的 z-40；无 blur。 */
   .fm-nav-bar {
@@ -208,6 +209,21 @@ html[data-font='custom'] body {
   .fm-row:last-child { @apply border-b-0; }
   .fm-row:hover { background: var(--chip-main-bg); }
   .fm-row--selected { background: var(--chip-main-bg); }
+  /* 【v54/T01】长按禁系统文字弹窗：仅对文件行容器后代禁选 + 关 iOS touch callout。
+     精确避开 .desc-scroll（说明区 user-select:text，v32:84-91 源码断言零改），不动 textarea:focus。 */
+  .fm-node-list, .fm-node-list * {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  /* 【v54/T01】打包浮层透明可滚包装层：去方形底、80vh 限高，消除圆角四角露出。 */
+  .pack-overlay-scroll {
+    max-height: 80vh;
+    overflow-y: auto;
+    background: transparent;
+  }
+
   /* 【v53/T03】左滑露出抽屉：只用 transform / transition，iOS 15.4 安全，不用 :has()。 */
   .fm-row--revealed { position: relative; overflow: hidden; }
   .fm-row--revealed .fm-row-content {

@@ -9,6 +9,8 @@
  */
 import { useEffect, useRef, type TouchEvent as ReactTouchEvent } from 'react';
 import type { VirtualNode } from '../types/workspace';
+// 【v54/T02】放宽档独立纯函数；FM_GESTURE 7 键与旧 isSwipeBack 逐字不动。
+import { isSwipeBackRelaxed } from '../utils/fmGestureRelaxed';
 
 export const FM_GESTURE = {
   edgeStartX: 30,
@@ -163,6 +165,11 @@ export default function useFMGesture(options: FMGestureOptions): FMGestureValue 
           longPressKeyRef.current = '';
           if (node) {
             suppressClickRef.current = true;
+            // 【v54/T02】长按先清 iOS 已生成的蓝色选区/系统 callout，再弹自定义菜单。
+            // 存在性守卫：SSR / 老 WebView 无 getSelection 时零影响。
+            if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
+              window.getSelection()?.removeAllRanges();
+            }
             callbacksRef.current.onLongPress(node);
           }
         }, FM_GESTURE.longPressMs);
@@ -194,7 +201,9 @@ export default function useFMGesture(options: FMGestureOptions): FMGestureValue 
         return;
       }
       const end = pointOf(touch);
-      if (isSwipeBack(start, end)) {
+      // 【v54/T02】旧档 || 放宽档：下钻后 Breadcrumb / ClipboardBar 区右滑也能返回。
+      // 两档均为 ΔX>0，与行内左滑移除（ΔX≤−64）符号天然互斥。
+      if (isSwipeBack(start, end) || isSwipeBackRelaxed(start, end)) {
         callbacksRef.current.onSwipeBack();
       } else if (callbacksRef.current.onRowRemoveSwipe !== undefined && isRowRemoveSwipe(start, end)) {
         // 行内左滑：先吞掉抬手 click，避免误打开文件夹；再交给页面判定是否露出。

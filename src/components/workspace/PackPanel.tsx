@@ -104,7 +104,7 @@ export default function PackPanel({ onGoLocal, overlay = false, onClose }: PackP
   return (
     <Portal>
       <div className="modal-mask" role="dialog" aria-modal="true" aria-label="打包所选浮层">
-        <div className="modal-scroll w-full max-w-md">{panel}</div>
+        <div className="pack-overlay-scroll w-full max-w-md">{panel}</div>
       </div>
     </Portal>
   );

@@ -1,0 +1,181 @@
+classDiagram
+  %% ===== 手势：冻结常量 vs 独立放宽常量 =====
+  class FM_GESTURE {
+    +edgeStartX: number = 30
+    +minDeltaX: number = 60
+    +maxDeltaY: number = 40
+    +maxDurationMs: number = 500
+    +longPressMs: number = 500
+    +longPressMoveTolerance: number = 10
+    +rowRemoveMinDeltaX: number = 64
+    +note: "7 键逐字冻结，Object.keys().length===7"
+  }
+  class FM_GESTURE_RELAXED {
+    +edgeStartX: number = 45
+    +minDeltaX: number = 45
+    +maxDeltaY: number = 40
+    +maxDurationMs: number = 800
+    +note: "独立对象，禁止并入 FM_GESTURE"
+  }
+  class TouchPoint {
+    +x: number
+    +y: number
+    +t: number
+  }
+  class fmLegacySwipe {
+    +isSwipeBack(start, end) boolean
+    +isRowRemoveSwipe(start, end) boolean
+    +isLongPressMoveWithinTolerance(start, current) boolean
+    +note: "旧边界逐字不变"
+  }
+  class fmGestureRelaxed {
+    +isSwipeBackRelaxed(start, end) boolean
+    +note: "start.x<=45 & dx>=45 & abs(dy)<40 & dx>abs(dy) & <=800ms"
+  }
+  class FMGestureHandlers {
+    +onTouchStart(event) void
+    +onTouchMove(event) void
+    +onTouchEnd(event) void
+    +onTouchCancel(event) void
+  }
+  class useFMGesture {
+    +listHandlers: FMGestureHandlers
+    +shouldSuppressClick() boolean
+    +resetSuppressClick() void
+    +note: "onTouchEnd: isSwipeBack||relaxed；长按回调 clearSelection"
+  }
+
+  %% ===== 编辑器 =====
+  class useTextSearch {
+    +matches: TextMatch[]
+    +activeIndex: number
+    +countLabel: string
+    +move(direction) void
+    +replaceOne(replacement) string
+    +replaceAll(replacement) string
+    +note: "move 删 focus()；setSelectionRange+revealMatch 保留"
+  }
+  class TextFileEditor {
+    +text: string
+    +header: EditorHeader
+    +toolbar: EditorToolBar
+    +editor: CodeEditorWithGutter
+    +replaceDialog: ReplaceInputDialog
+    +note: "toolbar 上移到 header 之后；dialog fixed inset-0"
+  }
+  class EditorHeader {
+    +cancelLabel: string
+    +saveLabel: string
+    +query: string
+    +countLabel: string
+    +note: "shrink-0 顶栏固定，testid/aria 冻结"
+  }
+  class EditorToolBar {
+    +countLabel: string
+    +hasQuery: boolean
+    +hasMatches: boolean
+    +note: "由底栏上移 header 之后，testid 冻结"
+  }
+  class EditorSearchField {
+    +query: string
+    +countLabel: string
+    +note: "editor-search-bar / search-input 冻结"
+  }
+  class CodeEditorWithGutter {
+    +text: string
+    +lineNumbers: string
+    +textareaRef: RefObject
+    +note: "行号单文本节点，wrap=off，零改"
+  }
+  class ReplaceInputDialog {
+    +mode: one|all
+    +note: "fixed z-[60]，blur + visualViewport，零改"
+  }
+
+  %% ===== 文件管理器页面 =====
+  class FileManagerPage {
+    +query: string
+    +searchMode: boolean
+    +browsing: boolean
+    +searchHitIds: string[]
+    +visibleKeys: string[]
+    +onSelectAll() void
+    +handleDeepHit(hit) void
+    +handleCloseBrowse() void
+    +note: "搜索态写第一套 setPackSelect；浏览态 selection.selectAll(第五套)"
+  }
+  class searchLibrary {
+    +parseIdListQuery(query) number[]|null
+    +searchLibrary(mods, opts) LibraryHit[]
+    +searchLibraryByIds(mods, ids) LibraryHit[]
+    +note: "全库搜索，不依赖 path；FM 与 LibrarySearch 同口径"
+  }
+  class useUnifiedSelection {
+    +phase: idle|selecting
+    +activeScope: UnifiedScope
+    +selectAll(keys) void
+    +invert(keys) void
+    +note: "零改；仅第五套 node 作用域"
+  }
+  class LibrarySearch {
+    +checkedModIds: Set
+    +note: "读 selectedPackIds(第一套)，零改"
+  }
+  class FMNodeRow {
+    +node: VirtualNode
+    +note: "CSS 禁选；onContextMenu preventDefault，零改"
+  }
+  class DedupeReportPage {
+    +entries: DedupeLogEntry[]
+    +onClose() void
+    +onClearDedupe() void
+    +note: "去 max-h-45vh + h-[100dvh] + safe-area 真全屏"
+  }
+  class DedupeReportPanel {
+    +entries: DedupeLogEntry[]
+    +onClose() void
+    +onOpenReport?() void
+    +note: "兼容壳，零改保留；宿主常驻段已删"
+  }
+  class FMMoreMenu {
+    +onOpenReportPage() void
+    +note: "⋯ [aria-label=重复报告] 唯一入口，零改"
+  }
+  class PackPanel {
+    +overlay: boolean
+    +onClose?() void
+    +note: "wrapper 用 pack-overlay-scroll 透明背景"
+  }
+  class workspaceReducer {
+    +SET_PACK_SELECT(ids, on)
+    +note: "零改；搜索态全选复用既有 action"
+  }
+
+  %% ===== 关系 =====
+  FM_GESTURE <.. fmLegacySwipe : 阈值来源
+  FM_GESTURE_RELAXED <.. fmGestureRelaxed : 阈值来源
+  TouchPoint <.. fmLegacySwipe
+  TouchPoint <.. fmGestureRelaxed
+  useFMGesture --> fmLegacySwipe : isSwipeBack / isRowRemoveSwipe
+  useFMGesture --> fmGestureRelaxed : 组合判定
+  useFMGesture --> FMGestureHandlers : 产出
+  useFMGesture ..> FMNodeRow : data-fm-key 命中
+
+  TextFileEditor --> useTextSearch : move 无 focus
+  TextFileEditor --> EditorHeader : 顶栏固定
+  TextFileEditor --> EditorToolBar : 上移 header 之后
+  TextFileEditor --> CodeEditorWithGutter : flex-1 正文
+  TextFileEditor --> ReplaceInputDialog : 确认替换
+  EditorHeader --> EditorSearchField : 组合
+
+  FileManagerPage --> useFMGesture : listHandlers 挂 section
+  FileManagerPage --> FMNodeRow : renderNode
+  FileManagerPage --> searchLibrary : 全选命中口径
+  FileManagerPage --> useUnifiedSelection : 浏览态第五套
+  FileManagerPage --> LibrarySearch : 搜索态结果
+  FileManagerPage --> DedupeReportPage : ⋯ 入口唯一
+  FileManagerPage --> FMMoreMenu : onOpenReportPage
+  FileManagerPage --> PackPanel : overlay
+  FileManagerPage --> workspaceReducer : setPackSelect 第一套
+  FMMoreMenu ..> DedupeReportPanel : 菜单内详情(保留)
+  DedupeReportPanel <.. FileManagerPage : 兼容壳(不再宿主持久渲染)

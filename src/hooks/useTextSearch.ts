@@ -100,7 +100,8 @@ export function useTextSearch(
       const match = matches[nextIndex];
       const textarea = textareaRef.current;
       if (match && textarea) {
-        textarea.focus();
+        // 【v54/T03】去掉 focus()：不弹键盘、不触发 textarea:focus 的 16px 放大、
+        // 行号与正文不错位。setSelectionRange / revealMatch 算法逐字保留。
         textarea.setSelectionRange(match.start, match.end);
         revealMatch(textarea, match.start);
       }
