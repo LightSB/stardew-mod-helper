@@ -1,0 +1,86 @@
+classDiagram
+  class UnifiedSelectionApi {
+    <<interface>>
+    +phase: UnifiedPhase
+    +activeScope: UnifiedScope
+    +count(scope): number
+    +isSelected(key): boolean
+    +selectAll(keys): void
+    +clear(scope): void
+  }
+  class FMGestureOptions {
+    <<interface>>
+    +enabled: boolean
+    +onSwipeBack(): void
+    +onLongPress(node): void
+    +nodeByKey(key): VirtualNode
+    -onRowRemoveSwipe(): void
+  }
+  class FMTaskBarProps {
+    <<interface>>
+    +allSelected: boolean
+    +canDelete: boolean
+    +onToggleSelectAll(): void
+    +onDelete(): void
+    +onSelectAll?(): void
+    +onClear?(): void
+  }
+  class FMNodeMenuProps {
+    <<interface>>
+    +node: VirtualNode
+    +onPaste?(): void
+    +canPaste?: boolean
+    +onDelete?(): void
+  }
+  class FmDeleteTargets {
+    <<module>>
+    +classifyDeleteTargets(keys, mods): DeleteClassification
+  }
+  class DeleteClassification {
+    +nodeRefs: NodeRef[]
+    +wholeModIds: string[]
+    +skipped: number
+  }
+  class AppActions {
+    +fmDeleteSelected(targets): Promise~FMOpResult~
+    +fmMove(source, target): Promise~FMOpResult~
+    +fmPaste(target): Promise~FMOpResult~
+    +deleteNode(modId, nodeId): void
+    +removeLocalMod(id): void
+  }
+  class TextSearchResult {
+    +query: string
+    +matches: TextMatch[]
+    +activeIndex: number
+    +countLabel: string
+    +move(direction): void
+  }
+  class EditorHighlightLayer {
+    +text: string
+    +matches: TextMatch[]
+    +activeIndex: number
+    +renderMarks(): ReactNode[]
+  }
+  class CodeEditorWithGutter {
+    +text: string
+    +lineNumbers: string
+    +matches: TextMatch[]
+    +activeIndex: number
+    +syncScroll(): void
+  }
+  class EditorGutterUtil {
+    <<module>>
+    +buildWrappedLineNumbers(text, maxCols): string
+    +countVisualRows(text, maxCols): number
+  }
+
+  UnifiedSelectionApi <.. FMTaskBarProps : allSelected 派生自门面
+  FMGestureOptions ..> FmDeleteTargets : 左滑分支仅吞 click，不再调用删除
+  FMTaskBarProps --> AppActions : onDelete / onToggleSelectAll
+  FMNodeMenuProps --> AppActions : onPaste / onDelete
+  FmDeleteTargets --> DeleteClassification : 产出
+  FmDeleteTargets --> AppActions : fmDeleteSelected
+  TextSearchResult --> EditorHighlightLayer : matches / activeIndex
+  TextSearchResult --> CodeEditorWithGutter : revealMatch 用可视行
+  EditorHighlightLayer --|> CodeEditorWithGutter : 叠加于 textarea 下层
+  EditorGutterUtil ..> CodeEditorWithGutter : 行号/可视行

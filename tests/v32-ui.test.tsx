@@ -150,7 +150,8 @@ describe('v32/R1 · iOS 聚焦不放大（编辑时才变大）', () => {
     }));
     const textarea = byTestId(textareaId);
     expect(textarea.className).not.toContain('font-mono');
-    expect(textarea.className).toContain('text-[11px]');
+    // 【v55/Q8】字号改由 --editor-code-font-size 变量统一驱动（10px），不再硬编码 text-[11px]。
+    expect(textarea.style.fontSize).toBe('var(--editor-code-font-size)');
     expect(textarea.style.fontFamily).toBe('inherit');
   });
 });

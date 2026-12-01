@@ -3,6 +3,7 @@
  * 两个全文编辑弹窗共用，保证计数、定位与替换口径一致。
  */
 import { useCallback, useMemo, useState, type RefObject } from 'react';
+import { charWidthFromFontSize, countVisualRows, estimateColumns } from '../utils/editorGutter';
 
 /** 一处匹配在全文中的半开区间 [start, end)。 */
 export interface TextMatch {
@@ -48,9 +49,10 @@ export function findTextMatches(text: string, query: string): TextMatch[] {
 }
 
 /**
- * 按行号估算目标滚动位置，保证 setSelectionRange 选中的片段进入 textarea 可视区。
- * 聚焦时字号跳到 16px 后调用，故实时读取 computed 样式：
- * line-height 可能是 px（如 26px）或无单位倍数（如 1.625），后者需乘以当前字号。
+ * 按「可视行号」估算目标滚动位置，保证 setSelectionRange 选中的片段进入 textarea 可视区。
+ * 【v55/T03】软换行后一个逻辑行可能占多个可视行，滚动目标改用与行号一致的
+ * countVisualRows 计数；setSelectionRange 的入参仍是原始 offset，零变化。
+ * 实时读取 computed 样式：line-height 可能是 px（如 26px）或无单位倍数（如 1.5），后者需乘以字号。
  */
 function revealMatch(textarea: HTMLTextAreaElement, start: number): void {
   const style = window.getComputedStyle(textarea);
@@ -60,8 +62,13 @@ function revealMatch(textarea: HTMLTextAreaElement, start: number): void {
   const safeLineHeight = Number.isFinite(parsedLineHeight) && parsedLineHeight > 0
     ? (rawLineHeight.includes('px') ? parsedLineHeight : parsedLineHeight * fontSize)
     : fontSize * 1.5;
-  const line = textarea.value.slice(0, start).split('\n').length - 1;
-  const target = line * safeLineHeight - textarea.clientHeight / 2 + safeLineHeight;
+  // 软换行列数由 textarea 宽度 / 单字符宽推导；无宽度（jsdom）时退化，可视行数=逻辑行数。
+  const padL = Number.parseFloat(style.paddingLeft) || 0;
+  const padR = Number.parseFloat(style.paddingRight) || 0;
+  const maxCols = estimateColumns(charWidthFromFontSize(fontSize), textarea.clientWidth - padL - padR);
+  // 目标 offset 之前的可视行数（含起始行），与 buildWrappedLineNumbers 同一计数口径。
+  const visualRows = Math.max(1, countVisualRows(textarea.value, maxCols, start));
+  const target = (visualRows - 1) * safeLineHeight - textarea.clientHeight / 2 + safeLineHeight;
   textarea.scrollTop = Math.max(0, target);
 }
 

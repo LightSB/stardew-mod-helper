@@ -156,3 +156,77 @@ export function NewFolderIcon({ className }: IconProps): ReactElement {
     </svg>
   );
 }
+
+/* ===== 【v55/T01】长按菜单分组宫格新增图标（零 emoji，全部 aria-hidden） ===== */
+
+/** 删除（垃圾桶）。 */
+export function DeleteIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+      <path d="M4 7h16M9 7V4.5h6V7M6 7l1 13h10l1-13" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M10 11v5M14 11v5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** 复制（双纸）。 */
+export function CopyIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+      <rect x="8" y="8" width="12" height="12" rx="2.5" />
+      <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** 剪切（剪刀）。 */
+export function CutIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+      <circle cx="6.5" cy="17.5" r="2.5" />
+      <circle cx="17.5" cy="17.5" r="2.5" />
+      <path d="M8.3 15.7 19 4M15.7 15.7 5 4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** 移动（带箭头的方框）。 */
+export function MoveIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+      <path d="M12 3v18M3 12h18" strokeLinecap="round" />
+      <path d="m9 6 3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** 改名（铅笔）。 */
+export function RenameIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+      <path d="M4 20h4l11-11-4-4L4 16v4Z" strokeLinejoin="round" />
+      <path d="m13.5 6.5 4 4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** 下载（向下箭头）。 */
+export function DownloadIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+      <path d="M12 4v11m0 0-4-4m4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** 粘贴到此处（剪贴板 + 落点箭头）。 */
+export function PasteToIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+      <rect x="5" y="4" width="12" height="13" rx="2.5" />
+      <path d="M8.5 4V2.5h5V4" strokeLinecap="round" />
+      <path d="M11 8v13m0 0-3-3m3 3 3-3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}

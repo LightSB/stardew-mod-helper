@@ -38,6 +38,12 @@
   --folder-bg-3: linear-gradient(180deg, #E4F1DA 0%, #DFEDD3 100%);
   --folder-bg-4: linear-gradient(180deg, #DFEDD3 0%, #D9E9CB 100%);
   --folder-bg-5: linear-gradient(180deg, #D9E9CB 0%, #D2E4C2 100%);
+
+  /* 【v55/T01】编辑器：代码 / 行号 / 高亮三层共用字号与行高；搜索高亮普通底 + 当前底。 */
+  --editor-code-font-size: 10px;
+  --editor-code-line-height: 1.5;
+  --editor-match-bg: rgba(95, 174, 87, 0.28);
+  --editor-match-active-bg: rgba(251, 191, 36, 0.45);
 }
 
 :root.dark {
@@ -68,6 +74,11 @@
   --folder-bg-3: linear-gradient(180deg, rgba(29, 45, 34, 0.92) 0%, rgba(25, 40, 30, 0.86) 100%);
   --folder-bg-4: linear-gradient(180deg, rgba(26, 42, 31, 0.92) 0%, rgba(22, 37, 27, 0.86) 100%);
   --folder-bg-5: linear-gradient(180deg, rgba(23, 39, 28, 0.92) 0%, rgba(19, 34, 24, 0.86) 100%);
+  /* 【v55/T01】暗色下低透明高亮，字号/行高同值。 */
+  --editor-code-font-size: 10px;
+  --editor-code-line-height: 1.5;
+  --editor-match-bg: rgba(95, 174, 87, 0.32);
+  --editor-match-active-bg: rgba(251, 191, 36, 0.38);
 }
 
 @layer base {
@@ -224,20 +235,7 @@ html[data-font='custom'] body {
     background: transparent;
   }
 
-  /* 【v53/T03】左滑露出抽屉：只用 transform / transition，iOS 15.4 安全，不用 :has()。 */
-  .fm-row--revealed { position: relative; overflow: hidden; }
-  .fm-row--revealed .fm-row-content {
-    transform: translateX(-88px);
-    transition: transform .2s ease;
-  }
-  .fm-row-remove {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: 88px;
-    min-height: 52px;
-  }
+  /* 【v55/T01】左滑抽屉三段已移除：左滑仅吞抬手 click 防误开，不再露出删除抽屉。 */
   .fm-folder-icon { @apply flex shrink-0 items-center justify-center; }
   .fm-list-section { @apply mt-2; }
 
@@ -249,6 +247,44 @@ html[data-font='custom'] body {
     border-color: var(--app-border);
     background-color: var(--app-surface);
     box-shadow: 0 -6px 18px -14px rgba(15, 23, 42, 0.25);
+  }
+
+  /* 【v55/T01】长按节点菜单：头部图标+名称+徽标 / 2 列图标宫格 / 分隔的危险操作。 */
+  .fm-node-menu {
+    @apply w-[min(22rem,calc(100vw-3rem))] overflow-hidden p-0;
+  }
+  .fm-node-menu-grid {
+    @apply grid grid-cols-2 gap-1 p-2;
+  }
+  .fm-node-menu-danger {
+    @apply border-t p-2;
+    border-color: var(--app-border);
+    background: var(--app-surface);
+  }
+
+  /* 【v55/T01】编辑器搜索高亮叠加层：与 textarea 同字体/字号/行高/padding/换行策略，
+     绝对定位铺满、吞掉指针事件、文字透明只留背景；由 textarea 绘制正文。 */
+  .editor-highlight-layer {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    word-break: break-word;
+    padding: 0.5rem 0.75rem;
+    font-family: inherit;
+    font-size: var(--editor-code-font-size);
+    line-height: var(--editor-code-line-height);
+    color: transparent;
+  }
+  .editor-match {
+    background: var(--editor-match-bg);
+    border-radius: 2px;
+    color: transparent;
+  }
+  .editor-match--active {
+    background: var(--editor-match-active-bg);
   }
 
   /* 【v48/T02】⋯ 统一菜单面板：沿用 app-card 观感，Portal z-50 高于 TabBar/StatusBar；
@@ -325,4 +361,11 @@ input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='r
 textarea:focus,
 select:focus {
   font-size: 16px !important;
+}
+
+/* 【v55/T01/T03】编辑器正文聚焦仍保持 10px：更高优先级覆盖上面的全局 16px 规则。
+   index.html 已设 maximum-scale=1 / user-scalable=no，不会触发页面缩放；
+   三层文本（textarea / 行号 / 高亮层）同用 --editor-code-font-size，聚焦不错位。 */
+.editor-code textarea:focus {
+  font-size: var(--editor-code-font-size) !important;
 }

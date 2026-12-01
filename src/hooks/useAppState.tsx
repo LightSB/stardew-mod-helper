@@ -82,6 +82,7 @@ import {
   uniqueName,
 } from '../utils/virtualFS';
 import { formatError } from '../utils/errors';
+import type { DeleteClassification } from '../utils/fmDeleteTargets';
 import { classifyDedupe } from '../utils/modDedupe';
 import { collectOutdatedModIds } from '../utils/outdatedMods';
 import { splitSelection } from '../utils/selectionKeys';
@@ -189,6 +190,8 @@ export interface AppActions {
   fmClearClipboard(): void;
   fmMove(source: NodeRef, targetDir: NodeRef): Promise<FMOpResult>;
   fmPaste(targetDir: NodeRef): Promise<FMOpResult>;
+  /** 【v55/T02】底部删除：nodeRefs 逐树删节点、wholeModIds 整包删，单事务落库后清 node 勾选。 */
+  fmDeleteSelected(targets: DeleteClassification): Promise<FMOpResult>;
   fmCompress(refs: NodeRef[]): Promise<void>;
 
   /* ===== 【v53】缓存清理：纯会话能力，成功仅 SET_LOCAL_MODS，失败零 dispatch ===== */
@@ -1322,7 +1325,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         return { ok: false, reason: 'NOT_FOUND', message: '未找到要移动的文件夹' };
       }
       const node = fsTree.findNode(Array.isArray(sourceMod.fileTree) ? sourceMod.fileTree : [], source.nodeId);
-      if (!node || node.kind !== 'dir') {
+      // 【v55/T02】放开文件移动：fsTree.deleteNode/insertNode 对文件天然支持；仅保留存在性守卫。
+      if (!node) {
         return { ok: false, reason: 'NOT_FOUND', message: '未找到要移动的文件夹' };
       }
       const targetMod = mods.find((mod) => mod.id === targetDir?.modId);
@@ -1476,6 +1480,75 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       return { ok: true, count: valid.length };
     },
     [commitFMMods, commitWholeModTransfer, pushToast],
+  );
+
+  /**
+   * 【v55/T02】底部批量删除：数据源只认第五套（由页面 classifyDeleteTargets 产出 targets）。
+   * 1) nodeRefs 按 modId 分组，逐树链式 deleteNode（同包多节点链式处理），withUpdatedStats 重算；
+   * 2) 变更树单事务 saveMods；整包 mod 走 deleteMod（先写变更树、再删源模组的两阶段口径）；
+   * 3) 成功后一次性 REPLACE_LOCAL_MODS + 各 REMOVE_LOCAL_MOD + CLEAR_FM_SELECTION；失败零 dispatch。
+   */
+  const fmDeleteSelected = useCallback(
+    async (targets: DeleteClassification): Promise<FMOpResult> => {
+      const nodeRefs = Array.isArray(targets?.nodeRefs) ? targets.nodeRefs : [];
+      const wholeModIds = Array.isArray(targets?.wholeModIds) ? targets.wholeModIds : [];
+      if (nodeRefs.length === 0 && wholeModIds.length === 0) {
+        return { ok: true, count: 0 };
+      }
+      const mods = stateRef.current.localMods;
+
+      // 按 modId 分组逐树链式删除；合成 / 不存在已被 classifyDeleteTargets 过滤。
+      const grouped = new Map<string, string[]>();
+      for (const ref of nodeRefs) {
+        if (ref?.nodeId === null || typeof ref?.nodeId !== 'string') {
+          continue;
+        }
+        const ids = grouped.get(ref.modId) ?? [];
+        ids.push(ref.nodeId);
+        grouped.set(ref.modId, ids);
+      }
+      const changed: LocalMod[] = [];
+      for (const [modId, nodeIds] of grouped) {
+        const mod = mods.find((item) => item.id === modId);
+        if (!mod) {
+          continue;
+        }
+        let tree = Array.isArray(mod.fileTree) ? mod.fileTree : [];
+        for (const nodeId of nodeIds) {
+          tree = fsTree.deleteNode(tree, nodeId);
+        }
+        changed.push(withUpdatedStats(mod, tree));
+      }
+
+      // 两阶段：先写变更树（单事务），再逐包 deleteMod。任一写失败即中止、零 dispatch。
+      try {
+        if (changed.length > 0) {
+          await dbService.saveMods(changed);
+        }
+        for (const id of wholeModIds) {
+          await dbService.deleteMod(id);
+        }
+      } catch {
+        pushToast('本地保存失败，刷新后可能丢失', 'info');
+        return { ok: false, reason: 'SAVE_FAILED', message: '本地保存失败，刷新后可能丢失' };
+      }
+
+      if (changed.length > 0) {
+        dispatch({ type: 'REPLACE_LOCAL_MODS', mods: changed });
+      }
+      for (const id of wholeModIds) {
+        dispatch({ type: 'REMOVE_LOCAL_MOD', id });
+        // 整包删除需清理第一套 selectedPackIds 持久化（REMOVE_LOCAL_MOD reducer 已清内存）。
+      }
+      if (wholeModIds.length > 0) {
+        const remaining = stateRef.current.selectedPackIds.filter((id) => !wholeModIds.includes(id));
+        void dbService.saveMeta('selectedPackIds', persistableSelection(remaining)).catch(() => undefined);
+      }
+      dispatch({ type: 'CLEAR_FM_SELECTION' });
+
+      return { ok: true, count: nodeRefs.length + wholeModIds.length };
+    },
+    [pushToast],
   );
 
   /** 压缩：只解析被选中的 ref，包内文件夹名走 packTreeToZip 既有 -2 去重，流式不整包入内存。 */
@@ -2512,6 +2585,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       fmClearClipboard,
       fmMove,
       fmPaste,
+      fmDeleteSelected,
       fmCompress,
       scanCache,
       cleanCache,
@@ -2582,6 +2656,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       fmClearClipboard,
       fmMove,
       fmPaste,
+      fmDeleteSelected,
       fmCompress,
       scanCache,
       cleanCache,

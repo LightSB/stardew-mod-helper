@@ -214,50 +214,53 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe('v53/T03+T04 · 行内左滑移除', () => {
-  it('① 文件夹行左滑露出红色「移除」按钮；不打开文件夹、不弹菜单', async () => {
+describe('v53/T03+T04 · 行内左滑移除（v55/T01 已下线：不露抽屉、不打开、仅吞 click）', () => {
+  it('① 文件夹行左滑：不露移除抽屉、不打开文件夹、不弹菜单', async () => {
     await renderPage();
     await swipe('m1::d2', 100, 30);
-    expect(removeButton('m1::d2')).not.toBeNull();
-    expect(removeButton('m1::d2')!.textContent).toContain('移除模组');
+    expect(removeButton('m1::d2')).toBeNull();
+    expect(document.querySelector('.fm-row-remove')).toBeNull();
     expect(mocks.actions.fmNavigate).not.toHaveBeenCalled();
     expect(document.querySelector('[aria-label="操作 Deep"]')).toBeNull();
   });
 
-  it('② 点移除 + confirm true → 子文件夹行也以所属 modId 调 removeLocalMod，文案带模组名', async () => {
+  it('② 左滑仅吞掉抬手 click：首次点行不开文件夹、零删除；再次点击恢复正常', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     await renderPage();
     await swipe('m1::d2', 100, 30);
-    await click(removeButton('m1::d2')!);
-    expect(confirm).toHaveBeenCalledWith('确定移除模组「Alpha Mod」？该模组的所有文件将从本机删除，不可恢复。');
-    expect(mocks.actions.removeLocalMod).toHaveBeenCalledWith('m1');
-    expect(removeButton('m1::d2')).toBeNull();
-
-    mocks.actions.removeLocalMod.mockClear();
-    await swipe('m1::d2', 100, 30);
-    await click(removeButton('m1::d2')!);
-    expect(mocks.actions.removeLocalMod).toHaveBeenCalledWith('m1');
-  });
-
-  it('③ confirm false → 零移除且露出收起', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
-    await renderPage();
-    await swipe('m1::d2', 100, 30);
-    await click(removeButton('m1::d2')!);
+    await click(byLabel('进入文件夹 Deep'));
+    expect(mocks.actions.fmNavigate).not.toHaveBeenCalled();
     expect(mocks.actions.removeLocalMod).not.toHaveBeenCalled();
-    expect(removeButton('m1::d2')).toBeNull();
+    expect(confirm).not.toHaveBeenCalled();
+    // suppressClick 吞一次后复位，下一次主动点击正常打开。
+    await click(byLabel('进入文件夹 Deep'));
+    expect(mocks.actions.fmNavigate).toHaveBeenCalledTimes(1);
   });
 
-  it('④ 合成目录左滑 → 不露出 + 只读 toast', async () => {
+  it('③ 左滑不触发任何删除流程（无 confirm、无 removeLocalMod、无抽屉）', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     await renderPage();
+    await swipe('m1::d2', 100, 30);
+    await swipe('m1::f1', 100, 30);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(mocks.actions.removeLocalMod).not.toHaveBeenCalled();
+    expect(mocks.pushToast).not.toHaveBeenCalledWith('合成目录只读，无法移除模组', 'info');
+    expect(document.querySelector('.fm-row-remove')).toBeNull();
+  });
+
+  it('④ 手势接口不再暴露 onRowRemoveSwipe：合成目录左滑无删除回调、无抽屉、无只读移除 toast', async () => {
+    await renderPage();
+    expect(options().onRowRemoveSwipe).toBeUndefined();
     const synthetic: VirtualNode = {
       ref: { modId: '__archive__', nodeId: 'a/b' },
       name: 'b', kind: 'dir', isMountPoint: false, isSynthetic: true, size: 0,
     };
+    // 兼容旧调用形态：接口已移除该回调，?. 调用为 no-op。
     options().onRowRemoveSwipe?.(synthetic);
     await flush();
     expect(document.querySelector('.fm-row-remove')).toBeNull();
-    expect(mocks.pushToast).toHaveBeenCalledWith('合成目录只读，无法移除模组', 'info');
+    expect(mocks.pushToast).not.toHaveBeenCalledWith('合成目录只读，无法移除模组', 'info');
+    expect(mocks.actions.removeLocalMod).not.toHaveBeenCalled();
   });
 
   it('⑤ 文件行左滑无动作', async () => {

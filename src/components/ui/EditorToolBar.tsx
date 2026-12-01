@@ -23,7 +23,7 @@ export default function EditorToolBar({
   const replaceClass = 'tap-target shrink-0 rounded-full bg-[var(--app-surface)] px-3 text-[11px] font-medium text-[var(--app-muted)] ring-1 ring-inset ring-[var(--app-border)] disabled:opacity-40';
 
   return (
-    <div data-testid="editor-toolbar" className="mt-2 flex shrink-0 items-center justify-between gap-2">
+    <div data-testid="editor-toolbar" className="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2">
         <button
           type="button"

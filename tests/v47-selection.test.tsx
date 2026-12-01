@@ -232,9 +232,11 @@ describe('v47 · 多选态任务栏与虚拟根勾选', () => {
     await render(<FileManagerPage onGoPack={vi.fn()} />);
     expect(document.querySelector('[aria-label="勾选 Docs"]')).toBeNull();
     await click(allByLabel('选择')[allByLabel('选择').length - 1]);
-    for (const label of ['全选', '反选', '复制', '剪切', '移动', '压缩', '清空勾选', '完成']) {
+    // 【v55/T02】全选/清空合并为单 toggle：初始 allSelected=false 显示「全选」，无独立「清空勾选」；新增「删除」。
+    for (const label of ['全选', '反选', '复制', '剪切', '移动', '压缩', '删除', '完成']) {
       expect(byLabel(label), `多选按钮 ${label}`).toBeTruthy();
     }
+    expect(document.querySelector('[aria-label="清空勾选"]')).toBeNull();
     expect(byLabel('勾选 Docs')).toBeTruthy();
     await click(byLabel('全选'));
     expect(mocks.actions.setFMSelection).toHaveBeenCalledWith(['m1::d1', 'm1::f1'], true);

@@ -296,12 +296,12 @@ describe('v48/T02 · ⋯ 是唯一入口', () => {
 });
 
 describe('v48/T03 · 底部任务栏收敛', () => {
-  // 【v52 清单外·口径同步】设计 §0-1d / §2 明确「常态 7 格 → 6 格」；仅同步格数，非掩盖回归。
-  it('常态 6 格均分，多选态 8 格不变', async () => {
+  // 【v55/T02】常态栏新增「删除」：6 → 7 格；多选栏合并 toggle 后仍为 8 格。
+  it('常态 7 格均分，多选态 8 格不变', async () => {
     await render();
     const bar = document.querySelector('.fm-task-bar')!;
     expect(bar.getAttribute('aria-label')).toBe('文件管理任务栏');
-    expect(bar.querySelectorAll('button').length).toBe(6);
+    expect(bar.querySelectorAll('button').length).toBe(7);
     expect(bar.textContent).not.toContain('更多操作');
 
     await click(allByLabel('选择')[allByLabel('选择').length - 1]);

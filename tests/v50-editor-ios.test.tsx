@@ -97,7 +97,8 @@ describe('v50/T02 · 两弹窗共用同一编辑器页面', () => {
     const gutter = document.querySelector('.editor-gutter');
     expect(gutter).toBeTruthy();
     expect(gutter!.childNodes).toHaveLength(1);
-    expect(byTestId(textareaId).getAttribute('wrap')).toBe('off');
+    // 【v55/Q5】wrap off → soft：软换行配合行的可视行号，编辑器画面限制在手机屏内。
+    expect(byTestId(textareaId).getAttribute('wrap')).toBe('soft');
 
     const toolbar = byTestId('editor-toolbar');
     for (const id of ['search-prev', 'search-next', 'search-count', 'replace-one', 'replace-all']) {

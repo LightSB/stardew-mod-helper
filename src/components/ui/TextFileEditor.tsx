@@ -3,6 +3,7 @@
  * useTextSearch 零改动，两个业务弹窗退化为 props 注入。 */
 import { useCallback, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useTextSearch } from '../../hooks/useTextSearch';
+import { buildWrappedLineNumbers } from '../../utils/editorGutter';
 import CodeEditorWithGutter from './CodeEditorWithGutter';
 import EditorHeader from './EditorHeader';
 import EditorToolBar from './EditorToolBar';
@@ -47,9 +48,10 @@ export default function TextFileEditor({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const search = useTextSearch(text, textareaRef);
 
-  // 单个文本节点承载所有行号；wrap="off" 保证逻辑行与行号严格 1:1。
+  // 单个文本节点承载所有行号；无宽度（jsdom / 首帧）时退化为逻辑行号（v50 断言），
+  // 软换行可视行号由代码区按实测列数生成并覆盖。
   const lineNumbers = useMemo<string>(
-    () => Array.from({ length: text.split('\n').length }, (_, index) => String(index + 1)).join('\n'),
+    () => buildWrappedLineNumbers(text, Number.NaN),
     [text],
   );
 
@@ -108,7 +110,7 @@ export default function TextFileEditor({
         {/* 【v34/R3】全屏编辑：占满视口 + iOS safe-area；顶栏 / 底栏 shrink-0，正文 flex-1 min-h-0。 */}
         <div
           data-testid="edit-dialog-fullscreen"
-          className="app-card fixed inset-0 z-10 flex h-[100dvh] max-h-none w-full max-w-none flex-col rounded-none p-4"
+          className="app-card fixed inset-0 z-10 flex h-[100dvh] max-h-none w-full max-w-[100vw] flex-col overflow-x-hidden rounded-none p-4"
           style={{
             paddingTop: 'calc(1rem + env(safe-area-inset-top))',
             paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))',
@@ -146,6 +148,8 @@ export default function TextFileEditor({
           <CodeEditorWithGutter
             text={text}
             lineNumbers={lineNumbers}
+            matches={search.matches}
+            activeIndex={search.activeIndex}
             textareaRef={textareaRef}
             textareaTestId={textareaTestId}
             ariaLabel={`${title} 全文`}

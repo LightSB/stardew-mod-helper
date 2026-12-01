@@ -30,7 +30,7 @@ export default function EditorHeader({
       <div className="flex items-center gap-2">
         <button
           type="button"
-          className="secondary-btn shrink-0 text-xs"
+          className="secondary-btn min-w-0 shrink-0 text-xs"
           onClick={onCancel}
           aria-label={cancelLabel}
         >
@@ -39,7 +39,7 @@ export default function EditorHeader({
         <EditorSearchField query={query} countLabel={countLabel} onQueryChange={onQueryChange} />
         <button
           type="button"
-          className="primary-btn shrink-0 text-xs"
+          className="primary-btn min-w-0 shrink-0 text-xs"
           disabled={saving}
           onClick={onSave}
           aria-label={saveLabel}

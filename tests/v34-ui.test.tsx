@@ -161,7 +161,9 @@ describe('v34/R3 · 文件编辑弹窗全屏', () => {
     expect(dialog.className).toContain('inset-0');
     expect(dialog.className).toContain('h-[100dvh]');
     expect(dialog.className).toContain('max-h-none');
-    expect(dialog.className).toContain('max-w-none');
+    // 【v55/Q7】编辑弹窗根容器由 max-w-none 改为 max-w-[100vw] + overflow-x-hidden，杜绝横向滚动。
+    expect(dialog.className).toContain('max-w-[100vw]');
+    expect(dialog.className).toContain('overflow-x-hidden');
     expect(dialog.className).not.toContain('max-h-[90dvh]');
     expect(dialog.className).not.toContain('max-w-2xl');
     expect(dialog.style.paddingTop).toContain('safe-area-inset-top');

@@ -75,8 +75,7 @@ export interface FMGestureOptions {
   onLongPress: (node: VirtualNode) => void;
   /** 由 key（data-fm-key）反查节点，长按回调据此拿到确切 VirtualNode。 */
   nodeByKey: (key: string) => VirtualNode | undefined;
-  /** 【v53/T03】可选：行内左滑命中后由页面决定露出 / 过滤；未传时旧行为逐字不变。 */
-  onRowRemoveSwipe?: (node: VirtualNode) => void;
+  /** 【v55/T01】onRowRemoveSwipe 已移除：左滑删除产品线路线下线，不再回调页面。 */
 }
 
 export interface FMGestureHandlers {
@@ -116,15 +115,15 @@ function keyFromEvent(event: ReactTouchEvent<HTMLElement>): string {
  * 通过 data-fm-key 区分行，避免逐行注册监听器造成 iOS 滚动性能下降。
  */
 export default function useFMGesture(options: FMGestureOptions): FMGestureValue {
-  const { enabled, onSwipeBack, onLongPress, nodeByKey, onRowRemoveSwipe } = options;
+  const { enabled, onSwipeBack, onLongPress, nodeByKey } = options;
   const startRef = useRef<TouchPoint | null>(null);
   const longPressKeyRef = useRef<string>('');
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressClickRef = useRef(false);
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
-  const callbacksRef = useRef({ onSwipeBack, onLongPress, nodeByKey, onRowRemoveSwipe });
-  callbacksRef.current = { onSwipeBack, onLongPress, nodeByKey, onRowRemoveSwipe };
+  const callbacksRef = useRef({ onSwipeBack, onLongPress, nodeByKey });
+  callbacksRef.current = { onSwipeBack, onLongPress, nodeByKey };
 
   const clearLongPress = (): void => {
     if (longPressTimerRef.current !== null) {
@@ -202,17 +201,13 @@ export default function useFMGesture(options: FMGestureOptions): FMGestureValue 
       }
       const end = pointOf(touch);
       // 【v54/T02】旧档 || 放宽档：下钻后 Breadcrumb / ClipboardBar 区右滑也能返回。
-      // 两档均为 ΔX>0，与行内左滑移除（ΔX≤−64）符号天然互斥。
+      // 两档均为 ΔX>0，与行内左滑（ΔX≤−64）符号天然互斥。
       if (isSwipeBack(start, end) || isSwipeBackRelaxed(start, end)) {
         callbacksRef.current.onSwipeBack();
-      } else if (callbacksRef.current.onRowRemoveSwipe !== undefined && isRowRemoveSwipe(start, end)) {
-        // 行内左滑：先吞掉抬手 click，避免误打开文件夹；再交给页面判定是否露出。
-        const key = keyFromEvent(event);
-        const node = key.length > 0 ? callbacksRef.current.nodeByKey(key) : undefined;
-        if (node) {
-          suppressClickRef.current = true;
-          callbacksRef.current.onRowRemoveSwipe?.(node);
-        }
+      } else if (isRowRemoveSwipe(start, end)) {
+        // 【v55/T01】左滑删除产品线路线已移除：仅吞掉 iOS 大幅左滑后偶发的补发 click，
+        // 防止误打开文件夹；不回调页面、不露抽屉、不触发任何删除。
+        suppressClickRef.current = true;
       }
     },
     onTouchCancel: () => {

@@ -5,7 +5,7 @@
  * 数据层零改动：虚拟根树、8 个 FM action、saveMods、packTreeToZip 全部复用；
  * 点击分派与 7 项操作文案逐字保留；五套勾选严格隔离——FM 只写 fmSelectedNodeKeys。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useApp } from '../../hooks/useAppState';
 import useFMGesture from '../../hooks/useFMGesture';
 import useUnifiedSelection from '../../hooks/useUnifiedSelection';
@@ -65,7 +65,7 @@ import {
   SORT_LABELS,
 } from '../../utils/librarySort';
 import { collectOutdatedModIds } from '../../utils/outdatedMods';
-import { canRemoveModByRow } from '../../utils/fmRowRemove';
+import { classifyDeleteTargets, type DeleteClassification } from '../../utils/fmDeleteTargets';
 import {
   listVirtualChildren,
   mountPointName,
@@ -123,13 +123,10 @@ interface FMNodeRowCallbacks {
   onOpen: () => void;
   onLongPress: () => void;
   onInfo: () => void;
-  /** 【v53/T03】可选：旧调用点（mock）不声明也不影响运行。 */
-  onRemoveMod?: () => void;
-  onDismissReveal?: () => void;
 }
 
-/** 【v53/T04】合成目录只读提示：复用既有「合成目录只读，…」口径。 */
-const SYNTHETIC_REMOVE_HINT = '合成目录只读，无法移除模组';
+/** 【v55/T02】合成目录只读提示：复用既有「合成目录只读，…」口径。 */
+const SYNTHETIC_DELETE_HINT = '合成目录只读，无法删除';
 
 const MANIFEST_BASENAME = /^manifest\.json$/i;
 const JSON_BASENAME = (name: string): boolean => name.toLowerCase().endsWith('.json');
@@ -148,6 +145,10 @@ const DISABLED_HINTS: Record<string, string> = {
   '复制': '请先勾选要复制的文件夹',
   '剪切': '请先勾选要剪切的文件夹',
   '移动': '请先勾选要移动的文件夹',
+  // 【v55/T02/Q7】底栏删除可点但空勾选提示先勾选；搜索态第一套勾选绝不作为删除目标。
+  '删除': '请先勾选要删除的文件或文件夹',
+  // 【v55/T02 §2.3】空集合（空文件夹 / 无命中）toggle 仍可点，明确提示。
+  '全选': '当前没有可勾选的项目',
 };
 
 /** 深度命中 → 可下钻的虚拟路径；文件命中定位到其父目录，不改任何勾选。 */
@@ -332,10 +333,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const [menuNode, setMenuNode] = useState<VirtualNode | null>(null);
   const [searchExpanded, setSearchExpanded] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
-  /** 【v53/T04】左滑露出行仅为局部会话态，不持久化、不进 WorkspaceState。 */
-  const [revealedKey, setRevealedKey] = useState<string | null>(null);
-  const revealedKeyRef = useRef(revealedKey);
-  revealedKeyRef.current = revealedKey;
 
   // 【v45】浏览位置与搜索位置各自独立；关闭浏览 / 退出搜索时各自恢复。
   useRestoreScroll(typeof nav.scrollY === 'number' ? nav.scrollY : 0, !browsing && !searchMode, () => undefined);
@@ -355,6 +352,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const [imageNode, setImageNode] = useState<FSTreeNode | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [moveSource, setMoveSource] = useState<NodeRef | null>(null);
+  /** 【v55/T02/Q4】多选移动目标集合；非空时逐个移动并汇总，空时走单选 moveSource。 */
+  const [moveBatchRefs, setMoveBatchRefs] = useState<NodeRef[]>([]);
   const [movePickerOpen, setMovePickerOpen] = useState(false);
   const [folderCheckOpen, setFolderCheckOpen] = useState(false);
   // 【v52/T02】按 ID 勾选卡片与 showIds 局部态已移除；存储键常量保留兼容。
@@ -377,11 +376,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   useEffect(() => {
     setMoreOpen(false);
   }, [state.tab, query, path, multiSelectMode]);
-
-  /** 【v53/T04】切页 / 搜索 / 多选 / 下钻 / 打开菜单时立即收起露出的抽屉。 */
-  useEffect(() => {
-    setRevealedKey(null);
-  }, [state.tab, query, path, multiSelectMode, menuNode]);
 
   const handleCheckUpdate = (): void => {
     pushToast('正在检查更新…', 'info');
@@ -494,6 +488,28 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       return;
     }
     selection.selectAll(visibleKeys);
+  };
+
+  /**
+   * 【v55/T02】全选/清空 toggle 的单一状态来源：搜索态取命中集与第一套的关系，
+   * 浏览态取 visibleKeys 与第五套门面的关系（走 selection.isSelected，不手拼 legacy key）。
+   */
+  const allSelected = searchMode
+    ? searchHitIds.length > 0 && searchHitIds.every((id) => state.selectedPackIds.includes(id))
+    : visibleKeys.length > 0 && visibleKeys.every((key) => selection.isSelected(key));
+
+  /** 【v55/T02】全选⇄清空镜像切换：清空路径与全选路径同作用域；绝不接 clear('all')。 */
+  const handleToggleSelectAll = (): void => {
+    if (allSelected) {
+      if (searchMode) {
+        // 只清搜索命中集，保留命中集外的历史第一套勾选（与 v54「只写命中集」严格对称）。
+        actions.setPackSelect(searchHitIds, false);
+      } else {
+        selection.clear('node');
+      }
+      return;
+    }
+    handleSelectAll();
   };
 
   /**
@@ -660,6 +676,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       pushToast('合成目录只读，无法移动', 'info');
       return;
     }
+    setMoveBatchRefs([]);
     setMoveSource(source);
     setMovePickerOpen(true);
   };
@@ -682,6 +699,65 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       return;
     }
     void actions.fmCompress(selectedRefs);
+  };
+
+  /**
+   * 【v55/T02】底栏批量删除：数据源唯一认第五套 fmSelectedNodeKeys，搜索态第一套不参与。
+   * 挂载点整包删、真实节点删节点、合成目录只读跳过；二次确认后单事务落库并清 node 勾选。
+   */
+  const handleDeleteSelected = (): void => {
+    // 【Q7】搜索态 / 空勾选：可点但提示先勾选，绝不把第一套当删除目标。
+    if (selectedKeys.length === 0) {
+      pushToast('请先勾选要删除的文件或文件夹', 'info');
+      return;
+    }
+    const targets: DeleteClassification = classifyDeleteTargets(selectedKeys, mods);
+    const total = targets.nodeRefs.length + targets.wholeModIds.length;
+    if (total === 0) {
+      if (targets.skipped > 0) {
+        pushToast(SYNTHETIC_DELETE_HINT, 'info');
+      } else {
+        pushToast('请先勾选要删除的文件或文件夹', 'info');
+      }
+      return;
+    }
+    const message = targets.wholeModIds.length > 0
+      ? `确定删除选中的 ${total} 项？其中包含 ${targets.wholeModIds.length} 个模组（整个模组及其所有文件将被删除），此操作不可撤销。`
+      : `确定删除选中的 ${total} 项？（文件夹将包含其中所有内容）此操作不可撤销。`;
+    if (!window.confirm(message)) {
+      return;
+    }
+    void actions.fmDeleteSelected(targets).then((result) => {
+      if (result.ok) {
+        selection.clear('node');
+        setPreview(null);
+        setImageNode(null);
+        if (targets.skipped > 0) {
+          pushToast(SYNTHETIC_DELETE_HINT, 'info');
+        }
+        pushToast(`已删除 ${result.count} 项`, 'success');
+      } else {
+        pushToast(result.message, 'error');
+      }
+    });
+  };
+
+  /**
+   * 【v55/T02/Q4】多选移动：打开一次目标选择器，选中后对 selectedRefs 逐个移动并汇总成功数，
+   * 失败项逐条 toast；合成目录仍只读。
+   */
+  const handleMoveSelected = (): void => {
+    const refs = selectedRefs.filter((ref) => !isArchiveRef(ref));
+    if (refs.length === 0) {
+      if (selectedRefs.length > 0) {
+        pushToast('合成目录只读，无法移动', 'info');
+      } else {
+        pushToast('请先勾选要移动的文件夹', 'error');
+      }
+      return;
+    }
+    setMoveBatchRefs(refs);
+    setMovePickerOpen(true);
   };
 
   const handleCloseBrowse = (): void => {
@@ -719,31 +795,13 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   }, [children]);
 
   const gestureEnabled = browsing && !multiSelectMode && !searchMode && menuNode === null && !importOpen;
-  /** hook 在下方初始化；通过 ref 转发复位函数，避免声明次序与闭包过期。 */
-  const resetSuppressClickRef = useRef<() => void>(() => undefined);
-
-  /** 【v53/T04】左滑命中：仅真实文件夹行露出；合成目录只读提示，文件行不响应。 */
-  const handleRowRemoveSwipe = (node: VirtualNode): void => {
-    if (!canRemoveModByRow(node)) {
-      if (node.kind === 'dir') {
-        pushToast(SYNTHETIC_REMOVE_HINT, 'info');
-      }
-      resetSuppressClickRef.current();
-      setRevealedKey(null);
-      return;
-    }
-    setMenuNode(null);
-    setRevealedKey(refToKey(node.ref));
-  };
 
   const { listHandlers, shouldSuppressClick, resetSuppressClick } = useFMGesture({
     enabled: gestureEnabled,
     onSwipeBack: navigateUp,
     onLongPress: (node) => setMenuNode(node),
     nodeByKey: (key) => childByKey.get(key),
-    onRowRemoveSwipe: handleRowRemoveSwipe,
   });
-  resetSuppressClickRef.current = resetSuppressClick;
 
   /**
    * 【v48/P2-2】FMNodeRow 四个回调稳定化：按行 key 缓存一次，后续 render 复用同一引用，
@@ -762,42 +820,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const setMenuNodeRef = useRef(setMenuNode);
   setMenuNodeRef.current = setMenuNode;
 
-  /** 【v53/T04】稳定引用：已露出时点行 = 收起，绝不把 revealed 放进缓存回调依赖。 */
-  const dismissReveal = useCallback((): void => {
-    resetSuppressClickRef.current();
-    setRevealedKey(null);
-  }, []);
-
-  /** 【v53/T04】确认后复用既有 removeLocalMod；子文件夹行也传所在模组 id。 */
-  const handleRemoveMod = (node: VirtualNode): void => {
-    resetSuppressClickRef.current();
-    const key = refToKey(node.ref);
-    const current = childByKeyRef.current.get(key) ?? node;
-    if (!canRemoveModByRow(current)) {
-      if (current.kind === 'dir') {
-        pushToast(SYNTHETIC_REMOVE_HINT, 'info');
-      }
-      setRevealedKey(null);
-      return;
-    }
-    const modId = current.ref.modId;
-    const modName = current.mod?.name ?? mods.find((mod) => mod.id === modId)?.name ?? current.name;
-    const confirmed = window.confirm(
-      `确定移除模组「${modName}」？该模组的所有文件将从本机删除，不可恢复。`,
-    );
-    if (!confirmed) {
-      setRevealedKey(null);
-      return;
-    }
-    actions.removeLocalMod(modId);
-    setRevealedKey(null);
-    setPreview(null);
-    setImageNode(null);
-    resetSuppressClickRef.current();
-  };
-  const handleRemoveModRef = useRef(handleRemoveMod);
-  handleRemoveModRef.current = handleRemoveMod;
-
   const getRowCallbacks = (node: VirtualNode): FMNodeRowCallbacks => {
     const key = refToKey(node.ref);
     const cached = rowCallbacksRef.current.get(key);
@@ -812,11 +834,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         if (suppressClickRef.current()) {
           return;
         }
-        // 【v53/T04】已露出的行再次点击 = 收起抽屉，不进入文件夹；读 ref 保持引用稳定。
-        if (revealedKeyRef.current === key) {
-          dismissReveal();
-          return;
-        }
         // 用当前 key 反查最新节点，避免缓存回调捕获到过期的 node（重命名 / 数据刷新）。
         void handleOpenRef.current(childByKeyRef.current.get(key) ?? node);
       },
@@ -826,10 +843,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       onInfo: (): void => {
         setMenuNodeRef.current(childByKeyRef.current.get(key) ?? node);
       },
-      onRemoveMod: (): void => {
-        handleRemoveModRef.current(childByKeyRef.current.get(key) ?? node);
-      },
-      onDismissReveal: dismissReveal,
     };
     rowCallbacksRef.current.set(key, callbacks);
     return callbacks;
@@ -903,10 +916,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         onOpen={callbacks.onOpen}
         onLongPress={callbacks.onLongPress}
         onInfo={callbacks.onInfo}
-        revealed={revealedKey === refToKey(node.ref)}
-        removeLabel={`移除模组 ${mods.find((mod) => mod.id === node.ref.modId)?.name ?? node.name}`}
-        onRemoveMod={callbacks.onRemoveMod}
-        onDismissReveal={callbacks.onDismissReveal}
       />
     );
   };
@@ -1196,8 +1205,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         </Portal>
       )}
 
-      {/* 移动目标选择器 */}
-      {movePickerOpen && moveSource && (
+      {/* 移动目标选择器：单选（moveSource）或多选批量（moveBatchRefs） */}
+      {movePickerOpen && (moveSource || moveBatchRefs.length > 0) && (
         <Portal>
           <div className="modal-mask" role="dialog" aria-modal="true" aria-label="移动目标">
             <div className="app-card modal-scroll w-full max-w-md p-5">
@@ -1212,6 +1221,34 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
                       type="button"
                       className="tap-target w-full truncate rounded-lg px-2 py-2 text-left text-xs text-[var(--app-text)]"
                       onClick={() => {
+                        // 【v55/T02/Q4】批量：逐个移动并汇总成功数，失败逐条 toast。
+                        if (moveBatchRefs.length > 0) {
+                          void (async () => {
+                            let succeeded = 0;
+                            let failed = 0;
+                            for (const ref of moveBatchRefs) {
+                              const result = await actions.fmMove(ref, target.ref);
+                              if (result.ok) {
+                                succeeded += 1;
+                              } else {
+                                failed += 1;
+                                pushToast(result.message, 'error');
+                              }
+                            }
+                            if (succeeded > 0) {
+                              selection.clear('node');
+                              pushToast(`已移动 ${succeeded} 项`, 'success');
+                            }
+                            if (succeeded > 0 || failed > 0) {
+                              setMovePickerOpen(false);
+                              setMoveBatchRefs([]);
+                            }
+                          })();
+                          return;
+                        }
+                        if (!moveSource) {
+                          return;
+                        }
                         void actions.fmMove(moveSource, target.ref).then((result) => {
                           if (result.ok) {
                             setMovePickerOpen(false);
@@ -1303,7 +1340,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       {/* 导入模态：UploadZone 在模态内，报告面板在顶层常驻（无双份）。 */}
       <FMImportDialog open={importOpen} onClose={() => setImportOpen(false)} />
 
-      {/* 长按 / ⓘ 共用的节点操作菜单。 */}
+      {/* 长按 / ⓘ 共用的节点操作菜单。【v55/T02/Q3】剪贴板非空且目录可写时给「粘贴到此处」。 */}
       {menuNode && (
         <FMNodeMenu
           node={menuNode}
@@ -1312,6 +1349,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
             setMenuNode(null);
           }}
           {...menuHandlersFor(menuNode)}
+          onPaste={clipboardCount > 0 && currentModId.length > 0 && canEditHere ? handlePaste : undefined}
         />
       )}
 
@@ -1321,6 +1359,13 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         multiSelectMode={multiSelectMode}
         canPaste={browsing && clipboardCount > 0 && canEditHere}
         canCompress={selectedRefs.length > 0}
+        // 【v55/T02】两栏删除入口：空勾选仍可点（点击提示先勾选），绝不读第一套。
+        canDelete={selectedKeys.length > 0}
+        onDelete={handleDeleteSelected}
+        // 【v55/T02】全选⇄清空 toggle 单一状态来源；空集合仍可点走 disabledHint。
+        allSelected={allSelected}
+        canToggleSelectAll={searchMode ? searchHitIds.length > 0 : visibleKeys.length > 0}
+        onToggleSelectAll={handleToggleSelectAll}
         onSelect={() => {
           if (multiSelectMode) {
             selection.exit('node');
@@ -1338,7 +1383,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         onInvert={handleInvert}
         onCopy={() => actions.fmCopy(copyableItems)}
         onCut={() => actions.fmCut(copyableItems)}
-        onMove={() => openMovePicker(null)}
+        // 【v55/T02/Q4】多选移动逐个执行并汇总；不再只取首个。
+        onMove={handleMoveSelected}
         onClear={() => selection.clear('node')}
         onDone={() => selection.exit('node')}
         canCopy={selectedRefs.length > 0}

@@ -1,0 +1,67 @@
+sequenceDiagram
+  autonumber
+  actor U as 用户
+  participant TB as FMTaskBar
+  participant FP as FileManagerPage
+  participant US as useUnifiedSelection
+  participant DT as fmDeleteTargets
+  participant AA as useAppState / actions
+  participant DB as dbService
+
+  U->>FP: touchstart + left swipe (ΔX≤−64)
+  FP->>FP: isRowRemoveSwipe()=true → suppressClick=true
+  Note over FP: 无 onRowRemoveSwipe 回调、无抽屉、无删除
+
+  U->>TB: 点击 toggle（label=全选 or 清空勾选）
+  TB->>FP: onToggleSelectAll()
+  alt 搜索态
+    FP->>FP: allSelected = searchHitIds ⊆ selectedPackIds
+    alt allSelected
+      FP->>AA: setPackSelect(searchHitIds,false)
+    else
+      FP->>AA: setPackSelect(searchHitIds,true) + toast
+    end
+  else 浏览态
+    FP->>US: isSelected(visibleKeys...) 派生 allSelected
+    alt allSelected
+      FP->>US: clear('node')
+    else
+      FP->>US: selectAll(visibleKeys)
+    end
+  end
+
+  U->>TB: 点击「删除」
+  TB->>FP: onDelete()
+  FP->>US: selectedKeys = state.fmSelectedNodeKeys
+  FP->>DT: classifyDeleteTargets(keys, mods)
+  DT-->>FP: {nodeRefs, wholeModIds, skipped}
+  alt 无目标
+    FP-->>U: toast 请先勾选要删除的文件或文件夹
+  else 有目标
+    FP->>U: window.confirm(删除确认文案)
+    U-->>FP: 确认
+    FP->>AA: fmDeleteSelected(targets)
+    AA->>DB: saveMods(changed) 单事务
+    AA->>DB: deleteMod(整包 modId)（如有）
+    DB-->>AA: ok
+    AA->>AA: REPLACE_LOCAL_MODS + REMOVE_LOCAL_MOD + CLEAR_FM_SELECTION
+    AA-->>FP: {ok:true,count}
+    FP->>US: clear('node') 复位 phase
+    FP-->>U: toast 已删除 N 项
+  end
+
+  U->>TB: 点击「移动」→ 选择目标
+  TB->>FP: onMove()
+  loop 每个 selectedRef
+    FP->>AA: fmMove(ref, target)
+    AA-->>FP: FMOpResult
+  end
+  FP-->>U: 汇总 toast（成功数 / 失败逐条）
+
+  U->>FP: 打开文本编辑 → 输入关键词
+  FP->>FP: TextFileEditor → useTextSearch(text, ref)
+  FP->>FP: matches/activeIndex → EditorHighlightLayer 叠加渲染 <mark>
+  U->>TB: 点击「下一个」
+  TB->>FP: search.move(1)
+  FP->>FP: setSelectionRange(原始 offset) + revealMatch(可视行)
+  Note over FP: 不调用 focus()；高亮层 scrollTop 与 textarea 同步
