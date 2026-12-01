@@ -1,0 +1,86 @@
+sequenceDiagram
+  autonumber
+  actor U as 用户
+  participant M as LibraryActionsMenu
+  participant D as CacheCleanupDialog
+  participant A as useAppState
+  participant DB as dbService / IndexedDB
+  participant R as workspaceReducer
+  participant P as FileManagerPage
+  participant Row as FMNodeRow / ul.fm-node-list
+  participant G as useFMGesture
+  participant C as window.confirm
+
+  Note over U,DB: 流程 A · 缓存清理（扫描预览 → 单事务原子重建）
+
+  U->>M: ⋯ → 数据组 → 清理缓存
+  M->>D: 挂载对话框（phase=scanning）
+  D->>A: scanCache()
+  A->>A: cleanupBusyRef / libraryHydrated / uploadProgress 守卫
+  A->>DB: getAllModKeys()
+  DB-->>A: dbKeys（不读 Blob）
+  A->>A: orphanIds = dbKeys − stateIds；missingIds = stateIds − dbKeys
+  A-->>D: CacheScanResult(canProceed)
+  D-->>U: 预览「残留 N 条 · 当前库 M 个模组」
+
+  alt missingIds 非空 / 忙 / 未水合
+    D-->>U: 确认禁用 + blockReason「请刷新后重试」
+  else 用户点「开始清理」
+    D->>A: cleanCache()
+    A->>A: cleanupBusyRef = true（单飞锁）
+    A->>DB: compactMods(stateIds)
+    DB->>DB: tx('mods','readwrite') → store.getAll()
+    Note over DB: onsuccess 内同步连续发请求，中间禁止 await<br/>否则事务自动提交导致丢数据
+    DB->>DB: kept = records.filter(r => keepSet.has(r.id))
+    alt kept.length !== keepIds.length（一致性不匹配）
+      DB-->>A: { ok:false, kept:0, dropped:0 }（零写请求）
+      A-->>D: 失败；零 dispatch
+    else 一致性校验通过
+      DB->>DB: store.clear() → store.put(mod)×M（原始记录，不 normalize）
+      alt 任一 clear / put 失败
+        DB-->>A: onerror / onabort → reject（IDB 已全量回滚）
+        A-->>D: 失败；零 dispatch
+        D-->>U: 错误提示 + 重试
+      else tx.oncomplete
+        DB-->>A: { ok:true, kept:M, dropped:N }
+        A->>DB: loadAllMods()（只读校验；失败则静默跳过）
+        A->>R: SET_LOCAL_MODS(mods)（不动其它字段）
+        A->>A: optional navigator.storage.estimate() 差值
+        A-->>D: CacheCleanResult
+        D-->>U: 完成 toast「回收 N 条残留，重建 M 个模组」
+      end
+    end
+    A->>A: cleanupBusyRef = false（finally）
+  end
+
+  Note over U,C: 流程 B · 左滑文件夹移除所在模组
+
+  U->>Row: 文件夹行向左滑（ΔX≤−64、|ΔY|<40、≤500ms）
+  Row->>G: touch 冒泡（data-fm-key → nodeByKey）
+  G->>G: isRowRemoveSwipe=true / isSwipeBack=false；清长按定时器
+  G->>G: suppressClick=true（吞抬手 click，防误打开）
+  G->>P: onRowRemoveSwipe(node)
+  P->>P: canRemoveModByRow(node)?
+
+  alt 合成目录 / 文件行
+    P-->>U: 只读 toast / 无动作（不露出按钮）
+    P->>G: resetSuppressClick()
+  else 真实文件夹行（挂载点或子文件夹）
+    P->>Row: setRevealedKey(key) → 红色「移除模组 {name}」按钮
+    U->>Row: 点红按钮（touch/click stopPropagation）
+    Row->>P: onRemoveMod()
+    Row->>G: resetSuppressClick()
+    P->>C: confirm(「确定移除模组「{name}」？…不可恢复。」)
+    alt 用户取消
+      P->>Row: setRevealedKey(null)，零移除
+    else 用户确认
+      P->>A: removeLocalMod(node.ref.modId)
+      A->>R: REMOVE_LOCAL_MOD（第五套勾选/剪贴板/导航/selectedPackIds）
+      A->>DB: deleteMod(modId) + saveMeta(selectedPackIds)
+      P->>Row: setRevealedKey(null) + 清预览/图片态
+      P-->>U: 整个模组从库与本机存储消失
+    end
+  end
+
+Note over U,DB: 实现回填 v53：T01~T05 全绿（1111 项 / 113 文件），typecheck + build 通过；§9 A1~A4 零适配
+Note over C,R: 红线核对：compactMods 同步连续 clear+put（中间零 await）；abort 全回滚；白名单 mismatch 零写；Blob 字节全等；meta 零触碰

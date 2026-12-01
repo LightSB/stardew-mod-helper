@@ -19,6 +19,11 @@ export interface FMNodeRowProps {
   onLongPress: () => void;
   /** 【v50/T03】保留兼容：不再渲染按钮，菜单统一走 onLongPress / onContextMenu。 */
   onInfo?: () => void;
+  /* ===== 【v53/T03】全部可选：不传时旧 DOM / aria-label / data-fm-key 逐字不变 ===== */
+  revealed?: boolean;
+  removeLabel?: string;
+  onRemoveMod?: () => void;
+  onDismissReveal?: () => void;
 }
 
 /** 右侧真实可得信息：文件=大小，文件夹=项数，挂载点=addedAt 日期或「模组」。 */
@@ -48,16 +53,26 @@ function FMNodeRowImpl({
   onToggleSelect,
   onOpen,
   onLongPress,
+  revealed = false,
+  removeLabel = '移除模组',
+  onRemoveMod,
+  onDismissReveal,
 }: FMNodeRowProps): ReactElement {
   const isDir = node.kind === 'dir';
   // 与第五套勾选 / 手势共用同一 key 编码，杜绝两套实现漂移。
   const key = refToKey(node.ref);
+  // 仅在露出时追加抽屉类；未传新 props 时 class 字符串逐字沿用旧值。
+  const contentClass = (base: string): string => (revealed ? `${base} fm-row-content` : base);
+  const rowClass = `fm-row tree-row ${selected ? 'fm-row--selected' : ''}${revealed ? ' fm-row--revealed' : ''}`;
 
   return (
     <li
-      className={`fm-row tree-row ${selected ? 'fm-row--selected' : ''}`}
+      className={rowClass}
       data-fm-key={key}
       aria-label={isDir ? `文件夹行 ${node.name}` : `文件行 ${node.name}`}
+      onClick={revealed && onDismissReveal
+        ? (event) => { event.stopPropagation(); onDismissReveal(); }
+        : undefined}
       onContextMenu={(event) => {
         // 桌面端右键 = 长按等价入口，便于非触屏回归。
         event.preventDefault();
@@ -66,7 +81,7 @@ function FMNodeRowImpl({
     >
       {multiSelectMode && (
         <label
-          className="tap-target flex shrink-0 cursor-pointer items-center rounded-lg px-1"
+          className={contentClass('tap-target flex shrink-0 cursor-pointer items-center rounded-lg px-1')}
           onTouchStart={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
         >
@@ -81,7 +96,7 @@ function FMNodeRowImpl({
       )}
       <button
         type="button"
-        className="fm-row-main tap-target flex min-w-0 flex-1 items-center gap-2.5 px-2 text-left"
+        className={contentClass('fm-row-main tap-target flex min-w-0 flex-1 items-center gap-2.5 px-2 text-left')}
         onClick={onOpen}
         aria-label={isDir ? `进入文件夹 ${node.name}` : `查看文件 ${node.name}`}
       >
@@ -95,9 +110,24 @@ function FMNodeRowImpl({
           {nodeMeta(node)}
         </span>
       </button>
-      <span aria-hidden="true" className="fm-row-chevron flex h-10 w-5 shrink-0 items-center justify-center text-[var(--app-muted)]">
+      <span aria-hidden="true" className={contentClass('fm-row-chevron flex h-10 w-5 shrink-0 items-center justify-center text-[var(--app-muted)]')}>
         <ChevronIcon className="h-4 w-4" />
       </span>
+      {revealed && (
+        <button
+          type="button"
+          className="fm-row-remove tap-target flex shrink-0 items-center justify-center bg-rose-600 text-xs font-medium text-white"
+          aria-label={removeLabel}
+          onTouchStart={(event) => event.stopPropagation()}
+          onTouchEnd={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            onRemoveMod?.();
+          }}
+        >
+          {removeLabel}
+        </button>
+      )}
     </li>
   );
 }

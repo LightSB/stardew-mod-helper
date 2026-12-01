@@ -5,7 +5,7 @@
  * 数据层零改动：虚拟根树、8 个 FM action、saveMods、packTreeToZip 全部复用；
  * 点击分派与 7 项操作文案逐字保留；五套勾选严格隔离——FM 只写 fmSelectedNodeKeys。
  */
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useApp } from '../../hooks/useAppState';
 import useFMGesture from '../../hooks/useFMGesture';
 import useUnifiedSelection from '../../hooks/useUnifiedSelection';
@@ -63,6 +63,7 @@ import {
   SORT_LABELS,
 } from '../../utils/librarySort';
 import { collectOutdatedModIds } from '../../utils/outdatedMods';
+import { canRemoveModByRow } from '../../utils/fmRowRemove';
 import {
   listVirtualChildren,
   mountPointName,
@@ -121,7 +122,13 @@ interface FMNodeRowCallbacks {
   onOpen: () => void;
   onLongPress: () => void;
   onInfo: () => void;
+  /** 【v53/T03】可选：旧调用点（mock）不声明也不影响运行。 */
+  onRemoveMod?: () => void;
+  onDismissReveal?: () => void;
 }
+
+/** 【v53/T04】合成目录只读提示：复用既有「合成目录只读，…」口径。 */
+const SYNTHETIC_REMOVE_HINT = '合成目录只读，无法移除模组';
 
 const MANIFEST_BASENAME = /^manifest\.json$/i;
 const JSON_BASENAME = (name: string): boolean => name.toLowerCase().endsWith('.json');
@@ -301,6 +308,10 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const [menuNode, setMenuNode] = useState<VirtualNode | null>(null);
   const [searchExpanded, setSearchExpanded] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  /** 【v53/T04】左滑露出行仅为局部会话态，不持久化、不进 WorkspaceState。 */
+  const [revealedKey, setRevealedKey] = useState<string | null>(null);
+  const revealedKeyRef = useRef(revealedKey);
+  revealedKeyRef.current = revealedKey;
 
   // 【v45】浏览位置与搜索位置各自独立；关闭浏览 / 退出搜索时各自恢复。
   useRestoreScroll(typeof nav.scrollY === 'number' ? nav.scrollY : 0, !browsing && !searchMode, () => undefined);
@@ -342,6 +353,11 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   useEffect(() => {
     setMoreOpen(false);
   }, [state.tab, query, path, multiSelectMode]);
+
+  /** 【v53/T04】切页 / 搜索 / 多选 / 下钻 / 打开菜单时立即收起露出的抽屉。 */
+  useEffect(() => {
+    setRevealedKey(null);
+  }, [state.tab, query, path, multiSelectMode, menuNode]);
 
   const handleCheckUpdate = (): void => {
     pushToast('正在检查更新…', 'info');
@@ -637,12 +653,31 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   }, [children]);
 
   const gestureEnabled = browsing && !multiSelectMode && !searchMode && menuNode === null && !importOpen;
+  /** hook 在下方初始化；通过 ref 转发复位函数，避免声明次序与闭包过期。 */
+  const resetSuppressClickRef = useRef<() => void>(() => undefined);
+
+  /** 【v53/T04】左滑命中：仅真实文件夹行露出；合成目录只读提示，文件行不响应。 */
+  const handleRowRemoveSwipe = (node: VirtualNode): void => {
+    if (!canRemoveModByRow(node)) {
+      if (node.kind === 'dir') {
+        pushToast(SYNTHETIC_REMOVE_HINT, 'info');
+      }
+      resetSuppressClickRef.current();
+      setRevealedKey(null);
+      return;
+    }
+    setMenuNode(null);
+    setRevealedKey(refToKey(node.ref));
+  };
+
   const { listHandlers, shouldSuppressClick, resetSuppressClick } = useFMGesture({
     enabled: gestureEnabled,
     onSwipeBack: navigateUp,
     onLongPress: (node) => setMenuNode(node),
     nodeByKey: (key) => childByKey.get(key),
+    onRowRemoveSwipe: handleRowRemoveSwipe,
   });
+  resetSuppressClickRef.current = resetSuppressClick;
 
   /**
    * 【v48/P2-2】FMNodeRow 四个回调稳定化：按行 key 缓存一次，后续 render 复用同一引用，
@@ -661,6 +696,42 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const setMenuNodeRef = useRef(setMenuNode);
   setMenuNodeRef.current = setMenuNode;
 
+  /** 【v53/T04】稳定引用：已露出时点行 = 收起，绝不把 revealed 放进缓存回调依赖。 */
+  const dismissReveal = useCallback((): void => {
+    resetSuppressClickRef.current();
+    setRevealedKey(null);
+  }, []);
+
+  /** 【v53/T04】确认后复用既有 removeLocalMod；子文件夹行也传所在模组 id。 */
+  const handleRemoveMod = (node: VirtualNode): void => {
+    resetSuppressClickRef.current();
+    const key = refToKey(node.ref);
+    const current = childByKeyRef.current.get(key) ?? node;
+    if (!canRemoveModByRow(current)) {
+      if (current.kind === 'dir') {
+        pushToast(SYNTHETIC_REMOVE_HINT, 'info');
+      }
+      setRevealedKey(null);
+      return;
+    }
+    const modId = current.ref.modId;
+    const modName = current.mod?.name ?? mods.find((mod) => mod.id === modId)?.name ?? current.name;
+    const confirmed = window.confirm(
+      `确定移除模组「${modName}」？该模组的所有文件将从本机删除，不可恢复。`,
+    );
+    if (!confirmed) {
+      setRevealedKey(null);
+      return;
+    }
+    actions.removeLocalMod(modId);
+    setRevealedKey(null);
+    setPreview(null);
+    setImageNode(null);
+    resetSuppressClickRef.current();
+  };
+  const handleRemoveModRef = useRef(handleRemoveMod);
+  handleRemoveModRef.current = handleRemoveMod;
+
   const getRowCallbacks = (node: VirtualNode): FMNodeRowCallbacks => {
     const key = refToKey(node.ref);
     const cached = rowCallbacksRef.current.get(key);
@@ -675,6 +746,11 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         if (suppressClickRef.current()) {
           return;
         }
+        // 【v53/T04】已露出的行再次点击 = 收起抽屉，不进入文件夹；读 ref 保持引用稳定。
+        if (revealedKeyRef.current === key) {
+          dismissReveal();
+          return;
+        }
         // 用当前 key 反查最新节点，避免缓存回调捕获到过期的 node（重命名 / 数据刷新）。
         void handleOpenRef.current(childByKeyRef.current.get(key) ?? node);
       },
@@ -684,6 +760,10 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       onInfo: (): void => {
         setMenuNodeRef.current(childByKeyRef.current.get(key) ?? node);
       },
+      onRemoveMod: (): void => {
+        handleRemoveModRef.current(childByKeyRef.current.get(key) ?? node);
+      },
+      onDismissReveal: dismissReveal,
     };
     rowCallbacksRef.current.set(key, callbacks);
     return callbacks;
@@ -757,6 +837,10 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         onOpen={callbacks.onOpen}
         onLongPress={callbacks.onLongPress}
         onInfo={callbacks.onInfo}
+        revealed={revealedKey === refToKey(node.ref)}
+        removeLabel={`移除模组 ${mods.find((mod) => mod.id === node.ref.modId)?.name ?? node.name}`}
+        onRemoveMod={callbacks.onRemoveMod}
+        onDismissReveal={callbacks.onDismissReveal}
       />
     );
   };
@@ -797,6 +881,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         onToggleSort={handleToggleSort}
         onExportFormatChange={setExportFormat}
         onExport={(format) => actions.exportLibrary(format)}
+        onScanCache={actions.scanCache}
+        onCleanCache={actions.cleanCache}
         onClear={() => actions.clearLocalLibrary()}
         onBatchAppendSuffix={() => { setBatchScope('all'); setBatchSuffixOpen(true); }}
         batchSuffixDisabled={mods.length === 0}

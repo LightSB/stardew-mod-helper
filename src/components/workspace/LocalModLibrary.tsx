@@ -191,6 +191,8 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                     onToggleSort={() => actions.setLibrarySort(nextSortMode(sort))}
                     onExportFormatChange={(format) => setExportFormat(format)}
                     onExport={(format) => actions.exportLibrary(format)}
+                    onScanCache={actions.scanCache}
+                    onCleanCache={actions.cleanCache}
                     onClear={() => actions.clearLocalLibrary()}
                     onBatchAppendSuffix={() => {
                       setBatchScope('all');

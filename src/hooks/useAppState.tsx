@@ -35,6 +35,7 @@ import {
   patchManifestName,
 } from '../services/zipService';
 import type { DedupeLogEntry } from '../types/dedupeLog';
+import type { CacheCleanResult, CacheScanResult } from '../types/cacheCleanup';
 import type {
   AppState,
   DownloadPlan,
@@ -189,6 +190,12 @@ export interface AppActions {
   fmMove(source: NodeRef, targetDir: NodeRef): Promise<FMOpResult>;
   fmPaste(targetDir: NodeRef): Promise<FMOpResult>;
   fmCompress(refs: NodeRef[]): Promise<void>;
+
+  /* ===== 【v53】缓存清理：纯会话能力，成功仅 SET_LOCAL_MODS，失败零 dispatch ===== */
+  /** 只读扫描：白名单为 state.localMods，缺记录 / 忙 / 未水合时 canProceed=false。 */
+  scanCache(): Promise<CacheScanResult>;
+  /** 单事务原子重建：清孤儿 + 压缩；忙 / 缺记录 / 未水合一律拒绝。 */
+  cleanCache(): Promise<CacheCleanResult>;
 }
 
 type LegacyAction =
@@ -233,6 +240,24 @@ function normalizeStoredFontMode(value: unknown): FontMode {
 export interface StoredFolderExpandUi {
   expandMode: FolderExpandMode;
   expandedOverrides: Record<string, boolean>;
+}
+
+/** 【v53】读取存储占用；平台不支持 / 受限模式一律 undefined（UI 不承诺 MB）。 */
+export function readStorageUsage(): Promise<number | undefined> {
+  if (typeof navigator === 'undefined' || typeof navigator.storage?.estimate !== 'function') {
+    return Promise.resolve(undefined);
+  }
+  return navigator.storage.estimate().then(
+    (estimate) => (typeof estimate.usage === 'number' && Number.isFinite(estimate.usage)
+      ? estimate.usage
+      : undefined),
+    () => undefined,
+  );
+}
+
+/** 【v53】upload / pack 任一处于非 done 阶段即为忙，清理必须拒绝。 */
+function isProgressBusy(progress: { phase: string } | null | undefined): boolean {
+  return progress !== null && progress !== undefined && progress.phase !== 'done';
 }
 
 const VALID_FOLDER_EXPAND_MODES: readonly FolderExpandMode[] = ['default', 'all', 'none'];
@@ -491,6 +516,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   /** 【v37/A6】同操作 in-flight 去重：resolve 与检测各一把锁，完成后释放，可正常再次点击。 */
   const resolveInFlightRef = useRef<Promise<void> | null>(null);
   const detectionInFlightRef = useRef<Promise<void> | null>(null);
+  /** 【v53/T01】缓存清理单飞锁：忙时 scanCache / cleanCache 一律拒绝，零 DB 读写。 */
+  const cleanupBusyRef = useRef(false);
   const hydratedOnceRef = useRef(false);
   /** 【新增 R65/Q1】启动静默校验去重：记录已校验过的 key；setKey/clearKey 时清空 */
   const validatedKeyRef = useRef('');
@@ -2296,6 +2323,105 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     }
   }, [pushToast]);
 
+  /* ===== 【v53】缓存清理：扫描只读；清理单事务原子重建；失败零 dispatch ===== */
+
+  const scanCache = useCallback(async (): Promise<CacheScanResult> => {
+    const current = stateRef.current;
+    const stateIds = (Array.isArray(current.localMods) ? current.localMods : [])
+      .map((mod) => mod.id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    const blocked = (reason: string): CacheScanResult => ({
+      dbKeys: [],
+      orphanIds: [],
+      missingIds: [],
+      stateCount: stateIds.length,
+      canProceed: false,
+      blockReason: reason,
+    });
+    if (cleanupBusyRef.current) {
+      return blocked('正在清理缓存，请稍后重试');
+    }
+    if (isProgressBusy(current.uploadProgress) || isProgressBusy(current.packProgress)) {
+      return blocked('上传或压缩进行中，请稍后再试');
+    }
+    if (!current.libraryHydrated) {
+      return blocked('本地库尚未加载完成，请稍后重试');
+    }
+    try {
+      const dbKeys = await dbService.getAllModKeys();
+      const dbSet = new Set(dbKeys);
+      const stateSet = new Set(stateIds);
+      const orphanIds = dbKeys.filter((id) => !stateSet.has(id));
+      const missingIds = stateIds.filter((id) => !dbSet.has(id));
+      const usageBytes = await readStorageUsage();
+      return {
+        dbKeys,
+        orphanIds,
+        missingIds,
+        stateCount: stateIds.length,
+        ...(usageBytes === undefined ? {} : { usageBytes }),
+        canProceed: missingIds.length === 0,
+        ...(missingIds.length > 0 ? { blockReason: '本地库与存储记录不一致，请刷新后重试' } : {}),
+      };
+    } catch {
+      return blocked('扫描失败，请稍后重试');
+    }
+  }, []);
+
+  const cleanCache = useCallback(async (): Promise<CacheCleanResult> => {
+    if (cleanupBusyRef.current) {
+      return { ok: false, kept: 0, dropped: 0 };
+    }
+    cleanupBusyRef.current = true;
+    try {
+      const current = stateRef.current;
+      const stateIds = (Array.isArray(current.localMods) ? current.localMods : [])
+        .map((mod) => mod.id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+      if (isProgressBusy(current.uploadProgress) || isProgressBusy(current.packProgress)) {
+        return { ok: false, kept: 0, dropped: 0 };
+      }
+      if (!current.libraryHydrated) {
+        return { ok: false, kept: 0, dropped: 0 };
+      }
+      const usageBefore = await readStorageUsage();
+      // 缺记录校验放在写之前：宁可不做，也不猜白名单。
+      const dbKeys = await dbService.getAllModKeys();
+      const dbSet = new Set(dbKeys);
+      if (stateIds.some((id) => !dbSet.has(id))) {
+        return { ok: false, kept: 0, dropped: 0 };
+      }
+      const outcome = await dbService.compactMods(stateIds);
+      if (!outcome.ok) {
+        return { ok: false, kept: 0, dropped: 0 };
+      }
+      // 只读校验 + 同步内存态；失败静默跳过（内存态本就等于白名单）。
+      try {
+        const mods = await dbService.loadAllMods();
+        dispatch({ type: 'SET_LOCAL_MODS', mods });
+      } catch {
+        // IndexedDB 重建已成功，读回失败不影响正确性。
+      }
+      const usageAfter = await readStorageUsage();
+      const reclaimedBytes = usageBefore !== undefined && usageAfter !== undefined
+        ? Math.max(0, usageBefore - usageAfter)
+        : undefined;
+      return {
+        ok: true,
+        kept: outcome.kept,
+        dropped: outcome.dropped,
+        ...(usageBefore === undefined ? {} : { usageBefore }),
+        ...(usageAfter === undefined ? {} : { usageAfter }),
+        ...(reclaimedBytes === undefined ? {} : { reclaimedBytes }),
+      };
+    } catch {
+      // 任何失败都零 dispatch；UI 由 CacheCleanupDialog 展示错误并允许重试。
+      return { ok: false, kept: 0, dropped: 0 };
+    } finally {
+      cleanupBusyRef.current = false;
+    }
+  }, []);
+
   // 启动恢复：只调用一次；失败已在 hydrateLibrary 内部吞掉。
   useEffect(() => {
     if (hydratedOnceRef.current) {
@@ -2387,6 +2513,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       fmMove,
       fmPaste,
       fmCompress,
+      scanCache,
+      cleanCache,
     }),
     [
       setKey,
@@ -2455,6 +2583,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       fmMove,
       fmPaste,
       fmCompress,
+      scanCache,
+      cleanCache,
     ],
   );
 

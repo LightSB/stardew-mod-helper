@@ -13,9 +13,11 @@ import type {
   RefObject,
 } from 'react';
 import type { ExportFormat } from '../../services/exportService';
+import type { CacheCleanResult, CacheScanResult } from '../../types/cacheCleanup';
 import type { SortMode } from '../../types/workspace';
 import { SORT_LABELS } from '../../utils/librarySort';
 import Portal from '../ui/Portal';
+import CacheCleanupDialog from './CacheCleanupDialog';
 
 /** 【v21】排序模式下移到 types/workspace；此处再导出兼容旧 import。 */
 export type { SortMode };
@@ -72,6 +74,9 @@ export interface LibraryActionsMenuProps {
   /** 「检测全部」行副标题改用检测进度；未传时逐字沿用旧副标题。 */
   checkAllBusy?: boolean;
   checkAllSubtitle?: string;
+  /** 【v53/T02】两者同时传入才渲染「清理缓存」行；未传时旧 DOM 逐字不变。 */
+  onScanCache?: () => Promise<CacheScanResult>;
+  onCleanCache?: () => Promise<CacheCleanResult>;
 }
 
 /** 格式说明：竖排每行的副标题，点选仅切换、不导出。 */
@@ -254,8 +259,12 @@ export default function LibraryActionsMenu({
   headerContent,
   checkAllBusy = false,
   checkAllSubtitle,
+  onScanCache,
+  onCleanCache,
 }: LibraryActionsMenuProps): ReactElement {
   const [internalOpen, setInternalOpen] = useState(false);
+  /** 【v53/T02】清理对话框开关为会话态；关闭菜单不关对话框（扫描结果保留）。 */
+  const [cacheCleanupOpen, setCacheCleanupOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   /** 【v13】菜单 Portal 到 body，需单独持有面板节点用于外部点击判定。 */
@@ -571,6 +580,19 @@ export default function LibraryActionsMenu({
               );
             })}
           </div>
+          {/* 【v53/T02】非破坏性清理在数据组、紧邻「清空本地库」之前；两者都传才渲染。 */}
+          {onScanCache !== undefined && onCleanCache !== undefined && (
+            <MenuRow
+              icon={ExpandIcon}
+              title="清理缓存"
+              subtitle="清除已删除模组残留并压缩本地库"
+              ariaLabel="清理缓存"
+              onClick={() => {
+                setOpen(false);
+                setCacheCleanupOpen(true);
+              }}
+            />
+          )}
           <MenuRow
             icon={TrashIcon}
             title="清空本地库"
@@ -607,6 +629,14 @@ export default function LibraryActionsMenu({
           )}
         </div>
         </Portal>
+      )}
+
+      {cacheCleanupOpen && onScanCache !== undefined && onCleanCache !== undefined && (
+        <CacheCleanupDialog
+          onScanCache={onScanCache}
+          onCleanCache={onCleanCache}
+          onClose={() => setCacheCleanupOpen(false)}
+        />
       )}
     </div>
   );

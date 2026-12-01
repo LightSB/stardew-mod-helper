@@ -1,0 +1,162 @@
+classDiagram
+  class CacheScanResult {
+    +dbKeys: string[]
+    +orphanIds: string[]
+    +missingIds: string[]
+    +stateCount: number
+    +usageBytes?: number
+    +canProceed: boolean
+    +blockReason?: string
+  }
+
+  class CacheCleanResult {
+    +ok: boolean
+    +kept: number
+    +dropped: number
+    +usageBefore?: number
+    +usageAfter?: number
+    +reclaimedBytes?: number
+  }
+
+  class CompactOutcome {
+    +ok: boolean
+    +kept: number
+    +dropped: number
+  }
+
+  class LocalMod {
+    +id: string
+    +name: string
+    +fileTree: FSTreeNode[]
+    +totalSize: number
+    +note: "重建时原始记录直接 put，Blob 结构化克隆"
+  }
+
+  class dbService {
+    +SCHEMA_VERSION: number = 4
+    +openDB() Promise~IDBDatabase~
+    +loadAllMods() Promise~LocalMod[]~
+    +deleteMod(id) Promise~void~
+    +getAllModKeys() Promise~string[]
+    +compactMods(keepIds) Promise~CompactOutcome~
+    +note: "单事务 getAll→clear→原样 put；只开 mods store"
+  }
+
+  class useAppState {
+    +cleanupBusyRef: boolean
+    +scanCache() Promise~CacheScanResult~
+    +cleanCache() Promise~CacheCleanResult~
+    +removeLocalMod(localId) void
+    +note: "成功仅 SET_LOCAL_MODS；失败零 dispatch"
+  }
+
+  class workspaceReducer {
+    +SET_LOCAL_MODS(mods)
+    +REMOVE_LOCAL_MOD(id)
+    +note: "零改；复用既有分支"
+  }
+
+  class CacheCleanupDialog {
+    +phase: scanning|preview|cleaning|done|error
+    +scan: CacheScanResult|null
+    +onConfirm() Promise~void~
+    +onCancel() void
+    +note: "Portal + fixed inset-0 z-[60]；结果不持久化"
+  }
+
+  class LibraryActionsMenu {
+    +onScanCache?() Promise~CacheScanResult~
+    +onCleanCache?() Promise~CacheCleanResult~
+    +note: "两者都传才渲染「清理缓存」行，紧邻「清空本地库」"
+  }
+
+  class FMMoreMenu {
+    +note: "...menuProps 透传，零改"
+  }
+
+  class FileManagerPage {
+    +revealedKey: string|null
+    +handleRowRemoveSwipe(node) void
+    +handleRemoveMod(node) void
+    +handleDisabledHint(label) void
+  }
+
+  class LocalModLibrary {
+    +note: "共享菜单同样传两个可选回调"
+  }
+
+  class useFMGesture {
+    +FM_GESTURE.edgeStartX: number = 30
+    +FM_GESTURE.minDeltaX: number = 60
+    +FM_GESTURE.rowRemoveMinDeltaX: number = 64
+    +isSwipeBack(start, end) boolean
+    +isRowRemoveSwipe(start, end) boolean
+    +shouldSuppressClick() boolean
+    +resetSuppressClick() void
+    +note: "ΔX 符号互斥；命中后 suppressClick=true"
+  }
+
+  class FMGestureOptions {
+    +enabled: boolean
+    +onSwipeBack() void
+    +onLongPress(node) void
+    +onRowRemoveSwipe?(node) void
+  }
+
+  class fmRowRemove {
+    +canRemoveModByRow(node) boolean
+    +note: "dir + 真实 modId + 非合成；合成投影可跨多模组"
+  }
+
+  class FMNodeRow {
+    +node: VirtualNode
+    +revealed?: boolean
+    +removeLabel?: string
+    +onRemoveMod?() void
+    +onDismissReveal?() void
+    +note: "不传新 props 时 DOM / aria-label / data-fm-key 逐字不变"
+  }
+
+  class VirtualNode {
+    +ref: NodeRef
+    +name: string
+    +kind: dir|file
+    +isMountPoint: boolean
+    +isSynthetic?: boolean
+    +childCount?: number
+  }
+
+  class NodeRef {
+    +modId: string
+    +nodeId: string|null
+    +note: "__archive__ 为合成目录哨兵"
+  }
+
+  CacheScanResult <.. useAppState : 扫描产出
+  CacheCleanResult <.. useAppState : 清理产出
+  CompactOutcome <.. dbService : compactMods 产出
+  useAppState --> dbService : scanCache / cleanCache
+  dbService --> LocalMod : 原样读写含 Blob
+  useAppState --> workspaceReducer : 成功 SET_LOCAL_MODS
+  LibraryActionsMenu --> CacheCleanupDialog : 条件挂载
+  CacheCleanupDialog ..> useAppState : onScanCache / onCleanCache
+  FMMoreMenu --> LibraryActionsMenu : 既有 spread 透传
+  FileManagerPage --> LibraryActionsMenu : 两个可选回调
+  LocalModLibrary --> LibraryActionsMenu : 两个可选回调
+  FileManagerPage --> useFMGesture : onRowRemoveSwipe
+  useFMGesture --> FMGestureOptions : 消费
+  useFMGesture --> VirtualNode : nodeByKey 解析
+  FMGestureOptions ..> fmRowRemove : 页面侧消费 eligibility
+  FileManagerPage --> fmRowRemove : canRemoveModByRow
+  FileManagerPage --> FMNodeRow : revealed / removeLabel / onRemoveMod
+  FileManagerPage --> useAppState : removeLocalMod(ref.modId)
+  useAppState --> workspaceReducer : REMOVE_LOCAL_MOD
+  useAppState --> dbService : deleteMod + saveMeta
+  FMNodeRow --> VirtualNode : data-fm-key 反查
+  VirtualNode --> NodeRef : 组合
+
+note for dbService "v53 已实现：单事务 getAll→clear→原样 put；onsuccess 内零 await；只开 mods，meta 零触碰"
+note for useAppState "v53 已实现：scanCache / cleanCache + cleanupBusyRef；成功仅 SET_LOCAL_MODS，失败零 dispatch"
+note for CacheCleanupDialog "v53 已实现：Portal + fixed inset-0 z-[60]；scanning→preview→cleaning→done/error；无 MB 时不承诺数值"
+note for FileManagerPage "v53 已实现：revealedKey + revealedKeyRef；合成目录只读；子文件夹行也传 ref.modId"
+note for FMNodeRow "v53 已实现：4 个可选 props；未传时 DOM / aria-label / data-fm-key 逐字不变"

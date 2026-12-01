@@ -208,6 +208,20 @@ html[data-font='custom'] body {
   .fm-row:last-child { @apply border-b-0; }
   .fm-row:hover { background: var(--chip-main-bg); }
   .fm-row--selected { background: var(--chip-main-bg); }
+  /* 【v53/T03】左滑露出抽屉：只用 transform / transition，iOS 15.4 安全，不用 :has()。 */
+  .fm-row--revealed { position: relative; overflow: hidden; }
+  .fm-row--revealed .fm-row-content {
+    transform: translateX(-88px);
+    transition: transform .2s ease;
+  }
+  .fm-row-remove {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 88px;
+    min-height: 52px;
+  }
   .fm-folder-icon { @apply flex shrink-0 items-center justify-center; }
   .fm-list-section { @apply mt-2; }
 

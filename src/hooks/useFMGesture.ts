@@ -17,6 +17,8 @@ export const FM_GESTURE = {
   maxDurationMs: 500,
   longPressMs: 500,
   longPressMoveTolerance: 10,
+  /** 【v53/T03】行内左滑移除阈值；旧 6 键逐字冻结。 */
+  rowRemoveMinDeltaX: 64,
 } as const;
 
 export interface TouchPoint {
@@ -39,6 +41,23 @@ export function isSwipeBack(start: TouchPoint, end: TouchPoint): boolean {
   );
 }
 
+/**
+ * 【v53/T03】行内左滑移除判定（纯函数，单测锚点）。
+ * 与 isSwipeBack 天然符号互斥：本判定 ΔX ≤ -64 且起手 x>30；返回手势 ΔX ≥ +60 且起手 x≤30。
+ */
+export function isRowRemoveSwipe(start: TouchPoint, end: TouchPoint): boolean {
+  const deltaX = end.x - start.x;
+  const deltaY = Math.abs(end.y - start.y);
+  const duration = end.t - start.t;
+  return (
+    start.x > FM_GESTURE.edgeStartX &&
+    deltaX <= -FM_GESTURE.rowRemoveMinDeltaX &&
+    deltaY < FM_GESTURE.maxDeltaY &&
+    duration >= 0 &&
+    duration <= FM_GESTURE.maxDurationMs
+  );
+}
+
 /** 长按位移判定：位移超过容差即取消（纯函数，单测锚点）。 */
 export function isLongPressMoveWithinTolerance(start: TouchPoint, current: TouchPoint): boolean {
   return (
@@ -54,6 +73,8 @@ export interface FMGestureOptions {
   onLongPress: (node: VirtualNode) => void;
   /** 由 key（data-fm-key）反查节点，长按回调据此拿到确切 VirtualNode。 */
   nodeByKey: (key: string) => VirtualNode | undefined;
+  /** 【v53/T03】可选：行内左滑命中后由页面决定露出 / 过滤；未传时旧行为逐字不变。 */
+  onRowRemoveSwipe?: (node: VirtualNode) => void;
 }
 
 export interface FMGestureHandlers {
@@ -93,15 +114,15 @@ function keyFromEvent(event: ReactTouchEvent<HTMLElement>): string {
  * 通过 data-fm-key 区分行，避免逐行注册监听器造成 iOS 滚动性能下降。
  */
 export default function useFMGesture(options: FMGestureOptions): FMGestureValue {
-  const { enabled, onSwipeBack, onLongPress, nodeByKey } = options;
+  const { enabled, onSwipeBack, onLongPress, nodeByKey, onRowRemoveSwipe } = options;
   const startRef = useRef<TouchPoint | null>(null);
   const longPressKeyRef = useRef<string>('');
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressClickRef = useRef(false);
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
-  const callbacksRef = useRef({ onSwipeBack, onLongPress, nodeByKey });
-  callbacksRef.current = { onSwipeBack, onLongPress, nodeByKey };
+  const callbacksRef = useRef({ onSwipeBack, onLongPress, nodeByKey, onRowRemoveSwipe });
+  callbacksRef.current = { onSwipeBack, onLongPress, nodeByKey, onRowRemoveSwipe };
 
   const clearLongPress = (): void => {
     if (longPressTimerRef.current !== null) {
@@ -172,8 +193,17 @@ export default function useFMGesture(options: FMGestureOptions): FMGestureValue 
       if (!touch) {
         return;
       }
-      if (isSwipeBack(start, pointOf(touch))) {
+      const end = pointOf(touch);
+      if (isSwipeBack(start, end)) {
         callbacksRef.current.onSwipeBack();
+      } else if (callbacksRef.current.onRowRemoveSwipe !== undefined && isRowRemoveSwipe(start, end)) {
+        // 行内左滑：先吞掉抬手 click，避免误打开文件夹；再交给页面判定是否露出。
+        const key = keyFromEvent(event);
+        const node = key.length > 0 ? callbacksRef.current.nodeByKey(key) : undefined;
+        if (node) {
+          suppressClickRef.current = true;
+          callbacksRef.current.onRowRemoveSwipe?.(node);
+        }
       }
     },
     onTouchCancel: () => {
