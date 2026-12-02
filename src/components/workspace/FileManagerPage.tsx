@@ -30,11 +30,16 @@ import {
   deriveSourcePath,
   isArchiveRef,
   listArchiveChildren,
-  resolveArchiveNodeRefs,
   type ArchiveNode,
   type ArchiveIndex,
 } from '../../utils/archiveTree';
 import { downloadBlobFile, resolveBlobMime } from '../../utils/download';
+import {
+  describeArchiveOpScope,
+  describeHiddenSelectionScope,
+  pruneStaleSelectionKeys,
+  resolveArchiveOpRefs,
+} from '../../utils/archiveOpScope';
 import {
   buildFolderTree,
   collectDescendantKeys,
@@ -127,10 +132,35 @@ interface FMNodeRowCallbacks {
 }
 
 /**
- * 【v58/Q3】合成目录已可删可移，旧「只读」提示不再触发；
- * skipped > 0（失效项被跳过）改用本句，结果类 toast 逐字不变。
+ * 【v58/Q3 · v60/BugFix】合成目录已可删可移，旧「只读」提示不再触发；
+ * skipped > 0（失效项被跳过）以本句作前缀并追加可读原因；`已删除 N 项` / `已移动 N 项`
+ * 等结果类 toast 逐字不变。
  */
 const PARTIAL_DELETE_SKIP_HINT = '部分项目已失效被跳过';
+
+/**
+ * 【v60/BugFix】把跨模组聚合告警拼进二次确认框；无歧义时返回空串，确认文案逐字不变。
+ */
+function formatScopeConfirm(warnings: ReturnType<typeof describeArchiveOpScope>): string {
+  return warnings.length > 0 ? `\n\n${warnings.map((item) => item.message).join('\n')}` : '';
+}
+
+/** 【v60/BugFix】skipped 详情拼在既有提示后面，前缀逐字保留。 */
+function formatSkipDetail(details: string[] | undefined): string {
+  const suffix = details && details.length > 0 ? details.join('；') : '请重新勾选后再试';
+  return `${PARTIAL_DELETE_SKIP_HINT}：${suffix}`;
+}
+
+/**
+ * 【v60/BugFix 第2轮 / P1-1】当前不可见层的残留勾选必须在确认框显式列出，
+ * 绝不让用户以为"没勾的东西也被操作了"。无残留时返回空串，既有确认文案逐字不变。
+ */
+function formatHiddenConfirm(hiddenKeys: string[]): string {
+  if (hiddenKeys.length === 0) {
+    return '';
+  }
+  return `\n\n注意：另有 ${hiddenKeys.length} 项勾选来自其它目录（${hiddenKeys.join('、')}），不属于当前可见层，已从本次操作中排除，不会被删除或移动；如需处理，请回到对应目录重新勾选。`;
+}
 
 const MANIFEST_BASENAME = /^manifest\.json$/i;
 const JSON_BASENAME = (name: string): boolean => name.toLowerCase().endsWith('.json');
@@ -289,6 +319,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     () => (archiveView ? buildArchiveIndex(mods) : null),
     [archiveView, mods],
   );
+  // 【v60/BugFix 第2轮】第五套勾选自愈已下移到 children 之后：必须同时按
+  // 「当前可见层」与「节点存在性」双重口径剔除，单靠存在性清不掉跨导航残留。
   const archiveSegments = useMemo(
     () => (archiveView
       ? path
@@ -320,6 +352,59 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     const decorated = decorateVirtualNodesForSort(list, mods, archiveIndex, archiveView);
     return [...decorated].sort((a, b) => compareVirtualNodesBySort(a, b, sort));
   }, [archiveView, archiveIndex, currentArchivePath, path, mods, sort]);
+
+  /**
+   * 【v60/BugFix 第2轮 / P0-1b + P0-2】操作作用域严格限定「当前可见层」。
+   * - visibleOperationKeys：当前层 children 对应的第五套 key；
+   * - operationKeys：真正参与删除 / 移动 / 压缩 / 告警的勾选；
+   * - hiddenOperationKeys：不在当前层的残留勾选（跨导航旧 ref），绝不参与任何操作。
+   * 导航（SET_FM_NAV）已在 reducer 清空勾选，这里再兜一层纵深防御：
+   * 即使勾选来自其它入口，旧 ref 也无法卷入当前目录的删除 / 移动。
+   */
+  const visibleOperationKeys = useMemo<Set<string>>(() => {
+    const keys = new Set<string>(children.map((node) => refToKey(node.ref)));
+    // 【v58/删后路径自愈兼容】"当前目录自身"也是合法操作目标：
+    // 归档视图里它的勾选 ref 是真实节点（如 m1::d-content），而 children 只含其子项；
+    // compat 视图里则是 path 末段 ref。纳入白名单才能删掉当前所在目录并触发路径自愈。
+    if (archiveView && archiveIndex && currentArchivePath.length > 0) {
+      const self = archiveIndex.byPath.get(currentArchivePath);
+      if (self && !self.isSynthetic) {
+        keys.add(refToKey(self.ref));
+      }
+    } else if (!archiveView && path.length > 0) {
+      keys.add(refToKey(path[path.length - 1]));
+    }
+    return keys;
+  }, [children, archiveView, archiveIndex, currentArchivePath, path]);
+  const operationKeys = useMemo<string[]>(
+    () => selectedKeys.filter((key) => visibleOperationKeys.has(key)),
+    [selectedKeys, visibleOperationKeys],
+  );
+  const hiddenOperationKeys = useMemo<string[]>(
+    () => describeHiddenSelectionScope(selectedKeys, visibleOperationKeys),
+    [selectedKeys, visibleOperationKeys],
+  );
+  /**
+   * 【v60/BugFix 第2轮】第五套勾选自愈（双重口径，替代第 1 轮单一存在性校验）：
+   * 1) 不在当前可见层的残留（跨导航旧 ref）→ 立刻清；
+   * 2) 当前可见层里已解析不到 fileTree 的失效项 → 清。
+   * 只写第五套，不改勾选语义，也不碰另外四套。
+   */
+  useEffect(() => {
+    // 守卫：部分旧夹具 / 测试宿主只提供部分 actions，缺方法时自愈静默跳过，
+    // 绝不让"清理勾选"把整个页面打崩（正常宿主始终提供 setFMSelection）。
+    if (selectedKeys.length === 0 || typeof actions.setFMSelection !== 'function') {
+      return;
+    }
+    const stale = [
+      ...hiddenOperationKeys,
+      ...pruneStaleSelectionKeys(operationKeys, mods, archiveIndex),
+    ];
+    if (stale.length > 0) {
+      actions.setFMSelection(stale, false);
+    }
+  }, [selectedKeys, hiddenOperationKeys, operationKeys, mods, archiveIndex, actions]);
+
   const crumbNames = useMemo(
     () => (archiveView
       ? archivePathDisplayNames(archiveSegments, mods)
@@ -488,12 +573,14 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   /* ===== 第五套勾选与 FM 操作（统一门面 node 作用域） ===== */
   const nodeKey = (ref: NodeRef) => fromLegacyKey('node', refToKey(ref));
   const isSelected = (ref: NodeRef): boolean => selection.isSelected(nodeKey(ref));
+  // 【v60/BugFix 第2轮/P0-1b】只从「当前可见层」勾选解析操作 ref：
+  // 跨导航残留的旧 ref 不进这里，handleMoveSelected 也就无从展开、卷入未勾选内容。
   const selectedRefs = useMemo<NodeRef[]>(
-    () => selectedKeys
+    () => operationKeys
       .map((key) => parseRefKey(key))
       .filter((ref): ref is NodeRef => ref !== null
         && (isArchiveRef(ref) || modById.has(ref.modId))),
-    [selectedKeys, modById],
+    [operationKeys, modById],
   );
   // 【v50/T04】勾选挂载点（nodeId===null）也可复制/剪切，整包语义由数据层处理。
   // 【v51】合成归档目录只读，不进剪贴板；真实节点仍按旧口径处理。
@@ -697,19 +784,39 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       pushToast('请先勾选要删除的文件或文件夹', 'info');
       return;
     }
-    const targets: DeleteClassification = classifyDeleteTargets(selectedKeys, mods, archiveIndex);
-    const total = targets.nodeRefs.length + targets.wholeModIds.length;
-    if (total === 0) {
-      pushToast(
-        targets.skipped > 0 ? PARTIAL_DELETE_SKIP_HINT : '请先勾选要删除的文件或文件夹',
-        'info',
-      );
+    // 【v60/BugFix 第2轮/P0-1b】勾选全部来自其它目录：直接清理并提示，绝不误删当前不可见内容。
+    if (operationKeys.length === 0 && hiddenOperationKeys.length > 0) {
+      actions.setFMSelection(hiddenOperationKeys, false);
+      pushToast('所选项目不在当前目录，已取消勾选；请回到对应目录重新勾选', 'info');
       return;
     }
-    const message = targets.wholeModIds.length > 0
+    // 【v60/BugFix 第2轮/P0-2】第 4 参数传入可见层白名单，残留 ref 一律判 skipped。
+    const targets: DeleteClassification = classifyDeleteTargets(
+      operationKeys, mods, archiveIndex, visibleOperationKeys,
+    );
+    const total = targets.nodeRefs.length + targets.wholeModIds.length;
+    if (total === 0) {
+      if (targets.skipped > 0) {
+        pushToast(formatSkipDetail(targets.skippedDetails), 'info');
+        const stale = [
+          ...hiddenOperationKeys,
+          ...pruneStaleSelectionKeys(operationKeys, mods, archiveIndex),
+        ];
+        if (stale.length > 0) {
+          actions.setFMSelection(stale, false);
+        }
+      } else {
+        pushToast('请先勾选要删除的文件或文件夹', 'info');
+      }
+      return;
+    }
+    // 【v60/BugFix】合成目录聚合多个模组时必须显式告知，杜绝静默卷入未勾选内容。
+    const warnings = describeArchiveOpScope(operationKeys, mods, archiveIndex);
+    const baseMessage = targets.wholeModIds.length > 0
       ? `确定删除选中的 ${total} 项？其中包含 ${targets.wholeModIds.length} 个模组（整个模组及其所有文件将被删除），此操作不可撤销。`
       : `确定删除选中的 ${total} 项？（文件夹将包含其中所有内容）此操作不可撤销。`;
-    if (!window.confirm(message)) {
+    // 【v60/BugFix 第2轮/P1-1】不可见层残留勾选必须在确认框显式列出，杜绝静默执行。
+    if (!window.confirm(`${baseMessage}${formatScopeConfirm(warnings)}${formatHiddenConfirm(hiddenOperationKeys)}`)) {
       return;
     }
 
@@ -761,7 +868,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         setPreview(null);
         setImageNode(null);
         if (targets.skipped > 0) {
-          pushToast(PARTIAL_DELETE_SKIP_HINT, 'info');
+          pushToast(formatSkipDetail(targets.skippedDetails), 'info');
         }
         pushToast(`已删除 ${result.count} 项`, 'success');
       } else {
@@ -857,13 +964,34 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       return;
     }
     if (selectedRefs.length === 0) {
+      // 【v60/BugFix 第2轮/P0-1b】残留项全在别的目录：清掉并引导，绝不卷入本次移动。
+      if (hiddenOperationKeys.length > 0) {
+        actions.setFMSelection(hiddenOperationKeys, false);
+        pushToast('所选项目不在当前目录，已取消勾选；请回到对应目录重新勾选', 'info');
+        return;
+      }
       pushToast('请先勾选要移动的文件夹', 'error');
       return;
+    }
+    // 【v60/BugFix】合成目录跨模组展开前先显式确认，避免静默卷入未勾选内容。
+    // 【v60/BugFix 第2轮/P1-1】不可见层残留也必须在确认框列出，绝不静默卷入。
+    const warnings = describeArchiveOpScope(operationKeys, mods, archiveIndex);
+    const hiddenConfirm = formatHiddenConfirm(hiddenOperationKeys);
+    if (warnings.length > 0 || hiddenConfirm.length > 0) {
+      const detail = warnings.map((item) => item.message).join('\n');
+      const scopeMessage = warnings.length > 0
+        ? `本次移动涉及 ${warnings.length} 个跨模组聚合目录：\n${detail}\n\n继续将移动这些模组在该目录下的全部内容；若只需移动其中一个，请取消后打开目录单独勾选。`
+        : '确定移动当前勾选的项目？';
+      const ok = window.confirm(`${scopeMessage}${hiddenConfirm}`);
+      if (!ok) {
+        return;
+      }
     }
     const expanded: NodeRef[] = [];
     const seen = new Set<string>();
     for (const ref of selectedRefs) {
-      for (const realRef of resolveArchiveNodeRefs(archiveIndex, ref)) {
+      // 【v60】只取当前 fileTree 中仍存在的真实 ref，失效项不再静默进入批量移动。
+      for (const realRef of resolveArchiveOpRefs(archiveIndex, mods, ref).refs) {
         const key = refToKey(realRef);
         if (seen.has(key)) {
           continue;
@@ -873,7 +1001,19 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       }
     }
     if (expanded.length === 0) {
-      pushToast(PARTIAL_DELETE_SKIP_HINT, 'info');
+      const stale = [
+        ...hiddenOperationKeys,
+        ...pruneStaleSelectionKeys(operationKeys, mods, archiveIndex),
+      ];
+      pushToast(
+        stale.length > 0
+          ? '所选项目已失效（可能已被移动或删除），请重新勾选后重试'
+          : PARTIAL_DELETE_SKIP_HINT,
+        'info',
+      );
+      if (stale.length > 0) {
+        actions.setFMSelection(stale, false);
+      }
       return;
     }
     // 单源/多源分流：文案分别由 fmMove 与 onMovePicked 按既有口径产出。

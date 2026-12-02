@@ -475,8 +475,27 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
       if (!nav || !Array.isArray(nav.path)) {
         return state;
       }
+      /**
+       * 【v60/BugFix 第2轮 / P0-1a】换层即清空第五套勾选。
+       * 根因：导航只改 fmNav，不改 fileTree，旧 ref 依然"存在"于归档索引，
+       * 靠"节点是否还存在"的自愈永远清不掉它。于是 A 层勾选会在 B 层的
+       * handleMoveSelected / classifyDeleteTargets 里被静默展开、卷入未勾选内容。
+       * 勾选是"当前可见层"的心智：目录一换，旧勾选必须随之失效。
+       * 仅在路径【真正变化】时清空：同一层重复导航（如点当前面包屑）不动勾选，
+       * 保住正常的同目录多选操作流程。只写第五套，绝不触碰另外四套。
+       */
+      const previousPath = state.fmNav?.path;
+      const pathChanged = !Array.isArray(previousPath)
+        || previousPath.length !== nav.path.length
+        || nav.path.some((ref, index) => {
+          const previous = previousPath[index];
+          return !previous
+            || previous.modId !== ref.modId
+            || previous.nodeId !== ref.nodeId;
+        });
       return {
         ...state,
+        ...(pathChanged ? { fmSelectedNodeKeys: [] } : {}),
         fmNav: {
           path: nav.path,
           returnPath: Array.isArray(nav.returnPath) ? nav.returnPath : null,
