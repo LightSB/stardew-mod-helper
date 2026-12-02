@@ -1,20 +1,64 @@
 /**
- * 【v52/T01+T05】packSelected 父目录路径公式与 zip 产物锁定。
- * 纯函数部分先于实现落地；zip 部分在 T05 接入 pathResolver 后补齐。
+ * 【v52/T01+T05】packTreeToZip 旧签名 pathResolver 兼容 + 排序断言。
+ * v61 归档投影已下线：buildArchiveIndex / collectSubtreeModIds 用例删除；
+ * resolvePackRelativePath 为保住 packTreeToZip 第 5 参旧签名兼容测试而内联
+ * （不再 import 已删除的 archiveTree.ts）。
  */
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
 import {
-  buildArchiveIndex,
-  collectSubtreeModIds,
-  resolvePackRelativePath,
-} from '../src/utils/archiveTree';
-import {
   compareVirtualNodesBySort,
   decorateVirtualNodesForSort,
 } from '../src/utils/librarySort';
 import { packTreeToZip } from '../src/services/zipService';
+
+const ROOT_TOKEN = '__root__';
+
+function splitSegments(path: string | undefined | null): string[] {
+  if (typeof path !== 'string' || path.length === 0) {
+    return [];
+  }
+  return path
+    .replace(/^\.\//, '')
+    .split('/')
+    .filter((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
+}
+
+function sanitizeTopName(name: string, fallback: string): string {
+  const cleaned = (typeof name === 'string' ? name : '')
+    .replace(/[<>:"/\\|?*\x00-\x1F\x7F]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.\s]+$/, '')
+    .trim();
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+/** 内联自 archiveTree（已下线）：仅服务 packTreeToZip 旧签名兼容测试。 */
+function resolvePackRelativePath(mod: LocalMod | null | undefined): string {
+  if (!mod || typeof mod !== 'object') {
+    return 'mod';
+  }
+  const hasSourcePath = typeof mod.sourcePath === 'string' && mod.sourcePath.length > 0;
+  let derived = '';
+  if (hasSourcePath) {
+    const segments = splitSegments(mod.sourcePath);
+    if (segments.length > 0 && segments[0] === ROOT_TOKEN) {
+      segments.shift();
+    }
+    derived = segments.join('/');
+  }
+  const raw = derived.length > 0
+    ? derived
+    : splitSegments(mod.rootFolder).join('/')
+      || sanitizeTopName(typeof mod.name === 'string' ? mod.name : '', '')
+      || `mod-${mod.id}`;
+  const segments = splitSegments(raw)
+    .map((segment) => sanitizeTopName(segment, ''))
+    .filter((segment) => segment.length > 0);
+  return segments.length > 0 ? segments.join('/') : `mod-${mod.id}`;
+}
 
 function blob(text: string): Blob {
   return new Blob([text], { type: 'text/plain' });
@@ -62,7 +106,7 @@ async function zipPaths(archive: Blob): Promise<string[]> {
   return Object.keys(zip.files).filter((name) => !zip.files[name].dir).sort();
 }
 
-describe('v52/T01 · resolvePackRelativePath 路径公式', () => {
+describe('v52/T01 · resolvePackRelativePath 路径公式（内联旧签名兼容）', () => {
   it('完整 sourcePath（含「前置」父链）逐段净化，中文段名逐字保留', () => {
     const mod = makeMod('m1', { sourcePath: '前置/ContentPatcher-1915/' });
     expect(resolvePackRelativePath(mod)).toBe('前置/ContentPatcher-1915');
@@ -84,18 +128,7 @@ describe('v52/T01 · resolvePackRelativePath 路径公式', () => {
   });
 });
 
-describe('v52/T01 · collectSubtreeModIds 与 childCount', () => {
-  it('合成目录不计自身哨兵，但收集其下真实文件节点 modId', () => {
-    const index = buildArchiveIndex([
-      makeMod('real', { sourcePath: '前置/CP/' }),
-      makeMod('other', { sourcePath: '前置/Other/' }),
-    ]);
-    const parent = index.byPath.get('前置');
-    expect(parent).toBeTruthy();
-    expect(parent!.childCount).toBe(2);
-    expect(collectSubtreeModIds(index, parent!).sort()).toEqual(['other', 'real']);
-  });
-
+describe('v52/T01 · 排序键与装饰（保留有效断言）', () => {
   it('旧夹具无排序键时比较器按名称排序，dir 恒定在前', () => {
     const nodes = [
       { ref: { modId: 'm', nodeId: 'z' }, name: 'z.txt', kind: 'file' as const, isMountPoint: false, size: 1 },

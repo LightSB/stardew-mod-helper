@@ -65,7 +65,7 @@ describe('v44 · 阶段一 manifest 模组优先 + 阶段二孤儿原样可见',
       sourcePath: 'Pack/', groupPath: '', fileCount: 2,
     });
     expect(collectPaths(plain.fileTree).sort()).toEqual([
-      'Plain/data/x.json', 'Plain/readme.txt',
+      'Pack/Plain/data/x.json', 'Pack/Plain/readme.txt',
     ]);
     expect(root).toMatchObject({
       name: 'bundle.zip', displayName: 'bundle.zip', isPlainFolder: true,
@@ -88,7 +88,7 @@ describe('v44 · 阶段一 manifest 模组优先 + 阶段二孤儿原样可见',
     expect(outcome.mods).toHaveLength(2);
     expect(outcome.skipped).toEqual([]);
     expect(outcome.mods.every((mod: LocalMod) => mod.isPlainFolder === true)).toBe(true);
-    expect(collectPaths(outcome.mods[1].fileTree)).toEqual(['readme.md']);
+    expect(collectPaths(outcome.mods[1].fileTree)).toEqual(['docs/readme.md']);
   });
 });
 

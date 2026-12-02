@@ -1,18 +1,13 @@
 /**
- * 【v58/T02】合成目录可删可移的数据层回归：
- * ① 合成 ref → 跨 mod 真实 ref（去重 + 祖先抑制 + 自环防护）；
- * ② 合成目录作移动目标 → 承载 mod + 真实目录链（不改 sourcePath）；
- * ③ classifyDeleteTargets 传 archiveIndex 时展开合成目录、clearedKeys 只含成功项；
- * ④ __archive__ 的 nodeId 不吃 @root 哨兵（问题11）。
+ * 【v61/T05 迁移】真实树删除/自环数据层回归：
+ * ① classifyDeleteTargets 只接受真实节点，历史归档 ref / 失效 key 一律 skipped（I-4 兼容保留）；
+ * ② isInSubtree 只做真实节点子树判定（跨 mod 恒 false）；
+ * ③ @root 仅表示真实挂载点，不再是归档哨兵特例。
+ * 【v61 收尾】resolveArchiveNodeRefs / buildArchiveIndex 等归档投影能力随死文件删除；
+ * 失效项可读原因断言从 v60-archive-op-scope 迁入本文件（有效能力，保住覆盖）。
  */
 import { describe, expect, it } from 'vitest';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
-import {
-  archiveRef,
-  buildArchiveIndex,
-  resolveArchiveNodeRefs,
-  resolveArchiveWriteTarget,
-} from '../src/utils/archiveTree';
 import { classifyDeleteTargets } from '../src/utils/fmDeleteTargets';
 import { isInSubtree, parseRefKey, refToKey } from '../src/utils/virtualFS';
 
@@ -49,88 +44,53 @@ function makeMod(id: string, sourcePath: string, fileTree: FSTreeNode[]): LocalM
   };
 }
 
-/** 前置/ 下同时有 M1 的 CP/config 目录与 M2 的散文件 config.json。 */
 const mods: LocalMod[] = [
   makeMod('M1', '前置/CP/', [dir('d-config', 'config', [file('f-a', 'a.json')])]),
   makeMod('M2', '前置/', [file('f-root', 'config.json')]),
 ];
-const index = buildArchiveIndex(mods);
 
-describe('v58/T02-A · resolveArchiveNodeRefs', () => {
-  it('非合成 ref 原样返回；不存在的归档路径返回空数组', () => {
-    expect(resolveArchiveNodeRefs(index, { modId: 'M1', nodeId: 'd-config' })).toEqual([
-      { modId: 'M1', nodeId: 'd-config' },
-    ]);
-    expect(resolveArchiveNodeRefs(index, archiveRef('不存在'))).toEqual([]);
-  });
-
-  it('合成目录展开为跨 mod 的真实 ref（去重保序）', () => {
-    const refs = resolveArchiveNodeRefs(index, archiveRef('前置'));
-    const keys = refs.map(refToKey).sort();
-    expect(keys).toEqual(['M1::d-config', 'M2::f-root']);
-  });
-
-  it('祖先 + 后代同时勾选时按归档路径去重，不会重复删同一真实节点', () => {
-    const parent = resolveArchiveNodeRefs(index, archiveRef('前置'));
-    const child = resolveArchiveNodeRefs(index, archiveRef('前置/CP'));
-    // 后代子树是父的子集：合并去重后恰好等于父集合（不会重复删同一真实节点）。
-    const merged = new Set([...parent, ...child].map(refToKey));
-    expect(merged.size).toBe(parent.length);
-    expect(merged).toEqual(new Set(parent.map(refToKey)));
-  });
-
-  it('合成目录作源不能移入自身子树（问题1 P0）', () => {
-    expect(isInSubtree(archiveRef('前置'), archiveRef('前置/CP'), mods)).toBe(true);
-    expect(isInSubtree(archiveRef('前置'), archiveRef('前置'), mods)).toBe(true);
-    expect(isInSubtree(archiveRef('前置/CP'), archiveRef('前置'), mods)).toBe(false);
-    expect(isInSubtree(archiveRef('前置'), archiveRef('其它'), mods)).toBe(false);
+describe('v61/T05-B · isInSubtree 真实子树判定', () => {
+  it('真实目录含自身及其后代；跨 mod 恒 false', () => {
+    expect(isInSubtree({ modId: 'M1', nodeId: 'd-config' }, { modId: 'M1', nodeId: 'f-a' }, mods)).toBe(true);
+    expect(isInSubtree({ modId: 'M1', nodeId: 'd-config' }, { modId: 'M1', nodeId: 'd-config' }, mods)).toBe(true);
+    expect(isInSubtree({ modId: 'M1', nodeId: 'f-a' }, { modId: 'M1', nodeId: 'd-config' }, mods)).toBe(false);
+    expect(isInSubtree({ modId: 'M1', nodeId: 'd-config' }, { modId: 'M2', nodeId: 'f-root' }, mods)).toBe(false);
   });
 });
 
-describe('v58/T02-B · resolveArchiveWriteTarget', () => {
-  it('子树内存在真实目录时直接锚定其真实 ref（不改 sourcePath）', () => {
-    const target = resolveArchiveWriteTarget(index, mods, archiveRef('前置'));
-    expect(target).toEqual({ modId: 'M1', nodeId: 'd-config', ensureDirs: [] });
-  });
-
-  it('纯合成空壳路径：选承载 mod 并给出待补建目录链', () => {
-    const carrier = makeMod('M3', '外层/子/', [file('f-x', 'x.txt')]);
-    const shellIndex = buildArchiveIndex([carrier]);
-    const target = resolveArchiveWriteTarget(shellIndex, [carrier], archiveRef('外层'));
-    expect(target).toEqual({ modId: 'M3', nodeId: null, ensureDirs: ['外层'] });
-    expect(carrier.sourcePath).toBe('外层/子/');
-  });
-
-  it('归档索引中不存在该合成路径且无承载 mod 时返回 null', () => {
-    expect(resolveArchiveWriteTarget(index, [], archiveRef('不存在的目录'))).toBeNull();
-  });
-});
-
-describe('v58/T02-C · classifyDeleteTargets 合成展开', () => {
-  it('合成 key 展开为真实节点，clearedKeys 只含成功项，skipped 保留失效项', () => {
+describe('v61/T05-C · classifyDeleteTargets 真实节点分类', () => {
+  it('真实 key 命中节点；历史归档 key / 失效 key / 非法 key 一律 skipped', () => {
     const result = classifyDeleteTargets(
       ['__archive__::前置', 'M1::d-config', 'M2::missing', 'bad-key'],
       mods,
-      index,
     );
     const keys = [...result.nodeRefs.map(refToKey)].sort();
-    expect(keys).toEqual(['M1::d-config', 'M2::f-root']);
-    expect(result.skipped).toBe(2);
-    expect(result.clearedKeys).toEqual(['__archive__::前置', 'M1::d-config']);
+    expect(keys).toEqual(['M1::d-config']);
+    expect(result.skipped).toBe(3);
+    expect(result.clearedKeys).toEqual(['M1::d-config']);
   });
 
-  it('不传 archiveIndex 时保持旧签名：合成 ref 仍 skipped', () => {
+  it('不传 archiveIndex 时保持旧签名口径', () => {
     const result = classifyDeleteTargets(['__archive__::前置'], mods);
     expect(result.nodeRefs).toEqual([]);
     expect(result.skipped).toBe(1);
     expect(result.clearedKeys).toEqual([]);
   });
+
+  it('真实节点失效时给出可读原因（从 v60-archive-op-scope 迁入，保住有效覆盖）', () => {
+    const staleKey = 'M1::已删除的文件';
+    const result = classifyDeleteTargets([staleKey], mods);
+    expect(result.nodeRefs).toEqual([]);
+    expect(result.skipped).toBe(1);
+    expect(result.skippedDetails?.[0]).toMatch(/已失效|不存在/);
+    expect(result.clearedKeys).toEqual([]);
+  });
 });
 
-describe('v58/T02-D · @root 哨兵边界（问题11）', () => {
-  it('__archive__ 不吃 ROOT_TOKEN；真实 mod 仍旧解析为挂载点', () => {
-    expect(parseRefKey('__archive__::@root')).toEqual({ modId: '__archive__', nodeId: '@root' });
+describe('v61/T05-D · @root 语义收敛', () => {
+  it('@root 只代表真实挂载点；历史 __archive__ key 不再特殊放行', () => {
+    expect(parseRefKey('__archive__::@root')).toEqual({ modId: '__archive__', nodeId: null });
     expect(parseRefKey('M1::@root')).toEqual({ modId: 'M1', nodeId: null });
-    expect(refToKey(archiveRef(''))).toBe('__archive__::@root');
+    expect(refToKey({ modId: '__archive__', nodeId: '@root' })).toBe('__archive__::@root');
   });
 });

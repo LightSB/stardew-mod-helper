@@ -67,11 +67,20 @@ describe('D. dbService——IndexedDB 三 store 幂等与 Blob 字节往返', ()
     const loaded = await loadAllMods();
     expect(loaded).toHaveLength(1);
     expect(loaded[0].id).toBe(mod.id);
-    const stored = loaded[0].fileTree[0].children[0].data!;
+    const findFile = (nodes: typeof loaded[0].fileTree): FSTreeNode | null => {
+      for (const n of nodes) {
+        if (n.kind === 'file' && n.nodeId === 'file-1') return n;
+        const found = findFile(n.children);
+        if (found) return found;
+      }
+      return null;
+    };
+    const fileNode = findFile(loaded[0].fileTree)!;
+    const stored = fileNode.data!;
     expect(stored).toBeInstanceOf(Blob);
     const restored = new Uint8Array(await stored.arrayBuffer());
     expect(Array.from(restored)).toEqual(Array.from(bytes));
-    expect(loaded[0].fileTree[0].children[0].nodeId).toBe('file-1');
+    expect(fileNode.nodeId).toBe('file-1');
   });
 
   it('D3 saveMod 同 id 再存为 upsert（put 非 add），deleteMod 移除单条', async () => {

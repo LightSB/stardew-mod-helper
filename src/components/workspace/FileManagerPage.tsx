@@ -22,24 +22,7 @@ import type {
   VirtualNode,
 } from '../../types/workspace';
 import { isRealMod } from '../../types/workspace';
-import {
-  archivePathDisplayNames,
-  archivePathOfNode,
-  archiveRef,
-  buildArchiveIndex,
-  deriveSourcePath,
-  isArchiveRef,
-  listArchiveChildren,
-  type ArchiveNode,
-  type ArchiveIndex,
-} from '../../utils/archiveTree';
 import { downloadBlobFile, resolveBlobMime } from '../../utils/download';
-import {
-  describeArchiveOpScope,
-  describeHiddenSelectionScope,
-  pruneStaleSelectionKeys,
-  resolveArchiveOpRefs,
-} from '../../utils/archiveOpScope';
 import {
   buildFolderTree,
   collectDescendantKeys,
@@ -75,6 +58,7 @@ import {
 import { collectOutdatedModIds } from '../../utils/outdatedMods';
 import { classifyDeleteTargets, type DeleteClassification } from '../../utils/fmDeleteTargets';
 import {
+  findNodeByPath,
   listVirtualChildren,
   parseRefKey,
   pathDisplayNames,
@@ -138,14 +122,7 @@ interface FMNodeRowCallbacks {
  */
 const PARTIAL_DELETE_SKIP_HINT = '部分项目已失效被跳过';
 
-/**
- * 【v60/BugFix】把跨模组聚合告警拼进二次确认框；无歧义时返回空串，确认文案逐字不变。
- */
-function formatScopeConfirm(warnings: ReturnType<typeof describeArchiveOpScope>): string {
-  return warnings.length > 0 ? `\n\n${warnings.map((item) => item.message).join('\n')}` : '';
-}
-
-/** 【v60/BugFix】skipped 详情拼在既有提示后面，前缀逐字保留。 */
+/** 【v61/T04】不再有归档投影告警；skipped 详情拼在既有提示后面，前缀逐字保留。 */
 function formatSkipDetail(details: string[] | undefined): string {
   const suffix = details && details.length > 0 ? details.join('；') : '请重新勾选后再试';
   return `${PARTIAL_DELETE_SKIP_HINT}：${suffix}`;
@@ -160,6 +137,37 @@ function formatHiddenConfirm(hiddenKeys: string[]): string {
     return '';
   }
   return `\n\n注意：另有 ${hiddenKeys.length} 项勾选来自其它目录（${hiddenKeys.join('、')}），不属于当前可见层，已从本次操作中排除，不会被删除或移动；如需处理，请回到对应目录重新勾选。`;
+}
+
+/** 【v61/T04】真实树勾选自愈：不可见层残留 + 已不存在的节点，只写第五套。 */
+function staleSelectionKeys(keys: string[], mods: LocalMod[], visibleKeys: ReadonlySet<string>): string[] {
+  const byId = new Map<string, LocalMod>();
+  for (const mod of Array.isArray(mods) ? mods : []) {
+    if (mod && typeof mod.id === 'string') {
+      byId.set(mod.id, mod);
+    }
+  }
+  const stale: string[] = [];
+  for (const key of Array.isArray(keys) ? keys : []) {
+    const ref = parseRefKey(key);
+    if (!ref) {
+      stale.push(key);
+      continue;
+    }
+    if (!visibleKeys.has(key)) {
+      stale.push(key);
+      continue;
+    }
+    const mod = byId.get(ref.modId);
+    if (!mod) {
+      stale.push(key);
+      continue;
+    }
+    if (ref.nodeId !== null && !findNode(Array.isArray(mod.fileTree) ? mod.fileTree : [], ref.nodeId)) {
+      stale.push(key);
+    }
+  }
+  return stale;
 }
 
 const MANIFEST_BASENAME = /^manifest\.json$/i;
@@ -205,48 +213,6 @@ function hitToPath(hit: DeepNodeHit, mods: LocalMod[]): FMPath | null {
     level = Array.isArray(node.children) ? node.children : [];
   }
   return path;
-}
-
-/** 【v51】ArchiveNode → VirtualNode：额外携带归档导航 ref / 合成标记，旧字段口径不变。 */
-function toArchiveVirtualNode(node: ArchiveNode): VirtualNode {
-  return {
-    ref: node.ref,
-    name: node.name,
-    kind: node.kind,
-    isMountPoint: false,
-    size: node.size,
-    ...(typeof node.mime === 'string' ? { mime: node.mime } : {}),
-    ...(node.source ? { source: node.source } : {}),
-    navRef: node.navRef,
-    isSynthetic: node.isSynthetic,
-    archivePath: node.archivePath,
-    // 【v52/T03】归档视图真实直接子项数；FMNodeRow 优先读它，compat 视图不受影响。
-    ...(typeof node.childCount === 'number' ? { childCount: node.childCount } : {}),
-  };
-}
-
-/** 【v51】深度命中在归档视图下的定位路径：逐段归档 ref；文件命中定位到其父目录。 */
-function archiveHitToPath(hit: DeepNodeHit, mods: LocalMod[]): FMPath | null {
-  const mod = mods.find((item) => item.id === hit.modId);
-  if (!mod) {
-    return null;
-  }
-  const full = archivePathOfNode(mod, hit.nodeId);
-  if (full === null) {
-    return null;
-  }
-  const parts = full.split('/').filter((segment) => segment.length > 0);
-  const node = findNode(Array.isArray(mod.fileTree) ? mod.fileTree : [], hit.nodeId);
-  if (node?.kind !== 'dir') {
-    parts.pop();
-  }
-  return parts.map((_, index) => archiveRef(parts.slice(0, index + 1).join('/')));
-}
-
-/** 【v51】搜索页「进入模组」在归档视图下进入该模组的 sourcePath 目录。 */
-function archiveModRootPath(mod: LocalMod): FMPath {
-  const parts = deriveSourcePath(mod).split('/').filter((segment) => segment.length > 0);
-  return parts.map((_, index) => archiveRef(parts.slice(0, index + 1).join('/')));
 }
 
 /**
@@ -310,123 +276,51 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       .map((mod) => mod.id);
   }, [searchMode, idModeIds, mods, query, modById]);
   const sort = state.librarySort ?? 'name';
-  // 【v51】view 缺失 / 'mods' 走 v45 挂载点视图。归档视图依赖 sourcePath 投影：
-  // 整库都是 v44 前无 sourcePath 的老记录时保持旧展示口径（既有断言零改）；
-  // 只要库里有任意 sourcePath 记录，全部模组（含老记录 G1 兜底）统一走归档树。
-  const archiveView = nav.view === 'archive'
-    && mods.some((mod) => typeof mod.sourcePath === 'string');
-  const archiveIndex = useMemo(
-    () => (archiveView ? buildArchiveIndex(mods) : null),
-    [archiveView, mods],
-  );
-  // 【v60/BugFix 第2轮】第五套勾选自愈已下移到 children 之后：必须同时按
-  // 「当前可见层」与「节点存在性」双重口径剔除，单靠存在性清不掉跨导航残留。
-  const archiveSegments = useMemo(
-    () => (archiveView
-      ? path
-        // 【v57/BugFix】只认归档段：兼容视图残留的真实 mod ref（nodeId 是 FSTreeNode id）
-        // 不能被当成归档路径段，否则 view 翻转后查无此节点 → 列表空、刚导入的内容不可见。
-        .filter((ref) => isArchiveRef(ref))
-        .map((ref) => (typeof ref.nodeId === 'string' ? ref.nodeId : ''))
-        .filter((segment) => segment.length > 0)
-      : []),
-    [archiveView, path],
-  );
-  /**
-   * 【v57/BugFix 第2轮】规范化导航路径：归档视图下用归档哨兵重建，只保留归档段；
-   * compat 视图原样返回（filter 只在归档视图生效，挂载点下钻零改）。
-   * 所有基于 nav path 的 downstream 消费（面包屑 index、写入目标）与面包屑同源，
-   * 避免 view 翻转后残留真实 mod ref 造成层级错位 / 写入老目录。
-   */
-  const effectivePath: FMPath = useMemo(
-    () => (archiveView ? archiveSegments.map((segment) => archiveRef(segment)) : path),
-    [archiveView, archiveSegments, path],
-  );
-  // 归档段 ref 的 nodeId 是从根起的完整路径（逐层累积），当前层只取最后一段。
-  const currentArchivePath = archiveSegments.length > 0 ? archiveSegments[archiveSegments.length - 1] : '';
+  // 【v61/T04】单一真实树：不再有归档视图 / 投影索引 / view 翻转修正。
+  const effectivePath: FMPath = path;
   const children = useMemo(() => {
-    const list = archiveView && archiveIndex
-      ? listArchiveChildren(archiveIndex, currentArchivePath ? [currentArchivePath] : []).map(toArchiveVirtualNode)
-      : listVirtualChildren(path, mods);
+    const list = listVirtualChildren(path, mods);
     // 【v52/T03】渲染派生排序键（浅拷贝，不写 state）；缺键/老夹具由比较器回退名称排序。
-    const decorated = decorateVirtualNodesForSort(list, mods, archiveIndex, archiveView);
+    const decorated = decorateVirtualNodesForSort(list, mods, null, false);
     return [...decorated].sort((a, b) => compareVirtualNodesBySort(a, b, sort));
-  }, [archiveView, archiveIndex, currentArchivePath, path, mods, sort]);
+  }, [path, mods, sort]);
 
   /**
-   * 【v60/BugFix 第2轮 / P0-1b + P0-2】操作作用域严格限定「当前可见层」。
-   * - visibleOperationKeys：当前层 children 对应的第五套 key；
-   * - operationKeys：真正参与删除 / 移动 / 压缩 / 告警的勾选；
-   * - hiddenOperationKeys：不在当前层的残留勾选（跨导航旧 ref），绝不参与任何操作。
-   * 导航（SET_FM_NAV）已在 reducer 清空勾选，这里再兜一层纵深防御：
-   * 即使勾选来自其它入口，旧 ref 也无法卷入当前目录的删除 / 移动。
+   * 【v61/T04】操作作用域仍严格限定「当前可见层」（勾选语义零改）：
+   * children 对应 key + 当前目录自身；其余残留勾选绝不卷入删除 / 移动 / 压缩。
    */
   const visibleOperationKeys = useMemo<Set<string>>(() => {
     const keys = new Set<string>(children.map((node) => refToKey(node.ref)));
-    // 【v58/删后路径自愈兼容】"当前目录自身"也是合法操作目标：
-    // 归档视图里它的勾选 ref 是真实节点（如 m1::d-content），而 children 只含其子项；
-    // compat 视图里则是 path 末段 ref。纳入白名单才能删掉当前所在目录并触发路径自愈。
-    if (archiveView && archiveIndex && currentArchivePath.length > 0) {
-      const self = archiveIndex.byPath.get(currentArchivePath);
-      if (self && !self.isSynthetic) {
-        keys.add(refToKey(self.ref));
-      }
-    } else if (!archiveView && path.length > 0) {
+    if (path.length > 0) {
       keys.add(refToKey(path[path.length - 1]));
     }
     return keys;
-  }, [children, archiveView, archiveIndex, currentArchivePath, path]);
+  }, [children, path]);
   const operationKeys = useMemo<string[]>(
     () => selectedKeys.filter((key) => visibleOperationKeys.has(key)),
     [selectedKeys, visibleOperationKeys],
   );
   const hiddenOperationKeys = useMemo<string[]>(
-    () => describeHiddenSelectionScope(selectedKeys, visibleOperationKeys),
+    () => selectedKeys.filter((key) => !visibleOperationKeys.has(key)),
     [selectedKeys, visibleOperationKeys],
   );
-  /**
-   * 【v60/BugFix 第2轮】第五套勾选自愈（双重口径，替代第 1 轮单一存在性校验）：
-   * 1) 不在当前可见层的残留（跨导航旧 ref）→ 立刻清；
-   * 2) 当前可见层里已解析不到 fileTree 的失效项 → 清。
-   * 只写第五套，不改勾选语义，也不碰另外四套。
-   */
+  /** 第五套勾选自愈：不可见层残留 + 已不存在的真实节点，只写第五套。 */
   useEffect(() => {
-    // 守卫：部分旧夹具 / 测试宿主只提供部分 actions，缺方法时自愈静默跳过，
-    // 绝不让"清理勾选"把整个页面打崩（正常宿主始终提供 setFMSelection）。
     if (selectedKeys.length === 0 || typeof actions.setFMSelection !== 'function') {
       return;
     }
-    const stale = [
-      ...hiddenOperationKeys,
-      ...pruneStaleSelectionKeys(operationKeys, mods, archiveIndex),
-    ];
+    const stale = staleSelectionKeys(selectedKeys, mods, visibleOperationKeys);
     if (stale.length > 0) {
       actions.setFMSelection(stale, false);
     }
-  }, [selectedKeys, hiddenOperationKeys, operationKeys, mods, archiveIndex, actions]);
+  }, [selectedKeys, mods, visibleOperationKeys, actions]);
 
-  const crumbNames = useMemo(
-    () => (archiveView
-      ? archivePathDisplayNames(archiveSegments, mods)
-      : pathDisplayNames(path, mods)),
-    [archiveView, archiveSegments, path, mods],
-  );
+  const crumbNames = useMemo(() => pathDisplayNames(path, mods), [path, mods]);
   const currentModId = path.length > 0 ? path[0].modId : '';
   const parentId: string | null = path.length > 0 ? path[path.length - 1].nodeId : null;
-  // 【v51】合成父目录只读：粘贴 / 新建 / 移动入口在合成层不可用；真实节点保持旧行为。
-  const currentArchiveNode = archiveView && archiveIndex
-    ? archiveIndex.byPath.get(currentArchivePath) ?? null
-    : null;
-  const canEditHere = !archiveView || currentArchiveNode?.isSynthetic !== true;
-  // 归档视图的真实目录沿用既有写入语义：写入目标取真实 node ref；
-  // 【v57/BugFix 第2轮】归档根 / 合成投影层回退到归档哨兵 ref，绝不落到残留的真实 mod ref，
-  // 否则 canAddIntoNode=true 时「新建文件夹」会写进老 mod 真实目录（fmPaste / pickFilesIntoNode 同此目标）。
-  // 兼容视图仍是 { currentModId, parentId }，一行不改。
-  const currentTargetRef: NodeRef = archiveView
-    ? (currentArchiveNode && !currentArchiveNode.isSynthetic
-      ? currentArchiveNode.ref
-      : archiveRef(currentArchivePath))
-    : { modId: currentModId, nodeId: parentId };
+  // 【v61/T04】所有父目录都是真实节点，均可点 / 可移 / 可删 / 可新建子项。
+  const canEditHere = true;
+  const currentTargetRef: NodeRef = { modId: currentModId, nodeId: parentId };
 
   // 【v48/T01+T04】统一勾选门面：phase 不进 WorkspaceState；FM 只写 node 作用域。
   const selection = useUnifiedSelection();
@@ -460,9 +354,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   /** 【v55/T02/Q4】多选移动目标集合；非空时逐个移动并汇总，空时走单选 moveSource。 */
   const [moveBatchRefs, setMoveBatchRefs] = useState<NodeRef[]>([]);
   const [movePickerOpen, setMovePickerOpen] = useState(false);
-  /** 【v59/T03】惰性归档索引：按 mods 引用失效、关闭即清空；挂载点浏览路径永不构建。 */
-  const moveArchiveIndexRef = useRef<ArchiveIndex | null>(null);
-  const moveIndexModsRef = useRef<LocalMod[] | null>(null);
   /** 【v59/T03/P0-4】提交期防重入：多点几次不会叠乘第二轮事务。 */
   const moveSubmittingRef = useRef(false);
   const [folderCheckOpen, setFolderCheckOpen] = useState(false);
@@ -578,14 +469,11 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const selectedRefs = useMemo<NodeRef[]>(
     () => operationKeys
       .map((key) => parseRefKey(key))
-      .filter((ref): ref is NodeRef => ref !== null
-        && (isArchiveRef(ref) || modById.has(ref.modId))),
+      .filter((ref): ref is NodeRef => ref !== null && modById.has(ref.modId)),
     [operationKeys, modById],
   );
   // 【v50/T04】勾选挂载点（nodeId===null）也可复制/剪切，整包语义由数据层处理。
-  // 【v51】合成归档目录只读，不进剪贴板；真实节点仍按旧口径处理。
   const copyableItems = selectedRefs
-    .filter((ref) => !isArchiveRef(ref))
     .map((ref) => ({ modId: ref.modId, nodeId: ref.nodeId }));
   /** 全选 / 反选范围：当前可见列表（虚拟根允许 modId::@root 勾选）。 */
   const visibleKeys = useMemo(() => children.map((node) => fromLegacyKey('node', refToKey(node.ref))), [children]);
@@ -653,8 +541,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
 
   const handleOpen = async (node: VirtualNode): Promise<void> => {
     if (node.kind === 'dir') {
-      // 【v51】归档目录下钻用恒定的归档段 ref；旧视图逐字沿用 node.ref。
-      actions.fmNavigate([...path, archiveView && node.navRef ? node.navRef : node.ref]);
+      // 【v61/T04】真实目录直接下钻，终点 ref 即目标目录 nodeId。
+      actions.fmNavigate([...path, node.ref]);
       return;
     }
     const source = node.source;
@@ -774,9 +662,9 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   };
 
   /**
-   * 【v55/T02 · v58/T02/Q3/Q7】底栏批量删除：数据源唯一认第五套 fmSelectedNodeKeys，搜索态第一套不参与。
-   * 挂载点整包删、真实节点删节点、合成目录展开为子树真实节点跨 mod 删；二次确认后单事务落库。
-   * 勾选清理由数据层按 targets.clearedKeys 精确执行（skipped 项保留）；删除后当前合成路径消失则逐级回退。
+   * 【v55/T02 · v61/T04】底栏批量删除：数据源唯一认第五套 fmSelectedNodeKeys，搜索态第一套不参与。
+   * 挂载点整包删、真实节点删节点；二次确认后单事务落库。勾选清理由数据层按 targets.clearedKeys 精确执行
+   * （skipped 项保留）；删除后当前真实路径消失则逐级回退。
    */
   const handleDeleteSelected = (): void => {
     // 【Q7】搜索态 / 空勾选：可点但提示先勾选，绝不把第一套当删除目标。
@@ -792,16 +680,13 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     }
     // 【v60/BugFix 第2轮/P0-2】第 4 参数传入可见层白名单，残留 ref 一律判 skipped。
     const targets: DeleteClassification = classifyDeleteTargets(
-      operationKeys, mods, archiveIndex, visibleOperationKeys,
+      operationKeys, mods, null, visibleOperationKeys,
     );
     const total = targets.nodeRefs.length + targets.wholeModIds.length;
     if (total === 0) {
       if (targets.skipped > 0) {
         pushToast(formatSkipDetail(targets.skippedDetails), 'info');
-        const stale = [
-          ...hiddenOperationKeys,
-          ...pruneStaleSelectionKeys(operationKeys, mods, archiveIndex),
-        ];
+        const stale = staleSelectionKeys(selectedKeys, mods, visibleOperationKeys);
         if (stale.length > 0) {
           actions.setFMSelection(stale, false);
         }
@@ -810,22 +695,20 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       }
       return;
     }
-    // 【v60/BugFix】合成目录聚合多个模组时必须显式告知，杜绝静默卷入未勾选内容。
-    const warnings = describeArchiveOpScope(operationKeys, mods, archiveIndex);
     const baseMessage = targets.wholeModIds.length > 0
       ? `确定删除选中的 ${total} 项？其中包含 ${targets.wholeModIds.length} 个模组（整个模组及其所有文件将被删除），此操作不可撤销。`
       : `确定删除选中的 ${total} 项？（文件夹将包含其中所有内容）此操作不可撤销。`;
-    // 【v60/BugFix 第2轮/P1-1】不可见层残留勾选必须在确认框显式列出，杜绝静默执行。
-    if (!window.confirm(`${baseMessage}${formatScopeConfirm(warnings)}${formatHiddenConfirm(hiddenOperationKeys)}`)) {
+    // 【v60/BugFix 第2轮/P1-1】不可见层残留勾选必须在确认框显式列出（勾选语义逐字保留）。
+    if (!window.confirm(`${baseMessage}${formatHiddenConfirm(hiddenOperationKeys)}`)) {
       return;
     }
 
     /**
-     * 【v58/问题2 P0】删除后路径自愈：在旧 state 上模拟本次删除后的 fileTree，重建归档索引；
-     * 若当前 archivePath 已不存在，沿 archiveSegments 逐级回退到最近存在的祖先（直到归档根 []）。
+     * 【v61/T04】删除后真实路径自愈：模拟删除后的 fileTree，沿真实 nodeId 路径逐级回退
+     * 到最近仍存在的祖先；没有归档投影，不再重建索引。
      */
     const healNavigationAfterDelete = (): void => {
-      if (!archiveView || !archiveIndex || currentArchivePath.length === 0) {
+      if (path.length === 0) {
         return;
       }
       const removed = new Map<string, Set<string>>();
@@ -851,15 +734,11 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           }
           return { ...mod, fileTree: tree };
         });
-      const nextIndex = buildArchiveIndex(nextMods);
-      if (nextIndex.byPath.has(currentArchivePath)) {
-        return;
+      const nextPath = [...path];
+      while (nextPath.length > 0 && !findNodeByPath(nextPath, nextMods)) {
+        nextPath.pop();
       }
-      const segments = [...archiveSegments];
-      while (segments.length > 0 && !nextIndex.byPath.has(segments[segments.length - 1])) {
-        segments.pop();
-      }
-      actions.fmNavigate(segments.map((segment) => archiveRef(segment)));
+      actions.fmNavigate(nextPath);
     };
 
     void actions.fmDeleteSelected(targets).then((result) => {
@@ -877,39 +756,20 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     });
   };
 
-  /**
-   * 【v59/T03】归档索引惰性来源：归档视图直接复用页面 archiveIndex（零构建）；
-   * 否则首次进入归档根才 buildArchiveIndex 一次，按 mods 引用失效，关闭即清空。
-   */
-  const getMoveArchiveIndex = useCallback((): ArchiveIndex | null => {
-    if (archiveIndex) {
-      return archiveIndex;
-    }
-    if (moveIndexModsRef.current === mods && moveArchiveIndexRef.current) {
-      return moveArchiveIndexRef.current;
-    }
-    moveIndexModsRef.current = mods;
-    moveArchiveIndexRef.current = buildArchiveIndex(mods);
-    return moveArchiveIndexRef.current;
-  }, [archiveIndex, mods]);
-
-  /** 关闭即卸载选择器，并主动释放惰性索引引用（iOS 内存友好）。 */
+  /** 关闭即卸载选择器；提交期防重入复位。 */
   const closeMovePicker = useCallback((): void => {
     setMovePickerOpen(false);
     setMoveSource(null);
     setMoveBatchRefs([]);
-    moveArchiveIndexRef.current = null;
-    moveIndexModsRef.current = null;
     moveSubmittingRef.current = false;
   }, []);
 
   /**
-   * 【v59/T03】单源仍走 fmMove（保留「已移动 ${finalName}」），多源走 fmMoveBatch（单事务）。
-   * 成功/失败文案逐字沿用 v58；只有归档目标才传惰性索引，挂载点目标绝不触发生成。
+   * 【v59/T03 / v61/T04】单源走 fmMove，多源走 fmMoveBatch；文案逐字沿用 v58。
+   * 目标恒为真实 nodeId，不再有任何归档索引参数。
    */
   const onMovePicked = useCallback(async (
     target: NodeRef,
-    index: ArchiveIndex | null,
   ): Promise<void> => {
     if (moveSubmittingRef.current) {
       return;
@@ -928,7 +788,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     }
     try {
       if (sources.length === 1) {
-        const result = await actions.fmMove(sources[0], target, index);
+        const result = await actions.fmMove(sources[0], target);
         if (result.ok) {
           closeMovePicker();
         } else {
@@ -936,11 +796,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         }
         return;
       }
-      const result = await actions.fmMoveBatch(
-        sources,
-        target,
-        isArchiveRef(target) ? index : null,
-      );
+      const result = await actions.fmMoveBatch(sources, target);
       if (result.ok) {
         selection.clear('node');
         pushToast(`已移动 ${result.succeeded.length} 项`, 'success');
@@ -973,38 +829,23 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       pushToast('请先勾选要移动的文件夹', 'error');
       return;
     }
-    // 【v60/BugFix】合成目录跨模组展开前先显式确认，避免静默卷入未勾选内容。
-    // 【v60/BugFix 第2轮/P1-1】不可见层残留也必须在确认框列出，绝不静默卷入。
-    const warnings = describeArchiveOpScope(operationKeys, mods, archiveIndex);
-    const hiddenConfirm = formatHiddenConfirm(hiddenOperationKeys);
-    if (warnings.length > 0 || hiddenConfirm.length > 0) {
-      const detail = warnings.map((item) => item.message).join('\n');
-      const scopeMessage = warnings.length > 0
-        ? `本次移动涉及 ${warnings.length} 个跨模组聚合目录：\n${detail}\n\n继续将移动这些模组在该目录下的全部内容；若只需移动其中一个，请取消后打开目录单独勾选。`
-        : '确定移动当前勾选的项目？';
-      const ok = window.confirm(`${scopeMessage}${hiddenConfirm}`);
-      if (!ok) {
-        return;
-      }
-    }
+    // 【v61/T04】真实节点原样进入选择器；只剔除已失效的真实 ref，无跨模组展开。
     const expanded: NodeRef[] = [];
     const seen = new Set<string>();
     for (const ref of selectedRefs) {
-      // 【v60】只取当前 fileTree 中仍存在的真实 ref，失效项不再静默进入批量移动。
-      for (const realRef of resolveArchiveOpRefs(archiveIndex, mods, ref).refs) {
-        const key = refToKey(realRef);
-        if (seen.has(key)) {
-          continue;
-        }
-        seen.add(key);
-        expanded.push(realRef);
+      const key = refToKey(ref);
+      if (seen.has(key)) {
+        continue;
       }
+      const mod = modById.get(ref.modId);
+      if (!mod || (ref.nodeId !== null && !findNode(Array.isArray(mod.fileTree) ? mod.fileTree : [], ref.nodeId))) {
+        continue;
+      }
+      seen.add(key);
+      expanded.push(ref);
     }
     if (expanded.length === 0) {
-      const stale = [
-        ...hiddenOperationKeys,
-        ...pruneStaleSelectionKeys(operationKeys, mods, archiveIndex),
-      ];
+      const stale = staleSelectionKeys(selectedKeys, mods, visibleOperationKeys);
       pushToast(
         stale.length > 0
           ? '所选项目已失效（可能已被移动或删除），请重新勾选后重试'
@@ -1033,13 +874,12 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   };
 
   const handleJump = (index: number): void => {
-    // 【v57/BugFix 第2轮】面包屑 index 由过滤后的 crumbNames（archiveSegments）生成，
-    // 切片必须同源用 effectivePath；原始 path 含残留真实 ref 会错位跳到老 mod 层。
+    // 【v61/T04】面包屑与导航同源，直接切真实路径。
     actions.fmNavigate(index < 0 ? [] : effectivePath.slice(0, index + 1));
   };
 
   const handleDeepHit = (hit: DeepNodeHit): void => {
-    const target = archiveView ? archiveHitToPath(hit, mods) : hitToPath(hit, mods);
+    const target = hitToPath(hit, mods);
     if (target) {
       actions.fmNavigate(target);
       // 【v54/T04/Q3】导航即退出搜索态：清空 query，否则搜索态优先会遮住刚定位的目录。
@@ -1131,18 +971,10 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   };
 
   const handleAddFile = (): void => {
-    if (archiveView && !canEditHere) {
-      pushToast('合成目录只读，无法添加文件', 'info');
-      return;
-    }
     fileInput.current?.click();
   };
 
   const handleAddFolder = (): void => {
-    if (archiveView && !canEditHere) {
-      pushToast('合成目录只读，无法新建文件夹', 'info');
-      return;
-    }
     const name = window.prompt('新文件夹名称');
     if (name && name.trim().length > 0) {
       actions.addFolderIntoNode(currentTargetRef.modId, currentTargetRef.nodeId, name.trim());
@@ -1282,18 +1114,9 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
               sort={sort}
               onGoPack={onGoPack}
               onOpenMod={(id) => {
-                // 【v51】归档视图下进入该模组 sourcePath；旧挂载点视图逐字不变。
-                // 【v54/T04/Q3】导航同时清 query 退出搜索态；path/returnPath 语义零改。
-                if (!archiveView) {
-                  actions.fmNavigate([{ modId: id, nodeId: null }]);
-                  actions.setLibraryQuery('');
-                  return;
-                }
-                const mod = mods.find((item) => item.id === id);
-                if (mod) {
-                  actions.fmNavigate(archiveModRootPath(mod));
-                  actions.setLibraryQuery('');
-                }
+                // 【v61/T04】单一真实树：直接进入该模组挂载点，同时清 query 退出搜索态。
+                actions.fmNavigate([{ modId: id, nodeId: null }]);
+                actions.setLibraryQuery('');
               }}
             />
             {deepHits.length > 0 && (
@@ -1447,9 +1270,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         <MoveTargetTree
           sources={moveBatchRefs.length > 0 ? moveBatchRefs : (moveSource ? [moveSource] : [])}
           mods={mods}
-          defaultArchive={archiveView}
           sort={sort}
-          getMoveArchiveIndex={getMoveArchiveIndex}
           onConfirm={onMovePicked}
           onCancel={closeMovePicker}
         />

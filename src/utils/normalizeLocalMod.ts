@@ -175,7 +175,15 @@ export function normalizeLocalMod(raw: unknown): LocalMod {
     normalized.displayName = record.displayName;
   }
   if (typeof record.sourcePath === 'string') {
-    normalized.sourcePath = record.sourcePath;
+    // 【v61/T01】防御性校验：脏字符串（控制符 / 超长）不进入迁移层，原字段仍保留供旧口径读取。
+    const sourcePath = record.sourcePath;
+    if (sourcePath.length <= 4096 && !sourcePath.includes('\0') && !sourcePath.includes('\r')) {
+      normalized.sourcePath = sourcePath;
+    }
+  }
+  // 【v61/T01】幂等标记只在显式 true 时透传；缺字段/非法值保持 undefined（读取层再迁移）。
+  if (record.sourcePathMaterialized === true) {
+    normalized.sourcePathMaterialized = true;
   }
   // 【v8 需求E】gameId 仅合法正整数透传；非法/缺失不写（走 APP_CONFIG.gameId 兜底）。
   if (

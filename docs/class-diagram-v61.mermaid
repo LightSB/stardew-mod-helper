@@ -1,0 +1,145 @@
+classDiagram
+    %% ===== 数据模型（目标：单真实树 + sourcePath 实体化） =====
+    class FSTreeNode {
+        +string nodeId
+        +string name
+        +"dir | file" kind
+        +FSTreeNode[] children
+        +Blob data
+        +number size
+        +string mime
+    }
+
+    class LocalMod {
+        +string id
+        +string name
+        +string rootFolder
+        +string groupPath
+        +string sourcePath
+        +boolean sourcePathMaterialized
+        +boolean isPlainFolder
+        +string displayName
+        +FSTreeNode[] fileTree
+        +number fileCount
+        +number totalSize
+        +Manifest manifest
+        +number[] nexusModIds
+    }
+
+    class NodeRef {
+        +string modId
+        +string nodeId
+    }
+
+    class FMClipboardItem {
+        +string modId
+        +string nodeId
+    }
+
+    class FMNavState {
+        +NodeRef[] path
+        +NodeRef[] returnPath
+        +number scrollY
+    }
+
+    class DeleteClassification {
+        +NodeRef[] nodeRefs
+        +string[] wholeModIds
+        +string[] clearedKeys
+    }
+
+    %% ===== 服务 / 纯函数层 =====
+    class SourcePathMaterialize {
+        <<new util>>
+        +materializeSourcePath(mod: LocalMod) LocalMod
+        +isMaterialized(mod: LocalMod) boolean
+        +wrapSegments(segments: string[], inner: FSTreeNode[]) FSTreeNode[]
+    }
+
+    class FsTree {
+        <<util>>
+        +findNode(tree, nodeId) FSTreeNode
+        +deleteNode(tree, nodeId) FSTreeNode[]
+        +insertNode(tree, parentId, node) FSTreeNode[]
+        +cloneSubtree(node) FSTreeNode
+        +buildTreeFromPaths(items) FSTreeNode[]
+        +computeStats(tree) TreeStats
+    }
+
+    class VirtualFS {
+        <<util>>
+        +listVirtualChildren(path, mods) VirtualNode[]
+        +resolveRef(ref, mods) FSTreeNode
+        +isInSubtree(source, target, mods) boolean
+        +uniqueName(siblings, desired) string
+        +refToKey(ref) string
+        +parseRefKey(key) NodeRef
+    }
+
+    class LibrarySearch {
+        <<util · 零改动>>
+        +matchesLibraryMod(mod, q) boolean
+        +findDeepNodeHits(mods, q) DeepNodeHit[]
+        +parseIdListQuery(q) number[]
+        +searchLibraryByIds(mods, ids) LibraryHit[]
+        +collectFileTreeStrings(nodes) string[]
+    }
+
+    class ZipService {
+        <<service>>
+        +buildLocalMod(location, items, source) LocalMod
+        +packTreeToZip(mods, cb, wrap, flags) Blob
+        +parseModsZip(file, mode, cb) ModParseOutcome
+    }
+
+    class DbService {
+        <<service>>
+        +SCHEMA_VERSION: int = 5
+        +loadAllMods() LocalMod[]
+        +saveMods(mods) void
+        +saveMeta(key, value) void
+    }
+
+    class AppActions {
+        <<interface>>
+        +fmMove(source, target) FMOpResult
+        +fmMoveBatch(sources, target) FMMoveBatchResult
+        +fmPaste(target) FMOpResult
+        +fmDeleteSelected(targets) FMOpResult
+        +fmCompress(refs) void
+        +hydrateLibrary() void
+    }
+
+    class FileManagerPage {
+        <<component>>
+        -FMNavState nav
+        -VirtualNode[] children
+        +renderSingleTrueTree() void
+        +onMovePicked(target) void
+        +handleDeleteSelected() void
+    }
+
+    %% ===== 关系 =====
+    LocalMod "1" *-- "0..*" FSTreeNode : fileTree
+    FSTreeNode "1" *-- "0..*" FSTreeNode : children
+    NodeRef <.. FSTreeNode : 由 modId+nodeId 定位
+    FMClipboardItem <.. NodeRef : 结构一致
+    FMNavState "1" o-- "0..*" NodeRef : path
+
+    SourcePathMaterialize ..> LocalMod : 实体化迁移
+    SourcePathMaterialize ..> FSTreeNode : 包父链
+    FsTree ..> FSTreeNode : 增删改查
+    VirtualFS ..> FSTreeNode : 视图遍历
+    VirtualFS ..> NodeRef : 编解码
+    LibrarySearch ..> FSTreeNode : 节点名/路径匹配
+    ZipService ..> LocalMod : 导入构建
+    ZipService ..> FsTree : buildTreeFromPaths
+    DbService ..> LocalMod : 持久化
+    DbService ..> SourcePathMaterialize : 读取层迁移
+
+    AppActions ..> FsTree : FM 操作
+    AppActions ..> DbService : 落库
+    AppActions ..> DeleteClassification : 删除目标
+    FileManagerPage ..> AppActions : 调用
+    FileManagerPage ..> VirtualFS : 列表
+    FileManagerPage ..> LibrarySearch : 深度命中

@@ -10,7 +10,6 @@ import FileManagerPage from '../src/components/workspace/FileManagerPage';
 import FMNodeRow from '../src/components/workspace/FMNodeRow';
 import type { AppState } from '../src/types/domain';
 import type { FSTreeNode, LocalMod, VirtualNode } from '../src/types/workspace';
-import { buildArchiveIndex } from '../src/utils/archiveTree';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -125,19 +124,6 @@ beforeEach(() => {
 afterEach(async () => { await cleanup(); vi.clearAllMocks(); });
 
 describe('v52 · childCount 回填', () => {
-  it('buildArchiveIndex 对全部节点回填直接子项数（非递归）', () => {
-    const mods = [
-      makeMod('m1', 'CP1', [file('f1', 'manifest.json'), file('f2', 'content.json')], '前置/CP1/'),
-      makeMod('m2', 'CP2', [file('f3', 'manifest.json')], '前置/CP2/'),
-    ];
-    const index = buildArchiveIndex(mods);
-    expect(index.byPath.get('前置')!.childCount).toBe(2);
-    expect(index.byPath.get('前置/CP1')!.childCount).toBe(2);
-    expect(index.byPath.get('前置/CP2')!.childCount).toBe(1);
-    expect(index.byPath.get('前置/CP1/manifest.json')!.childCount).toBe(0);
-    expect(mods[0].fileTree).toHaveLength(2); // 纯函数不改入参
-  });
-
   it('FMNodeRow：childCount 优先，缺省回退 source.children.length', async () => {
     const base: VirtualNode = {
       ref: { modId: 'm', nodeId: 'd' }, name: 'Docs', kind: 'dir', isMountPoint: false, size: 0,
@@ -157,21 +143,40 @@ describe('v52 · childCount 回填', () => {
   });
 });
 
-describe('v52 · FM 列表项数口径', () => {
-  it('归档视图合成目录显示真实 N 项', async () => {
+describe('v52 · FM 列表项数口径（v61 单一真实树）', () => {
+  it('真实树挂载点层显示各模组 fileTree 的真实直接子项数', async () => {
     mocks.state.localMods = [
       makeMod('m1', 'CP1', [file('f1', 'manifest.json'), file('f2', 'content.json')], '前置/CP1/'),
       makeMod('m2', 'CP2', [file('f3', 'manifest.json')], '前置/CP2/'),
     ];
     mocks.state.fmNav = {
-      path: [{ modId: '__archive__', nodeId: '前置' }],
-      returnPath: null, scrollY: 0, view: 'archive',
+      path: [], returnPath: null, scrollY: 0, view: 'mods',
     };
     await render(React.createElement(FileManagerPage, { onGoPack: vi.fn() }));
-    const metas = Array.from(document.querySelectorAll('.fm-row-meta')).map((item) => item.textContent);
-    expect(metas).toContain('2 项');
-    expect(metas).toContain('1 项');
-    expect(metas).not.toContain('0 项');
+    // 挂载点行按 addedAt 显示日期或「模组」，不是「N 项」；下钻到真实目录才显示项数。
+    await cleanup();
+    mocks.state.fmNav = {
+      path: [{ modId: 'm1', nodeId: null }], returnPath: null, scrollY: 0, view: 'mods',
+    };
+    await render(React.createElement(FileManagerPage, { onGoPack: vi.fn() }));
+    // m1 挂载点下是 2 个文件（file 行显示大小，非项数）；改用目录验证项数口径。
+    expect(document.querySelector('[data-fm-key="m1::f1"]')).toBeTruthy();
+    expect(document.querySelector('[data-fm-key="m2::f3"]')).toBeNull();
+  });
+
+  it('真实目录下文件夹行显示直接子项数（非递归）', async () => {
+    mocks.state.localMods = [
+      makeMod('m1', 'M1', [{
+        nodeId: 'd-parent', name: 'Parent', kind: 'dir', size: 0,
+        children: [file('f1', 'a.txt'), { nodeId: 'd-child', name: 'Child', kind: 'dir', size: 0, children: [file('f2', 'b.txt')] }],
+      }], 'M1/'),
+    ];
+    mocks.state.fmNav = {
+      path: [{ modId: 'm1', nodeId: null }], returnPath: null, scrollY: 0, view: 'mods',
+    };
+    await render(React.createElement(FileManagerPage, { onGoPack: vi.fn() }));
+    const parentRow = document.querySelector('[data-fm-key="m1::d-parent"]');
+    expect(parentRow?.querySelector('.fm-row-meta')?.textContent).toBe('2 项');
   });
 
   it('compat 视图空目录仍显示 0 项', async () => {

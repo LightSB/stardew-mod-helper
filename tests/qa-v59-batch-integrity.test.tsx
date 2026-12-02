@@ -11,7 +11,6 @@ import { AppStoreProvider, useApp, type AppActions } from '../src/hooks/useAppSt
 import { ToastProvider } from '../src/hooks/useToast';
 import type { AppState } from '../src/types/domain';
 import type { FMMoveBatchResult, FSTreeNode, LocalMod, NodeRef } from '../src/types/workspace';
-import { archiveRef, buildArchiveIndex } from '../src/utils/archiveTree';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -136,9 +135,10 @@ afterEach(async () => {
   document.body.innerHTML = '';
 });
 
-describe('QA-v59 数据完整性 · 归档合成链写入', () => {
-  it('批量移入合成目录：只补建目录链，sourcePath 不变、Blob 引用不复制、入参不被改写', async () => {
+describe('QA-v61 数据完整性 · 真实树写入', () => {
+  it('批量移入真实目录：sourcePath 不变、Blob 引用不复制、入参不被改写', async () => {
     const blob = new Blob(['QA-PAYLOAD-α']);
+    // 【v61/T01】实体化后父链是真实目录节点；目标必须是真实 nodeId。
     const m1 = makeMod('m1', {
       sourcePath: 'CP/AutoDoor/',
       fileTree: [dir('real-assets', 'assets', [file('f-keep', 'keep.txt', blob)])],
@@ -147,19 +147,16 @@ describe('QA-v59 数据完整性 · 归档合成链写入', () => {
       sourcePath: 'CP/Other/',
       fileTree: [dir('src-docs', 'Docs', [file('f-move', 'move.txt')])],
     });
-    // 让归档树里真实存在一条「合成空目录」：只有 sourcePath 前缀、无 fileTree。
-    const m3 = makeMod('m3', { sourcePath: 'CP/AutoDoor/new/', fileTree: [] });
     const originalM1Tree = m1.fileTree;
     const originalM2Tree = m2.fileTree;
-    const index = buildArchiveIndex([m1, m2, m3]);
-    await mountProvider([m1, m2, m3]);
+    await mountProvider([m1, m2]);
 
+    // 目标是 m1 内的真实目录 real-assets，移动后 Docs 必然出现在该目录下（可见）。
     let result: FMMoveBatchResult | undefined;
     await act(async () => {
       result = await captured.actions!.fmMoveBatch(
         [{ modId: 'm2', nodeId: 'src-docs' }],
-        archiveRef('CP/AutoDoor/new'),
-        index,
+        { modId: 'm1', nodeId: 'real-assets' },
       );
     });
 
@@ -168,8 +165,9 @@ describe('QA-v59 数据完整性 · 归档合成链写入', () => {
 
     const savedM1 = currentMod('m1');
     expect(savedM1.sourcePath).toBe('CP/AutoDoor/');
-    expect(findByName(savedM1.fileTree, 'new')?.kind).toBe('dir');
     expect(findByName(savedM1.fileTree, 'Docs')?.nodeId).toBe('src-docs');
+    // 移动后可见：Docs 挂在真实目标 real-assets 之下。
+    expect(findByName(findNode(savedM1.fileTree, 'real-assets')!.children, 'Docs')?.nodeId).toBe('src-docs');
     expect(findByName(savedM1.fileTree, 'keep.txt')?.data).toBe(blob);
     expect(currentMod('m2').fileTree).toHaveLength(0);
 
@@ -236,19 +234,17 @@ describe('QA-v59 数据完整性 · 整包源自环与失败回滚', () => {
     expect(mocks.deleteMod).toHaveBeenCalledWith('m1');
   });
 
-  it('合成源移入自身归档子树：零落库，返回 SELF_SUBTREE', async () => {
+  it('真实目录源移入自身子树：零落库，返回 SELF_SUBTREE', async () => {
     const m1 = makeMod('m1', {
       sourcePath: 'CP/AutoDoor/',
       fileTree: [dir('d-assets', 'assets', [dir('d-deep', 'deep')])],
     });
-    const index = buildArchiveIndex([m1]);
     await mountProvider([m1]);
     let result: FMMoveBatchResult | undefined;
     await act(async () => {
       result = await captured.actions!.fmMoveBatch(
-        [archiveRef('CP/AutoDoor')],
-        archiveRef('CP/AutoDoor/assets/deep'),
-        index,
+        [{ modId: 'm1', nodeId: 'd-assets' }],
+        { modId: 'm1', nodeId: 'd-deep' },
       );
     });
     expect(result).toMatchObject({ ok: false, reason: 'SELF_SUBTREE' });
@@ -275,16 +271,14 @@ describe('QA-v59 数据完整性 · 整包源自环与失败回滚', () => {
     expect(currentMod('m2').fileTree).toHaveLength(0);
   });
 
-  it('归档写入目标不存在：整体拒绝且不产生任何落库', async () => {
+  it('写入目标真实目录不存在：整体拒绝且不产生任何落库（v61 真实 ref）', async () => {
     const m1 = makeMod('m1', { sourcePath: 'CP/AutoDoor/', fileTree: [dir('d1', 'Docs')] });
-    const index = buildArchiveIndex([m1]);
     await mountProvider([m1]);
     let result: FMMoveBatchResult | undefined;
     await act(async () => {
       result = await captured.actions!.fmMoveBatch(
         [{ modId: 'm1', nodeId: 'd1' }],
-        archiveRef('CP/NoSuchDir'),
-        index,
+        { modId: 'm1', nodeId: 'no-such-dir' },
       );
     });
     expect(result).toMatchObject({ ok: false, reason: 'NOT_FOUND' });

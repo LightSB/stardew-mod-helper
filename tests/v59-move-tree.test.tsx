@@ -10,7 +10,6 @@ import MoveTargetTree, { type MoveTargetTreeProps } from '../src/components/work
 import { AppStoreProvider } from '../src/hooks/useAppState';
 import { ToastProvider } from '../src/hooks/useToast';
 import type { FSTreeNode, LocalMod, NodeRef } from '../src/types/workspace';
-import { buildArchiveIndex } from '../src/utils/archiveTree';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -66,7 +65,8 @@ async function mountTree(overrides: Partial<MoveTargetTreeProps> = {}): Promise<
     mods,
     defaultArchive: false,
     sort: 'name',
-    getMoveArchiveIndex: () => buildArchiveIndex(mods),
+    // v61 归档索引已下线，getter 仅为旧签名兼容保留，生产逻辑不读取。
+    getMoveArchiveIndex: () => null,
     onConfirm: vi.fn(async () => undefined),
     onCancel: vi.fn(),
     ...overrides,
@@ -104,11 +104,11 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe('v59/T03-A · 只列当前层与逐级浏览', () => {
-  it('根层只有归档根 + 挂载点，绝不出现孙层目录或全路径拍平', async () => {
+describe('v61/T03-A · 只列当前层与逐级浏览（单一真实树）', () => {
+  it('根层只有真实挂载点，无归档根/合成目录，绝不出现孙层或全路径拍平', async () => {
     await mountTree();
-    expect(bodyText()).toContain('归档根（合并视图）');
     expect(bodyText()).toContain('m1');
+    expect(bodyText()).not.toContain('归档根');
     expect(bodyText()).not.toContain('assets');
     expect(bodyText()).not.toContain('deep');
     expect(bodyText()).not.toContain('CP/AutoDoor/assets');
@@ -130,13 +130,14 @@ describe('v59/T03-A · 只列当前层与逐级浏览', () => {
     expect(bodyText()).not.toContain('assets');
   });
 
-  it('挂载点浏览路径零归档索引；首次进入归档根才构建一次', async () => {
-    const getMoveArchiveIndex = vi.fn(() => buildArchiveIndex(mods));
+  it('全程零归档索引：v61 归档投影下线，层级组件从不读取旧 getter', async () => {
+    const getMoveArchiveIndex = vi.fn(() => null);
     await mountTree({ getMoveArchiveIndex });
     expect(getMoveArchiveIndex).not.toHaveBeenCalled();
-    await act(async () => { findButton('进入 归档根')!.click(); });
-    expect(getMoveArchiveIndex).toHaveBeenCalledTimes(1);
-    expect(bodyText()).toContain('CP');
+    await act(async () => { findButton('进入 m1')!.click(); });
+    await act(async () => { findButton('进入 assets')!.click(); });
+    expect(getMoveArchiveIndex).not.toHaveBeenCalled();
+    expect(bodyText()).toContain('deep');
   });
 });
 
@@ -153,19 +154,19 @@ describe('v59/T03-B · 自环 / 二次确认 / 防重入', () => {
     expect(bodyText()).toContain('不能将文件夹移动到自身或其子目录中');
   });
 
-  it('Q3：归档根作为目标需二次确认，取消不提交', async () => {
+  it('v61：归档根二次确认已下线；进入真实目录后确认直接提交真实 ref，无 window.confirm', async () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
     const onConfirm = vi.fn(async () => undefined);
-    await mountTree({ defaultArchive: true, onConfirm });
+    await mountTree({ onConfirm });
+    // 根层不可确认（target=null）。
+    expect((findButton('移动到当前文件夹') as HTMLButtonElement).disabled).toBe(true);
+    // 进入 m1 挂载点后，确认目标即真实挂载点 ref。
+    await act(async () => { findButton('进入 m1')!.click(); });
     const button = findButton('移动到当前文件夹')!;
     await act(async () => { button.click(); });
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
-    expect(onConfirm).not.toHaveBeenCalled();
-
-    confirmSpy.mockReturnValue(true);
-    await act(async () => { button.click(); });
+    expect(confirmSpy).not.toHaveBeenCalled();
     expect(onConfirm).toHaveBeenCalledTimes(1);
-    expect(onConfirm.mock.calls[0][0]).toEqual({ modId: '__archive__', nodeId: '' });
+    expect(onConfirm.mock.calls[0][0]).toEqual({ modId: 'm1', nodeId: null });
   });
 
   it('防重入：确认进行中连续点击只提交一次', async () => {

@@ -1,26 +1,15 @@
 /**
- * v53/T03 · 行移除手势与 eligibility 纯函数边界（§9）。
+ * v53/T03 · 行移除手势阈值边界（§9）。
+ * 【v61 收尾】canRemoveModByRow 兼容壳（左滑移除产品线已下线、生产零引用）随死文件删除；
+ * 此处只保留 useFMGesture 的有效手势阈值测试与 6 键冻结断言。
  * 【v58/Q1】minDeltaX 随右滑删除，常量由 7 键变 6 键；其余逐字冻结。
  * 【v58/问题12】isRowRemoveSwipe 防误开逻辑仍在工作，全部用例保留。
  */
 import { describe, expect, it } from 'vitest';
 import { FM_GESTURE, isRowRemoveSwipe, type TouchPoint } from '../src/hooks/useFMGesture';
-import { canRemoveModByRow } from '../src/utils/fmRowRemove';
-import type { VirtualNode } from '../src/types/workspace';
 
 const start: TouchPoint = { x: 100, y: 200, t: 1000 };
 const end = (x: number, y = 200, t = 1400): TouchPoint => ({ x, y, t });
-
-function dir(overrides: Partial<VirtualNode> = {}): VirtualNode {
-  return {
-    ref: { modId: 'm1', nodeId: 'd1' },
-    name: 'Docs',
-    kind: 'dir',
-    isMountPoint: false,
-    size: 0,
-    ...overrides,
-  };
-}
 
 describe('v53/T03 · isRowRemoveSwipe 阈值边界', () => {
   it('① 起手 x=30 false / x=31 true', () => {
@@ -60,16 +49,5 @@ describe('v53/T03 · isRowRemoveSwipe 阈值边界', () => {
     expect(FM_GESTURE.longPressMoveTolerance).toBe(10);
     expect(FM_GESTURE.rowRemoveMinDeltaX).toBe(64);
     expect(Object.keys(FM_GESTURE)).toHaveLength(6);
-  });
-});
-
-describe('v53/T03 · canRemoveModByRow 白名单', () => {
-  it('⑥ 真实目录与挂载点 true；文件 / 合成 / __archive__ / 空 modId false', () => {
-    expect(canRemoveModByRow(dir())).toBe(true);
-    expect(canRemoveModByRow(dir({ isMountPoint: true }))).toBe(true);
-    expect(canRemoveModByRow(dir({ kind: 'file' }))).toBe(false);
-    expect(canRemoveModByRow(dir({ isSynthetic: true }))).toBe(false);
-    expect(canRemoveModByRow(dir({ ref: { modId: '__archive__', nodeId: 'a/b' } }))).toBe(false);
-    expect(canRemoveModByRow(dir({ ref: { modId: '', nodeId: null } }))).toBe(false);
   });
 });

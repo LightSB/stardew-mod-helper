@@ -4,8 +4,7 @@
  * 绝不读取搜索态第一套 selectedPackIds。
  * - nodeId === null 且 mod 真实存在 → 整包删除（wholeModIds）。
  * - nodeId !== null 且 fsTree.findNode 命中 → 节点删除（nodeRefs）。
- * - 合成归档目录 → 【v58】经 resolveArchiveNodeRefs 展开为其 archivePath 前缀下、
- *   横跨所有 mod 的真实 FSTreeNode ref（祖先抑制 + 去重）；展开为空才 skipped。
+ * - 合成归档目录（历史会话残留）→ 【v61/T03】一律 skipped，不再跨模组展开；
  * - 解析失败 / 源已不存在 → skipped。
  * 【v58/Q7】clearedKeys 记录本次真正可删的原始勾选 key；删除成功后只清这些，
  * skipped 项保留（修复"连跳过未删的一起清掉"问题）。
@@ -15,11 +14,11 @@
  * 纯函数：不改入参、不读 Blob 字节、不碰任何勾选状态。
  */
 import type { LocalMod, NodeRef } from '../types/workspace';
-import type { ArchiveIndex } from './archiveTree';
-import { isArchiveRef } from './archiveTree';
-import { resolveArchiveOpRefs } from './archiveOpScope';
 import { findNode } from './fsTree';
 import { parseRefKey } from './virtualFS';
+
+/** 【v61/T03】历史归档哨兵仅用于识别失效勾选，不再参与任何展开/写入。 */
+const LEGACY_ARCHIVE_MOD_ID = '__archive__';
 
 /** classifyDeleteTargets 的分类结果。 */
 export interface DeleteClassification {
@@ -43,7 +42,7 @@ export interface DeleteClassification {
 export function classifyDeleteTargets(
   keys: string[],
   mods: LocalMod[],
-  archiveIndex?: ArchiveIndex | null,
+  _archiveIndex?: unknown,
   allowedKeys?: ReadonlySet<string>,
 ): DeleteClassification {
   const nodeRefs: NodeRef[] = [];
@@ -104,27 +103,10 @@ export function classifyDeleteTargets(
       skippedDetails.push('无法识别的勾选项目');
       continue;
     }
-    if (isArchiveRef(ref)) {
-      // 【v58/T02】合成目录展开为跨 mod 的真实 ref；【v60】展开后先按当前 fileTree 校验，
-      // 全失效时给出可读原因，不再只靠统一 skipped 计数糊弄用户。
-      const resolved = resolveArchiveOpRefs(archiveIndex, safeMods, ref);
-      if (resolved.invalid) {
-        skipped += 1;
-        skippedDetails.push(resolved.reason);
-        continue;
-      }
-      let anyValid = false;
-      for (const realRef of resolved.refs) {
-        if (pushNodeRef(realRef)) {
-          anyValid = true;
-        }
-      }
-      if (anyValid) {
-        pushClearedKey(key);
-      } else {
-        skipped += 1;
-        skippedDetails.push('该目录内容已失效（可能已被移动或删除）');
-      }
+    if (ref.modId === LEGACY_ARCHIVE_MOD_ID) {
+      // 【v61/T03】归档投影已下线：历史合成 ref 无法映射到真实节点，按失效项跳过。
+      skipped += 1;
+      skippedDetails.push('归档目录已失效（已下线），请重新打开目录勾选真实文件');
       continue;
     }
     if (ref.nodeId === null) {
@@ -144,7 +126,7 @@ export function classifyDeleteTargets(
       pushClearedKey(key);
     } else {
       skipped += 1;
-      skippedDetails.push(resolveArchiveOpRefs(archiveIndex, safeMods, ref).reason);
+      skippedDetails.push('文件或文件夹已失效（可能已被移动或删除）');
     }
   }
   // 【v60】只有真的出现 skipped 时才带详情字段，保持旧调用方 toEqual 的形状零变化。

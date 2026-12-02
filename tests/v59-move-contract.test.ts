@@ -1,16 +1,15 @@
 /**
- * 【v59/T01】移动目标层级树纯函数契约：
- * 根层并列 / 只列当前层 / 归档真实与合成 ref / cursor→target / 面包屑 / 自环 / 过滤纪律。
+ * 【v61/T05 迁移】移动目标层级树纯函数契约（单一真实树）：
+ * 根层=全部挂载点（无归档根）/ 只列当前层 / 真实 ref（navRef===ref）/ cursor→target /
+ * 面包屑 / 自环 blocked / 过滤纪律 / 实体化父链成为可点真实节点。
  */
 import { describe, expect, it } from 'vitest';
 import type { FSTreeNode, LocalMod, NodeRef } from '../src/types/workspace';
-import { archiveRef, buildArchiveIndex, isArchiveRef } from '../src/utils/archiveTree';
+import { materializeSourcePath } from '../src/utils/sourcePathMaterialize';
 import {
-  archiveSegmentsOf,
   cursorDisplayName,
   cursorNames,
   cursorTarget,
-  isArchiveRootRef,
   jumpMoveCursor,
   listMoveChildren,
   listMoveRootEntries,
@@ -38,24 +37,23 @@ function makeMod(id: string, fileTree: FSTreeNode[], sourcePath = ''): LocalMod 
 const mods: LocalMod[] = [
   makeMod('m1', [
     dir('d-assets', 'assets', [dir('d-deep', 'deep', [file('f-a', 'a.txt')])]),
-    dir('d-junk', '__MACOSX'),
+    dir('d-mac', '__MACOSX'),
     dir('d-dot', '._hidden'),
     dir('d-ds', '.DS_Store'),
     dir('d-thumbs', 'Thumbs.db'),
     file('f-root', 'manifest.json'),
   ], 'CP/AutoDoor/'),
-  makeMod('m2', [dir('d-config', 'config', [file('f-c', 'c.json')])], 'CP/Content/'),
+  makeMod('m2', [dir('d-config', 'config', [file('f-c', 'c.json')])]),
 ];
 
 const mountCursor: MoveCursor = { kind: 'mount', path: [{ modId: 'm1', nodeId: null }] };
-const archiveCursor: MoveCursor = { kind: 'archive', path: 'CP', targetRef: archiveRef('CP') };
 
-describe('v59/T01-A · 根层并列与当前层枚举', () => {
-  it('根层 = 归档根 + 全部挂载点，归档根恒为第一项', () => {
+describe('v61/T05-A · 根层并列与当前层枚举', () => {
+  it('根层 = 全部真实挂载点，无归档根 / 合成目录', () => {
     const entries = listMoveRootEntries(mods);
-    expect(entries[0]).toMatchObject({ name: '归档根（合并视图）', isSynthetic: true });
-    expect(isArchiveRef(entries[0].ref)).toBe(true);
-    expect(entries.slice(1).map((entry) => entry.name)).toEqual(['m1', 'm2']);
+    expect(entries.map((entry) => entry.name)).toEqual(['m1', 'm2']);
+    expect(entries.every((entry) => entry.ref.nodeId === null)).toBe(true);
+    expect(entries.every((entry) => entry.navRef === entry.ref)).toBe(true);
   });
 
   it('挂载点层只列当前层：有 assets 但无孙层 deep，且文件不入列', () => {
@@ -84,72 +82,58 @@ describe('v59/T01-A · 根层并列与当前层枚举', () => {
   it('根层不可确认；面包屑回退任一级', () => {
     expect(cursorTarget({ kind: 'root' })).toBeNull();
     const assets = listMoveChildren(mods, mountCursor).find((entry) => entry.name === 'assets')!;
-    const deepCursor = pushMoveCursor(pushMoveCursor(mountCursor, assets),
-      listMoveChildren(mods, pushMoveCursor(mountCursor, assets))[0]);
+    const assetsCursor = pushMoveCursor(mountCursor, assets);
+    const deepCursor = pushMoveCursor(assetsCursor, listMoveChildren(mods, assetsCursor)[0]);
     expect(cursorNames(deepCursor, mods)).toEqual(['m1', 'assets', 'deep']);
     expect(jumpMoveCursor(deepCursor, 0)).toEqual({ kind: 'mount', path: [{ modId: 'm1', nodeId: null }] });
     expect(jumpMoveCursor(deepCursor, -1)).toEqual({ kind: 'root' });
   });
 });
 
-describe('v59/T01-B · 归档层级与真实/合成 ref', () => {
-  const index = buildArchiveIndex(mods);
-  const rootCursor: MoveCursor = { kind: 'archive', path: '', targetRef: archiveRef('') };
+describe('v61/T05-B · 实体化父链成为真实可移节点', () => {
+  const materialized = mods.map((mod) => materializeSourcePath(mod));
 
-  it('归档根下钻只列 CP 合成层，targetRef 为归档根哨兵', () => {
-    const entries = listMoveChildren(mods, rootCursor, index);
-    expect(entries.map((entry) => entry.name)).toContain('CP');
-    expect(entries.every((entry) => entry.isSynthetic)).toBe(true);
-    expect(cursorTarget(rootCursor)).toEqual(archiveRef(''));
-    expect(isArchiveRootRef(cursorTarget(rootCursor))).toBe(true);
-  });
+  it('sourcePath 前缀实体化为真实目录，ref 为真实 modId::nodeId', () => {
+    const cp = listMoveChildren(materialized, mountCursor).find((entry) => entry.name === 'CP')!;
+    expect(cp.ref.modId).toBe('m1');
+    expect(typeof cp.ref.nodeId).toBe('string');
+    expect(cp.ref.nodeId).not.toBeNull();
+    expect(cp.navRef).toEqual(cp.ref);
 
-  it('真实目录用真实 ref 写入，sourcePath 投影的合成目录用 archiveRef', () => {
-    const cpCursor = pushMoveCursor(rootCursor,
-      listMoveChildren(mods, rootCursor, index).find((entry) => entry.name === 'CP')!);
-    const entries = listMoveChildren(mods, cpCursor, index);
-    // sourcePath 前缀层（CP/AutoDoor、CP/Content）是合成投影，无对应 FSTreeNode。
-    const autoDoor = entries.find((entry) => entry.name === 'AutoDoor')!;
-    expect(autoDoor.isSynthetic).toBe(true);
-    expect(isArchiveRef(autoDoor.ref)).toBe(true);
-    expect(isArchiveRef(autoDoor.navRef)).toBe(true);
-    const content = entries.find((entry) => entry.name === 'Content')!;
-    expect(isArchiveRef(content.ref)).toBe(true);
+    const cpCursor = pushMoveCursor(mountCursor, cp);
+    const autoDoor = listMoveChildren(materialized, cpCursor).find((entry) => entry.name === 'AutoDoor')!;
+    expect(autoDoor.ref.modId).toBe('m1');
+    expect(typeof autoDoor.ref.nodeId).toBe('string');
 
-    // 进入 AutoDoor 后 assets 是真实目录：写入用真实 ref，下钻仍走归档段。
-    const autoDoorCursor = pushMoveCursor(cpCursor, autoDoor);
-    const assets = listMoveChildren(mods, autoDoorCursor, index).find((entry) => entry.name === 'assets')!;
-    expect(assets.isSynthetic).toBe(false);
+    const autoCursor = pushMoveCursor(cpCursor, autoDoor);
+    const assets = listMoveChildren(materialized, autoCursor).find((entry) => entry.name === 'assets')!;
     expect(assets.ref).toEqual({ modId: 'm1', nodeId: 'd-assets' });
-    expect(isArchiveRef(assets.navRef)).toBe(true);
-    const next = pushMoveCursor(autoDoorCursor, assets);
-    // 【Q2】归档视图真实目录确认时用真实 ref 提交
-    expect(cursorTarget(next)).toEqual(assets.ref);
-    expect(cursorNames(next, mods)).toEqual(['归档根（合并视图）', 'CP', 'AutoDoor', 'assets']);
-    expect(archiveSegmentsOf('CP/AutoDoor/x')).toEqual(['CP', 'CP/AutoDoor', 'CP/AutoDoor/x']);
+    expect(cursorTarget(pushMoveCursor(autoCursor, assets))).toEqual(assets.ref);
+    expect(cursorNames(autoCursor, materialized)).toEqual(['m1', 'CP', 'AutoDoor']);
   });
 
-  it('归档面包屑可回退到归档根与中间级', () => {
-    expect(jumpMoveCursor(archiveCursor, 0)).toEqual({ kind: 'archive', path: '', targetRef: archiveRef('') });
-    expect(jumpMoveCursor(archiveCursor, -1)).toEqual({ kind: 'root' });
-    expect(jumpMoveCursor(archiveCursor, 1, index)).toEqual(archiveCursor);
+  it('面包屑回退到挂载点与根层', () => {
+    const cp = listMoveChildren(materialized, mountCursor).find((entry) => entry.name === 'CP')!;
+    const cpCursor = pushMoveCursor(mountCursor, cp);
+    expect(jumpMoveCursor(cpCursor, 0)).toEqual({ kind: 'mount', path: [{ modId: 'm1', nodeId: null }] });
+    expect(jumpMoveCursor(cpCursor, -1)).toEqual({ kind: 'root' });
   });
 });
 
-describe('v59/T01-C · 自环标记与 ref 唯一来源', () => {
+describe('v61/T05-C · 自环标记与 ref 唯一来源', () => {
   it('源为 assets 时，assets 行 blocked、兄弟 config 不 blocked', () => {
     const sources: NodeRef[] = [{ modId: 'm1', nodeId: 'd-assets' }];
-    const rows = listMoveChildren(mods, mountCursor, null, sources);
+    const rows = listMoveChildren(mods, mountCursor, undefined, sources);
     expect(rows.find((entry) => entry.name === 'assets')?.blocked).toBe(true);
     expect(rows.find((entry) => entry.name === 'Thumbs.db')?.blocked).toBe(false);
     const otherMods: MoveCursor = { kind: 'mount', path: [{ modId: 'm2', nodeId: null }] };
-    expect(listMoveChildren(mods, otherMods, null, sources).every((entry) => !entry.blocked)).toBe(true);
+    expect(listMoveChildren(mods, otherMods, undefined, sources).every((entry) => !entry.blocked)).toBe(true);
   });
 
   it('key 仍由 refToKey 唯一产生，@root 仅 key 串', () => {
-    const entry = listMoveRootEntries(mods)[1];
+    const entry = listMoveRootEntries(mods)[0];
     expect(refToKey(entry.ref)).toBe('m1::@root');
-    expect(refToKey(archiveRef('CP'))).toBe('__archive__::CP');
+    expect(refToKey({ modId: 'm1', nodeId: 'd-assets' })).toBe('m1::d-assets');
     expect(cursorDisplayName(mountCursor, mods)).toBe('m1');
   });
 });

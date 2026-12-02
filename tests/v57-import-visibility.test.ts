@@ -1,17 +1,11 @@
 /**
- * 【v57/BugFix】复现：导入压缩包后提示成功，但归档树 / 挂载点视图里看不到内容。
- *
- * 本文件是「先复现再修复」的探针：构造刚导入的 LocalMod（带 sourcePath + fileTree），
- * 断言根节点在两套视图里都可见。任一条失败即定位到过滤环节。
+ * 【v57/BugFix】导入可见性回归。
+ * v61 归档投影视图已下线：原「归档树根可见」用例随归档投影一起删除
+ * （真实树/挂载点可见性已由 v61-filza-visibility、v61-qa-dom-visibility 覆盖）。
+ * 本文件只保留仍有效的「系统垃圾过滤口径」与「挂载点视图可见」断言。
  */
 import { describe, expect, it } from 'vitest';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
-import {
-  archivePathOfNode,
-  buildArchiveIndex,
-  deriveSourcePath,
-  listArchiveChildren,
-} from '../src/utils/archiveTree';
 import { buildFolderTree } from '../src/utils/folderTree';
 import { isSystemEntry } from '../src/utils/systemEntry';
 import { listVirtualChildren } from '../src/utils/virtualFS';
@@ -61,91 +55,8 @@ function names(nodes: Array<{ name: string }>): string[] {
   return nodes.map((node) => node.name);
 }
 
-/** 归档根可见项（与 FileManagerPage.children 根态同源）。 */
-function archiveRootNames(mods: LocalMod[]): string[] {
-  return names(listArchiveChildren(buildArchiveIndex(mods), []));
-}
-
-describe('v57/BugFix · 刚导入的模组在归档树根可见', () => {
-  it.each([
-    ['Mods/MyMod/', 'Mods'],
-    ['前置/Mods/MyMod/', '前置'],
-    ['前置/MyMod/', '前置'],
-    ['__root__/MyMod/', 'MyMod'],
-    ['MyMod/', 'MyMod'],
-    ['__root__/', 'manifest.json'],
-  ])('sourcePath=%s 时根节点应包含 %s', (sourcePath, expectedRoot) => {
-    const mod = makeMod('my-mod', { name: 'MyMod', rootFolder: 'MyMod', sourcePath });
-    expect(deriveSourcePath(mod)).toBe(
-      sourcePath === '__root__/' ? '' : sourcePath.replace(/^__root__\//, '').replace(/\/$/, ''),
-    );
-    expect(archiveRootNames([mod])).toContain(expectedRoot);
-  });
-
-  it('真实 manifest 模组（前置嵌套）逐级可见', () => {
-    const mod = makeMod('manifest-mod', {
-      name: 'SomeMod',
-      rootFolder: 'SomeMod',
-      groupPath: '前置',
-      sourcePath: '前置/SomeMod/',
-    });
-    const index = buildArchiveIndex([mod]);
-    expect(names(index.roots)).toEqual(['前置']);
-    expect(names(listArchiveChildren(index, ['前置']))).toEqual(['SomeMod']);
-    expect(names(listArchiveChildren(index, ['前置', 'SomeMod']))).toContain('manifest.json');
-    expect(archivePathOfNode(mod, 'f-a.txt')).toBe('前置/SomeMod/content/a.txt');
-  });
-
-  it('普通文件夹 / 散文件虚拟文件夹导入后可见', () => {
-    const plain = makeMod('plain', {
-      name: 'MyFolder',
-      rootFolder: 'MyFolder',
-      sourcePath: 'Mods/MyFolder/',
-      isPlainFolder: true,
-      displayName: 'MyFolder',
-      fileTree: [file('readme.txt')],
-    });
-    const loose = makeMod('loose', {
-      name: 'archive.zip',
-      rootFolder: 'archive.zip',
-      sourcePath: '__root__/',
-      isPlainFolder: true,
-      displayName: 'archive.zip',
-      fileTree: [file('loose.txt')],
-    });
-    expect(archiveRootNames([plain])).toEqual(['Mods']);
-    expect(archiveRootNames([loose])).toEqual(['loose.txt']);
-  });
-
-  it('fileCount=0 但 fileTree 有文件的模组不应被树过滤', () => {
-    const mod = makeMod('zero-count', {
-      rootFolder: 'Zero',
-      sourcePath: 'Mods/Zero/',
-      fileCount: 0,
-    });
-    expect(archiveRootNames([mod])).toEqual(['Mods']);
-    expect(names(listArchiveChildren(buildArchiveIndex([mod]), ['Mods', 'Zero']))).toContain('manifest.json');
-  });
-
-  it('系统垃圾三件套仍过滤，Thumbs.db 与正常目录保留', () => {
-    const mod = makeMod('junk', {
-      rootFolder: 'Root',
-      sourcePath: 'Root/',
-      fileTree: [
-        file('manifest.json'),
-        file('Thumbs.db'),
-        file('._side.txt'),
-        file('.DS_Store'),
-        dir('__MACOSX', [file('junk')]),
-        dir('docs', [file('keep.txt')]),
-      ],
-    });
-    const index = buildArchiveIndex([mod]);
-    const paths = Array.from(index.byPath.keys()).sort();
-    expect(paths).toEqual(['Root', 'Root/Thumbs.db', 'Root/docs', 'Root/docs/keep.txt', 'Root/manifest.json']);
-  });
-
-  it('isSystemEntry 口径不误判正常目录名', () => {
+describe('v57/BugFix · 系统垃圾过滤口径（保留有效断言）', () => {
+  it('isSystemEntry 口径不误判正常目录名，Thumbs.db 保留', () => {
     for (const name of ['MyMod', 'Thumbs.db', '前置', 'Mods', '_MyMod', 'my._mod', '.DS_Store2', '__MACOSX2']) {
       expect(isSystemEntry(name)).toBe(false);
     }

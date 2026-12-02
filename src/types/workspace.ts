@@ -157,8 +157,15 @@ export interface LocalMod {
   isPlainFolder?: boolean;
   /** 【v44】展示名：真实模组=manifest.Name；普通文件夹=文件夹名 / zip 文件名。 */
   displayName?: string;
-  /** 【v44】包内根路径，如 'Mods/Foo/'；散文件虚拟文件夹固定 '__root__/'。 */
+  /** 【v44】包内根路径，如 'Mods/Foo/'；散文件虚拟文件夹固定 '__root__/'。
+   * 【v61】保留为纯元数据（搜索/去重/老代码兜底），**不得**再作为视图或写入地址来源。 */
   sourcePath?: string;
+  /**
+   * 【v61/T01】sourcePath 父链已实体化为真实 FSTreeNode 的幂等标记。
+   * 缺省/false=老数据（读取层迁移）；true=fileTree 已含真实父链，跳过迁移。
+   * 持久化格式不变；清掉该标记即可回退，数据无损。
+   */
+  sourcePathMaterialized?: boolean;
 }
 
 /**
@@ -341,8 +348,8 @@ export interface FolderTreeUiState {
 
 /**
  * 【v45】节点引用；nodeId === null 表示挂载点（mod 根），modId 不写入 FSTreeNode。
- * 【v51】唯一哨兵：modId === '__archive__' 表示合成归档目录，此时 nodeId 为归档路径（非 FSTreeNode id）。
- * 真实节点一律用真实 modId / nodeId；parseRefKey 已能原样往返，无需新增第二种哨兵。
+ * 【v61】所有 FM 操作只接受真实 NodeRef（modId::nodeId）；历史 `__archive__` 哨兵
+ * 仅作为旧会话数据的解析兼容保留，生产代码不再生成、不再写入。
  */
 export interface NodeRef {
   modId: string;

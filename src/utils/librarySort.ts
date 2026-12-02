@@ -2,11 +2,11 @@
  * 【v23 / v52】本地库四态排序：名称 → 状态 → 文件夹 → Nexus ID → 名称。
  * 纯函数，零副作用；所有标签与轮换顺序的唯一来源。
  * 【v52/T01】虚拟视图节点支持渲染派生排序键；旧夹具缺键一律回退名称排序。
+ * 【v61/T04】归档投影分支下线：第三/四参仅为旧签名兼容保留，不再参与计算。
  */
 import type { LocalMod, SortMode, VirtualNode } from '../types/workspace';
 import { formatModFullPath } from './format';
 import type { FolderTreeNode } from './folderTree';
-import { collectSubtreeModIds, type ArchiveIndex } from './archiveTree';
 
 /** 轮换顺序唯一来源。 */
 export const SORT_MODES: readonly SortMode[] = ['name', 'status', 'folder', 'modId'] as const;
@@ -220,16 +220,16 @@ function compatFolderPath(node: VirtualNode, modById: Map<string, LocalMod>): st
 }
 
 /**
- * 【v52/T01】给虚拟视图节点附加三个排序键，返回浅拷贝新数组。
- * 纯函数：不修改入参数组 / 节点 / mods / index，不写 state、不进持久化。
- * 归档视图子树模组来自 collectSubtreeModIds；compat 视图来自 node.mod / ref.modId。
- * 旧夹具若直接把无键节点交给比较器，比较器自动回退名称排序。
+ * 【v52/T01 / v61/T04】给真实树虚拟节点附加三个排序键，返回浅拷贝新数组。
+ * 第三/四参为旧签名兼容占位（归档投影已下线），一律不再读取；
+ * 子树模组来源统一走 node.mod / ref.modId，旧 `__archive__` ref 自然落空。
+ * 纯函数：不修改入参数组 / 节点 / mods，不写 state、不进持久化。
  */
 export function decorateVirtualNodesForSort(
   nodes: VirtualNode[],
   mods: LocalMod[],
-  index: ArchiveIndex | null,
-  archiveView: boolean,
+  _index: unknown = null,
+  _archiveView = false,
 ): VirtualNode[] {
   const list = Array.isArray(nodes) ? nodes : [];
   const modList = Array.isArray(mods) ? mods : [];
@@ -241,19 +241,7 @@ export function decorateVirtualNodesForSort(
   }
 
   return list.map((node): VirtualNode => {
-    let subtreeIds: string[];
-    if (archiveView && index) {
-      const archiveNode = typeof node?.archivePath === 'string'
-        ? index.byPath.get(node.archivePath) ?? null
-        : null;
-      subtreeIds = archiveNode ? collectSubtreeModIds(index, archiveNode) : [];
-      if (subtreeIds.length === 0 && typeof node?.ref?.modId === 'string' && node.ref.modId !== '__archive__') {
-        subtreeIds = [node.ref.modId];
-      }
-    } else {
-      subtreeIds = compatSubtreeModIds(node, modById);
-    }
-
+    const subtreeIds = compatSubtreeModIds(node, modById);
     const subtreeMods: LocalMod[] = [];
     for (const id of subtreeIds) {
       const mod = modById.get(id);
@@ -270,9 +258,7 @@ export function decorateVirtualNodesForSort(
         }
       }
     }
-    const folderPath = archiveView
-      ? (typeof node?.archivePath === 'string' ? node.archivePath : (node?.name ?? ''))
-      : compatFolderPath(node, modById);
+    const folderPath = compatFolderPath(node, modById);
 
     return {
       ...node,

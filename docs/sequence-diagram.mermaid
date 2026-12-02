@@ -1,94 +1,77 @@
 sequenceDiagram
     autonumber
     actor U as 用户
-    participant MP as main.tsx / useAppState
-    participant FP as FileManagerPage
-    participant MT as MoveTargetTree
-    participant UT as moveTargetTree (pure)
-    participant AC as archiveTree
-    participant VF as virtualFS
-    participant ST as useAppState actions
-    participant FS as fsTree
-    participant DB as dbService / IndexedDB
-    participant RD as workspaceReducer
+    participant App as main / useAppState
+    participant DB as dbService
+    participant SM as sourcePathMaterialize
+    participant FM as FileManagerPage
+    participant VF as virtualFS / fsTree
+    participant ZS as zipService
 
-    Note over U,RD: ===== 启动路径（P0-3 / P1-1）=====
-    U->>MP: 打开 PWA（主屏）
-    MP->>DB: hydrateLibrary → loadAllMods (cursor 或 getAll)
-    DB-->>MP: LocalMod[]
-    MP->>RD: HYDRATE_LIBRARY（单次 dispatch）
-    RD-->>FP: state.localMods 更新
-    FP->>FP: modById / children(挂载点) / buildFolderTree
-    Note right of FP: 已删除 collectMoveTargets 全库遍历<br/>archiveIndex 仅 archiveView 构建<br/>validateSilent 延后 (P1)
-    FP-->>U: 首屏挂载点列表
-
-    Note over U,RD: ===== 打开移动目标选择器（层级、按需展开）=====
-    U->>FP: 勾选节点 → 底栏「移动」
-    FP->>VF: resolveArchiveNodeRefs(archiveIndex, refs)
-    VF-->>FP: expanded NodeRef[]（合成已展开为真实 ref）
-    FP->>MT: 渲染 Portal（sources=expanded, getMoveArchiveIndex）
-    MT->>UT: listMoveRootEntries(mods)
-    UT->>VF: listVirtualChildren([], mods) → 挂载点
-    UT-->>MT: [归档根, ...挂载点]（只当前层）
-    MT-->>U: 顶层列表（~10~50 行，非全库拍平）
-
-    U->>MT: 点「assets」进入
-    MT->>UT: listMoveChildren(mods, cursor=mount, archiveIndex)
-    UT->>VF: listVirtualChildren(path, mods) → 当前层子目录
-    UT->>VF: isInSubtree(each, sources) → blocked 标记
-    UT-->>MT: 当前层 MoveTargetEntry[]
-    MT-->>U: 子层列表 + 面包屑「全部文件 / 模组 / assets」
-
-    opt 用户进入「归档根」（惰性）
-        U->>MT: 点「归档根（合并视图）」
-        MT->>FP: getMoveArchiveIndex()
-        alt archiveView 已构建
-            FP-->>MT: 复用页面 archiveIndex（零构建）
-        else 首次需要
-            FP->>AC: buildArchiveIndex(mods)（仅此一次）
-            AC-->>FP: ArchiveIndex
-            FP-->>MT: ArchiveIndex
-        end
-        MT->>UT: listMoveChildren(mods, cursor=archive, index)
-        UT->>AC: listArchiveChildren(index, [path])
-        AC-->>UT: ArchiveNode[]（真实 ref / 合成 archiveRef）
-        UT-->>MT: 合成目录与真实目录分层显示
+    %% ===== 启动迁移 =====
+    rect rgb(235,245,255)
+    Note over App,SM: 启动：一次性实体化迁移（幂等）
+    App->>DB: loadAllMods()（游标化逐条 normalize）
+    DB->>SM: materializeSourcePath(mod)（每条）
+    SM->>SM: deriveSourcePath 拆段 → 包真实父链
+    SM-->>DB: LocalMod(fileTree 已含父链, sourcePathMaterialized=true)
+    DB-->>App: LocalMod[]
+    App->>App: HYDRATE_LIBRARY（单次 dispatch，半库不可见）
     end
 
-    Note over U,RD: ===== 确认：单事务批量移动（根治 N 次重建/事务/dispatch）=====
-    U->>MT: 点「移动到当前文件夹」
-    MT->>MT: movingRef 锁 + isMoving 禁用（防多点重启）
-    MT->>UT: cursorTarget(cursor) → target NodeRef
-    UT-->>MT: target（挂载点 / 真实 ref / archiveRef）<br/>archive 游标携带最后进入项的真实 ref
-    MT->>VF: isInSubtree(any source, target, mods)
-    alt 命中自环
-        VF-->>MT: true
-        MT-->>U: 禁用确认 + 既有提示「不能将文件夹移动到自身或其子目录中」
-    else 合法
-        VF-->>MT: false
-        alt sources.length === 1
-            MT->>ST: fmMove(source, target, archiveIndex)
-            Note right of ST: 加可选第三参，跳过重复 buildArchiveIndex
-        else sources.length > 1
-            MT->>ST: fmMoveBatch(sources, target, archiveIndex only if isArchiveRef(target))
-            ST->>VF: isInSubtree（原始 ref 自环判定）
-            ST->>AC: resolveArchiveWriteTarget(index, mods, target)（仅一次）
-            AC-->>ST: ArchiveWriteTarget（承载 mod + ensureDirs）
-            loop 每个 source（内存工作副本 working Map）
-                ST->>FS: findNode / deleteNode / insertNode / computeStats
-                FS-->>ST: 变更后树（working mod）
-            end
-            ST->>DB: saveMods(changed)（单事务，一次结构化克隆）
-            DB-->>ST: ok / reject
-            alt 落库失败
-                ST-->>MT: {ok:false, reason:SAVE_FAILED}（零 dispatch，UI 保持旧态）
-            else 落库成功
-                ST->>RD: REPLACE_LOCAL_MODS(changed) + CLEAR_FM_SELECTION（各一次）
-                ST->>DB: 整包源则 deleteMod（两阶段）
-                ST-->>MT: {ok:true, count:N, succeeded, failed}
-            end
-        end
-        MT->>FP: onMovePicked(result)
-        FP-->>U: toast「已移动 N 项」/ 失败逐条 message（文案逐字不变）
-        MT->>MT: 关闭 Portal → 卸载 + 清空惰性 archiveIndex ref
+    %% ===== 浏览真实树 =====
+    rect rgb(240,255,240)
+    Note over U,VF: 浏览单一真实树（无合成目录）
+    U->>FM: 进入文件管理器 / 下钻目录
+    FM->>VF: listVirtualChildren(path, mods)（真实 fileTree）
+    VF-->>FM: VirtualNode[]（父目录均为真实节点）
+    FM-->>U: 渲染：Mods/前置/功能/美化/…（可点可移可删）
+    end
+
+    %% ===== 移动文件夹：核心，移动后必可见 =====
+    rect rgb(255,248,230)
+    Note over U,DB: 移动（单源 / 批量）—— 全部真实节点操作
+    U->>FM: 勾选节点 → 移动 → 选目标真实目录
+    FM->>VF: isInSubtree(source, target) 自环守卫（真实路径判定）
+    FM->>App: fmMove / fmMoveBatch(source, target::nodeId)
+    App->>VF: deleteNode(源 tree, source.nodeId)
+    App->>VF: insertNode(目标 tree, target.nodeId, node)
+    App->>DB: saveMods(changed)（单事务，失败零 dispatch）
+    DB-->>App: ok
+    App->>App: REPLACE_LOCAL_MODS + CLEAR_FM_SELECTION
+    App-->>FM: {ok, count}
+    FM->>VF: listVirtualChildren(目标目录)（重渲染）
+    VF-->>FM: 目标目录下含被移动节点
+    FM-->>U: toast「已移动 X」+ 目标目录立即可见
+    end
+
+    %% ===== 删除 =====
+    rect rgb(255,235,235)
+    Note over U,DB: 删除（文件 / 文件夹 / 整包）
+    U->>FM: 勾选 → 删除
+    FM->>FM: classifyDeleteTargets（真实 ref，无合成展开）
+    FM->>App: fmDeleteSelected(targets)
+    App->>VF: deleteNode × N / deleteMod（整包）
+    App->>DB: saveMods + deleteMod（两阶段）
+    DB-->>App: ok
+    App->>App: REPLACE_LOCAL_MODS / REMOVE_LOCAL_MOD
+    App-->>FM: {ok, count}
+    FM-->>U: 目标消失，toast 文案不变
+    end
+
+    %% ===== 搜索零回归 =====
+    rect rgb(240,240,255)
+    Note over U,FM: 多关键词搜索（四函数零改动）
+    U->>FM: 输入「前置 美化 2400」
+    FM->>FM: matchesLibraryMod / findDeepNodeHits（口径不变）
+    FM-->>U: 命中集合 = 迁移前 ∪ 父链新增命中（只增不减）
+    end
+
+    %% ===== 打包所见即所得 =====
+    rect rgb(245,235,255)
+    Note over U,ZS: 打包（所见即所得，无 sourcePath 双重前缀）
+    U->>App: packSelected / 压缩勾选目录
+    App->>ZS: packTreeToZip(mods, cb, wrap=false)（以真实树顶层为路径）
+    ZS-->>App: Blob（zip 内路径 = 用户所见树）
+    App-->>U: 下载 Mods.zip / 当前目录名.zip
     end

@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 /**
- * 【v51/T02】真实 zip → parseModsZip（导入层零改动）→ buildArchiveIndex 端到端：
- * 垃圾零残留、正常文件零丢失、层级零重组，「前置」父链完整保留。
+ * 【v51/T02】真实 zip → parseModsZip：垃圾零残留、正常文件零丢失、前置父链字段正确。
+ * v61 归档投影已下线：buildArchiveIndex / collectArchiveFiles / listArchiveChildren 断言删除，
+ * 端到端垃圾过滤改为遍历真实 fileTree 验证。
  */
 import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
 import { parseModsZip } from '../src/services/zipService';
-import { buildArchiveIndex, collectArchiveFiles, listArchiveChildren } from '../src/utils/archiveTree';
 import { isSystemEntry } from '../src/utils/systemEntry';
+import type { FSTreeNode } from '../src/types/workspace';
 
 function manifest(): string {
   return JSON.stringify({
@@ -29,6 +30,20 @@ async function zipToFile(entries: Record<string, string>): Promise<File> {
   return new File([bytes as BlobPart], 'nested.zip', { type: 'application/zip' });
 }
 
+function collectNames(nodes: FSTreeNode[]): string[] {
+  const out: string[] = [];
+  const walk = (list: FSTreeNode[]): void => {
+    for (const node of list) {
+      out.push(node.name);
+      if (node.kind === 'dir') {
+        walk(Array.isArray(node.children) ? node.children : []);
+      }
+    }
+  };
+  walk(nodes);
+  return out;
+}
+
 describe('v51/T02 · 共享垃圾判定', () => {
   it('只过滤三件套，大小写敏感，Thumbs.db 保留', () => {
     expect(isSystemEntry('__MACOSX')).toBe(true);
@@ -44,7 +59,7 @@ describe('v51/T02 · 共享垃圾判定', () => {
 });
 
 describe('v51/T02 · 真实包前置嵌套端到端', () => {
-  it('拆解 → 归档树：层级逐字一致、垃圾全无、其他文件一个不少', async () => {
+  it('拆解 → 真实 fileTree：字段正确、垃圾全无、其他文件一个不少', async () => {
     const file = await zipToFile({
       '前置/SomeMod/manifest.json': manifest(),
       '前置/SomeMod/content/patch.json': '{}',
@@ -69,39 +84,13 @@ describe('v51/T02 · 真实包前置嵌套端到端', () => {
     const rootMod = outcome.mods.find((mod) => mod.sourcePath === '__root__/');
     expect(rootMod).toBeDefined();
 
-    const index = buildArchiveIndex(outcome.mods);
-    const rootNames = listArchiveChildren(index, []).map((node) => node.name);
-    expect(rootNames).toEqual(expect.arrayContaining(['前置', 'Thumbs.db', 'loose.txt']));
-    expect(rootNames).not.toContain('SomeMod');
-    expect(listArchiveChildren(index, ['前置']).map((node) => node.name).sort()).toEqual([
-      'SomeMod', 'readme.txt', '子目录',
-    ]);
-    const files = Array.from(index.byPath.keys())
-      .filter((path) => index.byPath.get(path)?.kind === 'file')
-      .sort();
-    expect(files).toEqual([
-      'Thumbs.db',
-      'loose.txt',
-      '前置/SomeMod/content/deep/a.txt',
-      '前置/SomeMod/content/patch.json',
-      '前置/SomeMod/manifest.json',
-      '前置/readme.txt',
-      '前置/子目录/readme.txt',
-    ]);
-    expect(files.some((path) => path.includes('__MACOSX'))).toBe(false);
-    expect(files.some((path) => path.includes('._junk'))).toBe(false);
-    expect(files.some((path) => path.includes('.DS_Store'))).toBe(false);
-
-    const compressed = collectArchiveFiles(outcome.mods, ['前置']).map((item) => item.path).sort();
-    expect(compressed).toEqual([
-      '前置/SomeMod/content/deep/a.txt',
-      '前置/SomeMod/content/patch.json',
-      '前置/SomeMod/manifest.json',
-      '前置/readme.txt',
-      '前置/子目录/readme.txt',
-    ]);
-    expect(compressed).not.toContain('loose.txt');
-    expect(compressed.some((path) => path.startsWith('SomeMod/'))).toBe(false);
-    expect(compressed.some((path) => path.includes('前置/前置/'))).toBe(false);
+    // 端到端垃圾过滤：遍历真实 fileTree，垃圾节点不存在、正常文件一个不少。
+    const names = outcome.mods.flatMap((mod) => collectNames(mod.fileTree));
+    for (const kept of ['manifest.json', 'patch.json', 'a.txt', 'readme.txt', 'Thumbs.db', 'loose.txt']) {
+      expect(names).toContain(kept);
+    }
+    for (const junk of ['__MACOSX', '._junk', '.DS_Store']) {
+      expect(names).not.toContain(junk);
+    }
   });
 });

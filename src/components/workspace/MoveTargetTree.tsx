@@ -1,19 +1,16 @@
 /**
- * 【v59/T03/P0】Filza 式移动目标选择器。
+ * 【v59/T03 · v61/T04】Filza 式移动目标选择器：单一真实树。
  *
- * 只渲染当前层（典型 10~50 行），彻底替代 v58 的全库拍平 <ul>。
- * 根层「归档根 + 挂载点」并列（Q1）；归档索引惰性构建，挂载点浏览零构建；
- * 底部固定确认 + 自环禁用 + movingRef/isMoving 双重防重入（点多次不再叠乘事务）。
+ * 只渲染当前层真实目录（典型 10~50 行），根层为全部挂载点；
+ * 归档根 / 合成目录 / 跨模组二次确认全部下线；终点即目标目录节点 ref，移动后必然可见。
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import Portal from '../ui/Portal';
 import type { LocalMod, NodeRef, SortMode } from '../../types/workspace';
-import { archiveRef, isArchiveRef, type ArchiveIndex } from '../../utils/archiveTree';
 import {
   cursorDisplayName,
   cursorNames,
   cursorTarget,
-  isArchiveRootRef,
   jumpMoveCursor,
   listMoveChildren,
   pushMoveCursor,
@@ -25,21 +22,17 @@ import Breadcrumb from './Breadcrumb';
 import { ChevronIcon, FolderIcon } from './FMIcons';
 
 const SELF_MESSAGE = '不能将文件夹移动到自身或其子目录中';
-/** Q3：归档根可移动（v58 能力不回退），但需二次确认，避免误把内容散落到各模组根。 */
-const ARCHIVE_ROOT_CONFIRM = '确定移动到归档根？系统会按各模组的原始目录写入对应文件夹。';
 
 export interface MoveTargetTreeProps {
-  /** 已展开的真实源 ref（合成目录由页面 resolveArchiveNodeRefs 展开）。 */
   sources: NodeRef[];
   mods: LocalMod[];
-  /** Q1：默认入口跟随当前 view——归档视图先展开归档根，否则先看到挂载点。 */
-  defaultArchive: boolean;
   sort: SortMode;
-  /** 归档索引惰性获取：页面 useRef 缓存，挂载点浏览路径永不调用。 */
-  getMoveArchiveIndex: () => ArchiveIndex | null;
   /** 页面负责单源/多源分流、toast 与关闭；组件只管选层与防重入。 */
-  onConfirm: (target: NodeRef, archiveIndex: ArchiveIndex | null) => Promise<void>;
+  onConfirm: (target: NodeRef, legacyIndex?: unknown) => Promise<void>;
   onCancel: () => void;
+  /** 【v61】旧归档索引 getter 仅为旧调用签名兼容保留，生产逻辑完全不读取。 */
+  defaultArchive?: boolean;
+  getMoveArchiveIndex?: () => unknown;
 }
 
 interface MoveTargetRowProps {
@@ -48,7 +41,7 @@ interface MoveTargetRowProps {
   onOpen: (entry: MoveTargetEntry) => void;
 }
 
-/** 行组件 memo：避免每次点击重渲整层（v48/v58 memo 纪律延续）。 */
+/** 行组件 memo：避免每次点击重渲整层。 */
 const MoveTargetRow = memo(function MoveTargetRow({
   entry,
   isMoving,
@@ -81,30 +74,23 @@ const MoveTargetRow = memo(function MoveTargetRow({
 export default function MoveTargetTree({
   sources,
   mods,
-  defaultArchive,
   sort,
-  getMoveArchiveIndex,
   onConfirm,
   onCancel,
 }: MoveTargetTreeProps): ReactElement {
-  const [cursor, setCursor] = useState<MoveCursor>(() => (defaultArchive
-    ? { kind: 'archive', path: '', targetRef: archiveRef('') }
-    : { kind: 'root' }));
-  const [archiveIndex, setArchiveIndex] = useState<ArchiveIndex | null>(
-    () => (defaultArchive ? getMoveArchiveIndex() : null),
-  );
+  const [cursor, setCursor] = useState<MoveCursor>({ kind: 'root' });
   const [isMoving, setIsMoving] = useState(false);
   const movingRef = useRef(false);
   const mountedRef = useRef(true);
 
-  // 关闭即卸载；卸载后不再 setState，归档索引引用由页面 closeMovePicker 一并清空。
+  // 关闭即卸载；卸载后不再 setState。
   useEffect(() => () => {
     mountedRef.current = false;
   }, []);
 
   const entries = useMemo(
-    () => listMoveChildren(mods, cursor, archiveIndex, sources, sort),
-    [mods, cursor, archiveIndex, sources, sort],
+    () => listMoveChildren(mods, cursor, null, sources, sort),
+    [mods, cursor, sources, sort],
   );
   const names = useMemo(() => cursorNames(cursor, mods), [cursor, mods]);
   const displayName = useMemo(() => cursorDisplayName(cursor, mods), [cursor, mods]);
@@ -115,32 +101,24 @@ export default function MoveTargetTree({
     if (movingRef.current) {
       return;
     }
-    const next = pushMoveCursor(cursor, entry);
-    if (next.kind === 'archive' && archiveIndex === null) {
-      // 首次进入归档根才构建；挂载点路径永不触发。
-      setArchiveIndex(getMoveArchiveIndex());
-    }
-    setCursor(next);
-  }, [cursor, archiveIndex, getMoveArchiveIndex]);
+    setCursor(pushMoveCursor(cursor, entry));
+  }, [cursor]);
 
   const handleJump = useCallback((index: number): void => {
     if (movingRef.current) {
       return;
     }
-    setCursor(jumpMoveCursor(cursor, index, archiveIndex));
-  }, [cursor, archiveIndex]);
+    setCursor(jumpMoveCursor(cursor, index));
+  }, [cursor]);
 
   const handleConfirm = useCallback(async (): Promise<void> => {
     if (movingRef.current || target === null || blocked) {
       return;
     }
-    if (isArchiveRootRef(target) && !window.confirm(ARCHIVE_ROOT_CONFIRM)) {
-      return;
-    }
     movingRef.current = true;
     setIsMoving(true);
     try {
-      await onConfirm(target, archiveIndex);
+      await onConfirm(target);
     } catch {
       // 失败提示由页面 action 层统一 toast，此处不重复。
     } finally {
@@ -149,10 +127,9 @@ export default function MoveTargetTree({
         setIsMoving(false);
       }
     }
-  }, [target, blocked, onConfirm, archiveIndex]);
+  }, [target, blocked, onConfirm]);
 
   const canConfirm = target !== null && !blocked && !isMoving;
-  const breadcrumbPath = cursor.kind === 'mount' ? cursor.path : [];
 
   return (
     <Portal>
@@ -171,7 +148,7 @@ export default function MoveTargetTree({
           </div>
           <div className="mt-2">
             <Breadcrumb
-              path={breadcrumbPath}
+              path={cursor.kind === 'mount' ? cursor.path : []}
               names={names}
               rootLabel="全部文件"
               onJump={handleJump}
@@ -183,7 +160,7 @@ export default function MoveTargetTree({
           <ul className="fm-node-list mt-3" aria-label="当前文件夹的子文件夹">
             {entries.map((entry) => (
               <MoveTargetRow
-                key={refToKey(entry.navRef)}
+                key={refToKey(entry.ref)}
                 entry={entry}
                 isMoving={isMoving}
                 onOpen={handleOpen}
@@ -211,9 +188,6 @@ export default function MoveTargetTree({
           )}
           {blocked && (
             <p className="mt-1 text-xs text-red-500" role="alert">{SELF_MESSAGE}</p>
-          )}
-          {target !== null && isArchiveRef(target) && isArchiveRootRef(target) && (
-            <p className="mt-1 text-[11px] text-[var(--app-muted)]">归档根将按各模组原始目录写入</p>
           )}
         </div>
       </div>

@@ -186,20 +186,12 @@ describe('v57 第2轮 QA · compat（无 sourcePath）视图分支零改', () =>
   });
 });
 
-describe('v57 第2轮 QA · 遗留点1（navigateUp 混合 path）安全性', () => {
-  it('[QA-遗留点1] 混合 path 下反复右滑返回不空列表、不误写老 mod 真实目录', async () => {
+describe('v61 QA · navigateUp 真实 path 安全性', () => {
+  it('真实 path 下反复右滑返回不空列表、不误写老 mod 真实目录', async () => {
     await mount([legacyMod()]);
     await click(present('进入文件夹 Legacy'));
     await click(present('进入文件夹 OldFolder'));
-    await importZip(await zipFile({
-      'Mods/MyMod/manifest.json': '{"Name":"MyMod","UniqueID":"my.mod","UpdateKeys":["Nexus:1"]}',
-      'Mods/MyMod/content/a.txt': 'A',
-    }));
-    // 归档下钻到 Mods/MyMod，构造 [真实 ref ×2, 归档段 ×2] 混合 path。
-    await click(present('进入文件夹 Mods'));
-    await click(present('进入文件夹 MyMod'));
-    present('文件夹行 content');
-    expect(captured.state!.fmNav.path.length).toBe(4);
+    expect(captured.state!.fmNav.path.length).toBe(2);
 
     // navigateUp 的实现等价：fmNavigate(path.slice(0, -1))。反复触发直到回根。
     for (let i = 0; i < 6; i += 1) {
@@ -207,11 +199,11 @@ describe('v57 第2轮 QA · 遗留点1（navigateUp 混合 path）安全性', ()
         const current = captured.state!.fmNav.path;
         captured.actions!.fmNavigate(current.slice(0, -1));
       });
-      // 归档视图下 archiveSegments 持续过滤，任何一级都不应出现「此文件夹为空」。
+      // 单一真实树：任何一级都不应出现「此文件夹为空」。
       absent('此文件夹为空');
     }
-    // 回到归档根后仍能看到归档顶层，老 mod 真实目录未被写入。
-    present('文件夹行 Mods');
+    // 回到根层后仍能看到挂载点，老 mod 真实目录未被写入。
+    present('文件夹行 Legacy');
     expect(legacyOldFolder()?.children?.some((node) => node.name === 'old.txt')).toBe(true);
     expect(legacyOldFolder()?.children?.length).toBe(1);
   });

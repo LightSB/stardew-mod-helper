@@ -116,11 +116,12 @@ describe('v59/T05-B · 首屏派生与防重入纪律（源码护栏）', () => 
     expect(page).toContain('fmMoveBatch(');
   });
 
-  it('非紧急派生用 useDeferredValue，但 archiveIndex 仍只随 archiveView 构建', () => {
+  it('非紧急派生用 useDeferredValue；v61 归档投影下线，页面不再构建 archiveIndex', () => {
     expect(page).toContain('useDeferredValue(mods)');
     expect(page).toContain('buildFolderTree(deferredMods)');
     expect(page).toContain('collectOutdatedModIds(deferredMods)');
-    expect(page).toContain('archiveView ? buildArchiveIndex(mods) : null');
+    expect(page).not.toContain('buildArchiveIndex');
+    expect(page).not.toContain('archiveView');
   });
 
   it('防重入锁与单事务接线保留；validateSilent 经 setTimeout 延后', () => {

@@ -17,14 +17,7 @@ import FileManagerPage from '../src/components/workspace/FileManagerPage';
 import { AppStoreProvider, useApp, type AppActions } from '../src/hooks/useAppState';
 import type { AppState } from '../src/types/domain';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
-import { archiveRef, buildArchiveIndex } from '../src/utils/archiveTree';
-import {
-  describeArchiveOpScope,
-  pruneStaleSelectionKeys,
-  resolveArchiveOpRefs,
-} from '../src/utils/archiveOpScope';
 import { classifyDeleteTargets } from '../src/utils/fmDeleteTargets';
-import { refToKey } from '../src/utils/virtualFS';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -124,68 +117,53 @@ afterEach(async () => {
 });
 
 describe('QA 独立复核 · v60/BugFix 方案有效性', () => {
-  it('[QA-P0] 跨导航后残留的旧勾选应自动清除（否则移动把当前不可见项卷入）', async () => {
+  it('[QA-P0] 导航到别的真实目录后，当前不可见的旧勾选应自动清除（否则移动误卷入）', async () => {
     const mods = [
-      makeMod('m1', { name: '功能模组', sourcePath: '功能/', fileTree: [dir('d-gn', '功能内容', [file('f-gn', 'a.txt')])] }),
-      makeMod('m2', { name: '美化模组', sourcePath: '美化/', fileTree: [dir('d-bt', '美化内容', [file('f-bt', 'b.txt')])] }),
+      makeMod('m1', { name: '功能模组', rootFolder: '功能模组', sourcePath: '功能/', fileTree: [dir('d-gn', '功能内容', [file('f-gn', 'a.txt')])] }),
+      makeMod('m2', { name: '美化模组', rootFolder: '美化模组', sourcePath: '美化/', fileTree: [dir('d-bt', '美化内容', [file('f-bt', 'b.txt')])] }),
     ];
     await mount(mods);
-    expect(captured.state!.fmNav.view).toBe('archive');
-    expect(byLabel('文件夹行 功能')).toBeTruthy();
-    expect(byLabel('文件夹行 美化')).toBeTruthy();
+    // 【v61/T04】单一真实树：挂载点层显示真实 rootFolder（不再有合成目录/归档视图翻转）。
+    expect(byLabel('文件夹行 功能模组')).toBeTruthy();
+    expect(byLabel('文件夹行 美化模组')).toBeTruthy();
 
-    const staleKey = '__archive__::功能';
-    // 用户在"功能"合成目录层勾选（模拟旧勾选）
-    await act(async () => { captured.actions!.setFMSelection([staleKey], true); });
-    expect(captured.state!.fmSelectedNodeKeys).toContain(staleKey);
+    // 先进入 m1 挂载点内部，使真实节点 d-gn 成为当前可见层，再勾选。
+    await act(async () => { captured.actions!.fmNavigate([{ modId: 'm1', nodeId: null }]); });
+    const realKey = 'm1::d-gn';
+    await act(async () => { captured.actions!.setFMSelection([realKey], true); });
+    expect(captured.state!.fmSelectedNodeKeys).toContain(realKey);
 
-    // 用户导航到"美化"层：界面上再也看不到"功能"合成目录
+    // 导航到 m2 挂载点内部：当前可见层只剩下 m2 的内容，m1 的 d-gn 不再可见。
     await act(async () => {
-      captured.actions!.fmNavigate([{ modId: '__archive__', nodeId: '美化' }]);
+      captured.actions!.fmNavigate([{ modId: 'm2', nodeId: null }]);
     });
     await act(async () => { await Promise.resolve(); });
     expect(byLabel('文件夹行 美化内容')).toBeTruthy();
 
-    // 正确行为：导航后，用户当前不可见的旧勾选必须被清除；
-    // 否则 handleMoveSelected 遍历全部 selectedRefs，会把"功能"内容一起移走。
-    expect(captured.state!.fmSelectedNodeKeys).not.toContain(staleKey);
+    // 正确行为：导航后，当前不可见的旧勾选 d-gn 必须被自愈清除；
+    // 否则 handleMoveSelected 会把当前不可见的 m1 内容一起卷入移动。
+    expect(captured.state!.fmSelectedNodeKeys).not.toContain(realKey);
   });
 
-  it('[QA-P0] 自愈判定口径只校验存在性：导航后仍存在的归档 ref 被判为有效', () => {
-    const mods = [makeMod('m1', { sourcePath: '功能/', fileTree: [dir('d-gn', '功能内容', [file('f-gn', 'a.txt')])] })];
-    const index = buildArchiveIndex(mods);
-    const ref = archiveRef('功能');
-    // 归档索引与当前导航 path 无关，旧 ref 永远"存在"，self-heal 无法识别为 stale。
-    expect(resolveArchiveOpRefs(index, mods, ref).invalid).toBe(false);
-    expect(pruneStaleSelectionKeys([refToKey(ref)], mods, index)).toEqual([]);
-  });
-
-  it('[QA-P1] 真实节点旧勾选不触发任何二次确认，将被静默卷入移动', () => {
-    const mods = [makeMod('m1', { sourcePath: '功能/', fileTree: [dir('d-gn', '功能内容', [file('f-gn', 'a.txt')])] })];
-    const index = buildArchiveIndex(mods);
-    // 二次确认仅对"跨模组合成目录"生效；真实节点残留勾选零提示。
-    expect(describeArchiveOpScope(['m1::d-gn'], mods, index)).toEqual([]);
-    expect(describeArchiveOpScope(['__archive__::功能'], mods, index)).toEqual([]);
-  });
-
-  it('[QA-P2] 删除修复正向：跨模组合成目录展开为真实节点，能真正删掉', () => {
+  it('[QA-P2] 删除修复正向：两个 mod 各自的真实节点都能真正删掉（跨模组合并已下线）', () => {
     const mods = [
       makeMod('A', { sourcePath: 'Mods/美化/甲', fileTree: [dir('dA', '甲内容', [file('fA', 'a.txt')])] }),
       makeMod('B', { sourcePath: 'Mods/美化/乙', fileTree: [dir('dB', '乙内容', [file('fB', 'b.txt')])] }),
     ];
-    const index = buildArchiveIndex(mods);
-    const result = classifyDeleteTargets([refToKey(archiveRef('Mods/美化'))], mods, index);
+    // 【v61/T04】实体化后「美化」不再跨模组聚合；每个 mod 有独立真实父链，
+    // 用户勾选各自真实节点即可删除。历史 __archive__ 合成 key 一律 skipped。
+    const result = classifyDeleteTargets(['A::dA', 'B::dB', '__archive__::Mods/美化'], mods);
     expect(result.nodeRefs.map((r) => `${r.modId}::${r.nodeId}`).sort()).toEqual(['A::dA', 'B::dB']);
-    expect(result.skipped).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(result.skippedDetails?.[0]).toMatch(/归档目录已失效/);
   });
 
   it('[QA-P2] 删除修复反向：确实失效项带可读原因且可被精准剔除', () => {
     const mods = [makeMod('A', { sourcePath: 'Mods/美化/甲', fileTree: [] })];
-    const index = buildArchiveIndex(mods);
-    const key = refToKey(archiveRef('Mods/美化'));
-    const result = classifyDeleteTargets([key], mods, index);
+    const key = '__archive__::Mods/美化';
+    const result = classifyDeleteTargets([key], mods);
     expect(result.skipped).toBe(1);
     expect(result.skippedDetails?.[0]).toMatch(/已不存在|已失效/);
-    expect(pruneStaleSelectionKeys([key], mods, index)).toEqual([key]);
+    expect(result.clearedKeys).toEqual([]);
   });
 });

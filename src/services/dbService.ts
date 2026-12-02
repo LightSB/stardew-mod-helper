@@ -2,11 +2,12 @@
 import { APP_CONFIG } from '../config';
 import type { LocalMod } from '../types/workspace';
 import { normalizeLocalMod } from '../utils/normalizeLocalMod';
+import { materializeSourcePath } from '../utils/sourcePathMaterialize';
 
 const STORE_MODS = 'mods';
 const STORE_META = 'meta';
-/** 首版 schema 版本；写入 meta。 */
-export const SCHEMA_VERSION = 4;
+/** 【v61/T01】schema 5：新增 sourcePathMaterialized 幂等标记；IDB 物理格式不变，可回退。 */
+export const SCHEMA_VERSION = 5;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -110,8 +111,10 @@ export function saveMods(mods: LocalMod[]): Promise<void> {
  *
  * 与 getAll() 完全等价：同一只读事务、同一主键升序遍历顺序、同一 normalizeLocalMod 结果；
  * 区别在于每条记录的 normalize 发生在独立 onsuccess tick，长任务被拆散，主线程不再长时间冻结。
- * 仍然只返回一次完整数组，由 hydrateLibrary 单次 HYDRATE_LIBRARY dispatch，避免半库可见。
- * 不读 Blob 字节、不改持久化格式、不丢数据。
+ * 仍只返回一次完整数组，由 hydrateLibrary 单次 HYDRATE_LIBRARY dispatch，避免半库可见。
+ * 【v61/T01】逐条实体化迁移：单条失败保留原 normalize 结果（不丢数据、不坏 Blob），
+ * 不写库、不阻断整库，下次启动自动重试；幂等标记由纯函数保证。
+ * 不读 Blob 字节、不改持久化格式。
  */
 export function loadAllMods(): Promise<LocalMod[]> {
   return openDB().then(
@@ -132,7 +135,15 @@ export function loadAllMods(): Promise<LocalMod[]> {
           const cursor = request.result;
           if (cursor) {
             // 每次 tick 只归一化一条；cursor.continue() 交给下一个事件循环。
-            mods.push(normalizeLocalMod(cursor.value));
+            const normalized = normalizeLocalMod(cursor.value);
+            let migrated = normalized;
+            try {
+              migrated = materializeSourcePath(normalized);
+            } catch {
+              // 【v61/T01】单条迁移失败：保留原数据，本次不落库，下次启动重试。
+              migrated = normalized;
+            }
+            mods.push(migrated);
             cursor.continue();
             return;
           }

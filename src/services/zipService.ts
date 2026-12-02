@@ -34,6 +34,7 @@ import {
 } from '../utils/manifestJsonc';
 import { buildTreeFromPaths, computeStats, guessMime, readBlobText } from '../utils/fsTree';
 import { isSystemEntry } from '../utils/systemEntry';
+import { materializeSourcePath } from '../utils/sourcePathMaterialize';
 import { extractNexusModIds } from './updateService';
 
 // v18：判定源下沉到 utils/manifestJsonc 后保持旧导入路径兼容。
@@ -67,6 +68,18 @@ function createLocalId(): string {
     return crypto.randomUUID();
   }
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+/**
+ * 【v61/T02】导入阶段实体化的失败兜底：单条失败保留原 mod（数据不丢），
+ * 与读取层迁移同口径；buildModFromLocation 已在内部实体化，这里对普通文件夹桶补一道。
+ */
+function materializeImportedMod(mod: LocalMod): LocalMod {
+  try {
+    return materializeSourcePath(mod);
+  } catch {
+    return mod;
+  }
 }
 
 /** v18：字段解析口径已迁入 utils/manifestJsonc，本文件仅保留别名供内部调用。 */
@@ -254,7 +267,7 @@ export async function buildModFromLocation(
   const addedAt = new Date().toISOString();
   const id = createLocalId();
   const rootFolder = location.rootFolder;
-  return {
+  return materializeSourcePath({
     id,
     name: manifest.Name || rootFolder || location.folderPath || '未命名模组',
     author: manifest.Author,
@@ -282,7 +295,7 @@ export async function buildModFromLocation(
     // 【v44】真实模组同样写增量字段，便于搜索与日志统一读取；isPlainFolder 保持缺省 false。
     displayName: manifest.Name || rootFolder || '未命名模组',
     sourcePath: location.folderPath.length > 0 ? `${location.folderPath}/` : '__root__/',
-  };
+  });
 }
 
 /**
@@ -540,6 +553,8 @@ export async function parseModsZip(
       reason: error instanceof ZipBudgetError ? ZIP_BUDGET_REASON : '无法解压：文件可能已加密或损坏',
     });
   }
+  // 【v61/T02】所有导入产出（含普通文件夹桶）统一实体化；单条失败保留原数据。
+  outcome.mods = outcome.mods.map(materializeImportedMod);
   return outcome;
 }
 
@@ -681,6 +696,9 @@ export function buildPackFileName(_now: Date = new Date()): string {
  * 挂载点与子目录的场景；未传或某项非 boolean 时回落到 wrapRootFolder，既有调用零变化。
  * 【v52/T05】新增可选第 5 参 pathResolver：仅 packSelected 传入完整父链前缀；
  * 前 4 参与默认值全部冻结，缺省时逐字旧产物（fmCompress / Mods.zip 零改）。
+ * 【v61/T02】新增可选第 6 参 wysiwyg：true 时 zip 内路径 = 真实树所见路径
+ * （以 fileTree 顶层为 zip 顶层，不叠加 sourcePath/rootFolder 前缀；跨模组同名顶层仍 -2 去重）。
+ * 前 5 参默认值与产物逐字不变。
  */
 export async function packTreeToZip(
   mods: LocalMod[],
@@ -688,6 +706,7 @@ export async function packTreeToZip(
   wrapRootFolder = true,
   modWrapFlags?: boolean[],
   pathResolver?: (mod: LocalMod) => string,
+  wysiwyg = false,
 ): Promise<Blob> {
   /** -2 后缀只加到最后一段，保留「前置/SomeMod-2」而非「前置-2/SomeMod」。 */
   const withSuffix = (path: string, suffix: number): string => {
@@ -709,14 +728,21 @@ export async function packTreeToZip(
   for (let modIndex = 0; modIndex < list.length; modIndex += 1) {
     const mod = list[modIndex];
     // 逐 mod 标志优先；缺省项沿用原有整批布尔，保持旧签名与旧行为。
-    const shouldWrap = Array.isArray(modWrapFlags) && typeof modWrapFlags[modIndex] === 'boolean'
-      ? modWrapFlags[modIndex]
-      : wrapRootFolder;
+    const shouldWrap = wysiwyg
+      ? false
+      : (Array.isArray(modWrapFlags) && typeof modWrapFlags[modIndex] === 'boolean'
+        ? modWrapFlags[modIndex]
+        : wrapRootFolder);
     // 第 5 参未提供时逐字沿用旧口径；提供时取完整父链前缀（逐段净化由 resolver 保证）。
+    // 【v61/T02】wysiwyg 时以真实 fileTree 顶层名为基准，绝不叠加 sourcePath / rootFolder。
     const resolved = typeof pathResolver === 'function' ? pathResolver(mod) : '';
-    const baseFolder = typeof resolved === 'string' && resolved.length > 0
-      ? resolved
-      : resolveModFolderName(mod);
+    const topNodeName = wysiwyg && Array.isArray(mod.fileTree) && mod.fileTree.length > 0
+      && typeof mod.fileTree[0]?.name === 'string'
+      ? mod.fileTree[0].name
+      : '';
+    const baseFolder = wysiwyg
+      ? (topNodeName.length > 0 ? topNodeName : resolveModFolderName(mod))
+      : (typeof resolved === 'string' && resolved.length > 0 ? resolved : resolveModFolderName(mod));
     let folder = baseFolder;
     let suffix = used.get(baseFolder) ?? 1;
     while (used.has(folder)) {

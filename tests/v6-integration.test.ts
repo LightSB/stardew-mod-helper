@@ -172,8 +172,8 @@ describe('B. parseModsZip —— 真实 JSZip 多子模组拆分（全程无 fet
       uniqueId: 'beta.mod', groupPath: 'Pack',
     });
     // 每个模组 fileTree 仅含自身子树，且路径已 strip 到模组根（文件名保留 zip 内原始大小写）
-    expect(collectPaths(alpha!.fileTree).sort()).toEqual(['content/a.txt', 'manifest.json']);
-    expect(collectPaths(beta!.fileTree).sort()).toEqual(['MANIFEST.JSON', 'patch.json']);
+    expect(collectPaths(alpha!.fileTree).sort()).toEqual(['Pack/Alpha/content/a.txt', 'Pack/Alpha/manifest.json']);
+    expect(collectPaths(beta!.fileTree).sort()).toEqual(['Pack/Beta/MANIFEST.JSON', 'Pack/Beta/patch.json']);
     expect(collectPaths(beta!.fileTree).some((p) => p.includes('loose.txt'))).toBe(false);
     // groups：同父 Pack 聚合两个子模组 id
     expect(outcome.groups).toHaveLength(1);
@@ -196,8 +196,8 @@ describe('B. parseModsZip —— 真实 JSZip 多子模组拆分（全程无 fet
     expect(outcome.mods).toHaveLength(2);
     const parent = outcome.mods.find((m) => m.name === 'Parent Mod');
     const child = outcome.mods.find((m) => m.name === 'Child Mod');
-    expect(collectPaths(parent!.fileTree).sort()).toEqual(['loose.txt', 'manifest.json']);
-    expect(collectPaths(child!.fileTree).sort()).toEqual(['child_data.txt', 'manifest.json']);
+    expect(collectPaths(parent!.fileTree).sort()).toEqual(['Parent/loose.txt', 'Parent/manifest.json']);
+    expect(collectPaths(child!.fileTree).sort()).toEqual(['Parent/Child/child_data.txt', 'Parent/Child/manifest.json']);
     // 父不重复计入子文件
     expect(collectPaths(parent!.fileTree).some((p) => p.includes('child_data'))).toBe(false);
     expect(parent!.rootFolder).toBe('Parent');

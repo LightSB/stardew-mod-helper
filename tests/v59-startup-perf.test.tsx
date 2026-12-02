@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
 import { clearAll, loadAllMods, openDB, saveMods } from '../src/services/dbService';
 import { normalizeLocalMod } from '../src/utils/normalizeLocalMod';
+import { materializeSourcePath } from '../src/utils/sourcePathMaterialize';
 
 function file(nodeId: string, name: string): FSTreeNode {
   return { nodeId, name, kind: 'file', children: [], data: new Blob([name]), size: name.length, mime: 'text/plain' };
@@ -60,13 +61,13 @@ describe('v59/T04-A · 游标 hydrate 与 getAll 等价', () => {
     const mods = Array.from({ length: 50 }, (_, index) => makeMod(index));
     await saveMods(mods);
 
-    const expected = (await rawGetAll()).map(normalizeLocalMod);
+    const expected = (await rawGetAll()).map((raw) => materializeSourcePath(normalizeLocalMod(raw)));
     const actual = await loadAllMods();
 
     expect(actual.map((mod) => mod.id)).toEqual(expected.map((mod) => mod.id));
-    expect(actual.map((mod) => mod.fileTree[0]?.children.length)).toEqual(Array(50).fill(2));
+    expect(actual.map((mod) => mod.fileTree[0]?.children[0]?.children[0]?.children.length)).toEqual(Array(50).fill(2));
     expect(actual).toEqual(expected);
-    expect(actual[0].fileTree[0].children[0].data).toBeInstanceOf(Blob);
+    expect(actual[0].fileTree[0].children[0].children[0].children[0].data).toBeInstanceOf(Blob);
     expect(actual[0].sourcePath).toBe('CP/Mod0/');
   });
 
@@ -86,7 +87,7 @@ describe('v59/T04-A · 游标 hydrate 与 getAll 等价', () => {
     const actual = await loadAllMods();
     expect(actual).toHaveLength(2);
     expect(actual.find((mod) => mod.id === 'broken')?.fileTree).toEqual([]);
-    expect(actual.find((mod) => mod.id === 'mod-001')?.fileTree[0].children).toHaveLength(2);
+    expect(actual.find((mod) => mod.id === 'mod-001')?.fileTree[0].children[0].children[0].children).toHaveLength(2);
   });
 });
 
@@ -99,6 +100,7 @@ describe('v59/T04-B · 削峰实现纪律（源码护栏）', () => {
     expect(body).toContain('cursor.continue()');
     expect(body).not.toContain('store.getAll()');
     expect(body).toContain('normalizeLocalMod(cursor.value)');
+    expect(body).toContain('materializeSourcePath(normalized)');
     expect(body).toContain('resolve(mods)');
   });
 });

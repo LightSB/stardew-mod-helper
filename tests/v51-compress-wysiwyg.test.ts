@@ -11,8 +11,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppStoreProvider, useApp, type AppActions } from '../src/hooks/useAppState';
 import type { AppState } from '../src/types/domain';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
+import { materializeSourcePath } from '../src/utils/sourcePathMaterialize';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+/** 递归按名称查找节点（测试夹具辅助）。 */
+function findByName(tree: FSTreeNode[], name: string): FSTreeNode | undefined {
+  for (const node of tree) {
+    if (node.name === name) {
+      return node;
+    }
+    const nested = findByName(Array.isArray(node.children) ? node.children : [], name);
+    if (nested) {
+      return nested;
+    }
+  }
+  return undefined;
+}
 
 const mocks = vi.hoisted(() => ({
   saveMod: vi.fn(async () => undefined),
@@ -161,28 +176,17 @@ afterEach(async () => {
   document.body.innerHTML = '';
 });
 
-describe('v51/T04 · 合成目录压缩所见即所得', () => {
-  it('勾选「前置」：顶层=前置，两类 mod 的完整层级逐字写入，不含散文件', async () => {
-    await mount(nestedMods());
+describe('v61/T04 · 真实树压缩所见即所得（合成目录已下线）', () => {
+  it('勾选真实目录 SomeMod：顶层=SomeMod，内部 content/... 逐字写入', async () => {
+    // 【v61/T01】实体化后 sourcePath 前缀是真实目录节点；勾选真实 nodeId。
+    const mods = nestedMods().map((mod) => materializeSourcePath(mod));
+    await mount(mods);
+    const someMod = findByName(mods[0].fileTree, 'SomeMod')!;
     await act(async () => {
-      await captured.actions!.fmCompress([{ modId: '__archive__', nodeId: '前置' }]);
+      await captured.actions!.fmCompress([{ modId: 'm-manifest', nodeId: someMod.nodeId }]);
     });
     expect(mocks.downloadBlobFile).toHaveBeenCalledTimes(1);
-    expect(mocks.downloadBlobFile.mock.calls[0][1]).toBe('前置.zip');
-    expect(await downloadedNames()).toEqual([
-      '前置/SomeMod/content/deep/a.txt',
-      '前置/SomeMod/content/patch.json',
-      '前置/SomeMod/manifest.json',
-      '前置/readme.txt',
-      '前置/子目录/readme.txt',
-    ]);
-  });
-
-  it('勾选「前置/SomeMod」：顶层=SomeMod，内部仍为 content/...', async () => {
-    await mount(nestedMods());
-    await act(async () => {
-      await captured.actions!.fmCompress([{ modId: '__archive__', nodeId: '前置/SomeMod' }]);
-    });
+    expect(mocks.downloadBlobFile.mock.calls[0][1]).toBe('SomeMod.zip');
     expect(await downloadedNames()).toEqual([
       'SomeMod/content/deep/a.txt',
       'SomeMod/content/patch.json',
@@ -190,29 +194,36 @@ describe('v51/T04 · 合成目录压缩所见即所得', () => {
     ]);
   });
 
-  it('【G2】同时勾选祖先与后代：单次下载且产物与仅选祖先一致', async () => {
-    await mount(nestedMods());
+  it('勾选实体化父链「前置」真实目录：两类 mod 各自层级逐字写入，单次下载', async () => {
+    const mods = nestedMods().map((mod) => materializeSourcePath(mod));
+    await mount(mods);
+    // 【v61/I-1】跨模组同名父目录不再合并：各自的「前置」是独立真实节点，分别勾选。
+    const prefix1 = findByName(mods[0].fileTree, '前置')!;
+    const prefix2 = findByName(mods[1].fileTree, '前置')!;
     await act(async () => {
       await captured.actions!.fmCompress([
-        { modId: '__archive__', nodeId: '前置' },
-        { modId: '__archive__', nodeId: '前置/SomeMod' },
+        { modId: 'm-manifest', nodeId: prefix1.nodeId },
+        { modId: 'm-plain', nodeId: prefix2.nodeId },
       ]);
     });
     expect(mocks.downloadBlobFile).toHaveBeenCalledTimes(1);
+    // 两个伪 mod 的实体化顶层都叫「前置」；packTreeToZip 对同名顶层做 -2 去重（所见即所得不覆盖）。
     expect(await downloadedNames()).toEqual([
+      '前置-2/readme.txt',
+      '前置-2/子目录/readme.txt',
       '前置/SomeMod/content/deep/a.txt',
       '前置/SomeMod/content/patch.json',
       '前置/SomeMod/manifest.json',
-      '前置/readme.txt',
-      '前置/子目录/readme.txt',
     ]);
   });
 
-  it('真实节点与合成目录混合：仍单次 zip、单次下载，两条旧产物口径不变', async () => {
-    await mount(nestedMods());
+  it('真实目录 + 散文件混合：仍单次 zip、单次下载', async () => {
+    const mods = nestedMods().map((mod) => materializeSourcePath(mod));
+    await mount(mods);
+    const someMod = findByName(mods[0].fileTree, 'SomeMod')!;
     await act(async () => {
       await captured.actions!.fmCompress([
-        { modId: '__archive__', nodeId: '前置/SomeMod' },
+        { modId: 'm-manifest', nodeId: someMod.nodeId },
         { modId: 'm-loose', nodeId: 'f-loose' },
       ]);
     });
@@ -225,7 +236,7 @@ describe('v51/T04 · 合成目录压缩所见即所得', () => {
     ]);
   });
 
-  it('真实子目录压缩仍为 Docs/a.txt 形态（v45 口径零改）', async () => {
+  it('真实子目录压缩仍为 Docs/a.txt 形态', async () => {
     await mount([makeMod('m1', {
       rootFolder: 'Docs',
       fileTree: [dir('d-docs', 'Docs', [file('f-a', 'a.txt', 'A')])],
@@ -237,8 +248,8 @@ describe('v51/T04 · 合成目录压缩所见即所得', () => {
   });
 });
 
-describe('v51/T04 · PackPanel 产物冻结', () => {
-  it('packSelected 仍输出 Mods.zip 且套一层 rootFolder', async () => {
+describe('v61/T04 · PackPanel 所见即所得', () => {
+  it('packSelected 产物路径 = 真实树所见路径，无 sourcePath/rootFolder 双重前缀', async () => {
     await mount([makeMod('m1', {
       rootFolder: 'Docs',
       fileTree: [dir('d-docs', 'Docs', [file('f-a', 'a.txt', 'A')]), file('f-root', 'manifest.json', '{}')],
@@ -251,6 +262,7 @@ describe('v51/T04 · PackPanel 产物冻结', () => {
     });
     expect(mocks.downloadBlobFile).toHaveBeenCalledTimes(1);
     expect(mocks.downloadBlobFile.mock.calls[0][1]).toBe('Mods.zip');
-    expect(await downloadedNames()).toEqual(['Docs/Docs/a.txt', 'Docs/manifest.json']);
+    // wysiwyg：以 fileTree 顶层节点名（Docs）为 zip 顶层，内部为 a.txt + manifest.json。
+    expect(await downloadedNames()).toEqual(['Docs/a.txt', 'manifest.json']);
   });
 });

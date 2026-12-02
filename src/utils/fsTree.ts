@@ -360,6 +360,17 @@ export function findNode(tree: FSTreeNode[], nodeId: string): FSTreeNode | null 
   return null;
 }
 
+/**
+ * 【v61/T02】nodeId 可达性守卫：迁移/移动后校验原子节点没有在结构变更中丢失。
+ * 纯函数，只读不复制 Blob；nodeId 非字符串时恒 false。
+ */
+export function containsNodeId(tree: FSTreeNode[], nodeId: string | null | undefined): boolean {
+  if (typeof nodeId !== 'string' || nodeId.length === 0) {
+    return false;
+  }
+  return findNode(Array.isArray(tree) ? tree : [], nodeId) !== null;
+}
+
 /** 按 nodeId 路径（string[]）定位当前目录的直接子节点；path=[] 返回根层。 */
 export function listChildren(tree: FSTreeNode[], path: string[]): FSTreeNode[] {
   let level = tree;

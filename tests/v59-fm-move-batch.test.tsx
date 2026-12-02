@@ -10,7 +10,6 @@ import { AppStoreProvider, useApp, type AppActions } from '../src/hooks/useAppSt
 import { ToastProvider } from '../src/hooks/useToast';
 import type { AppState } from '../src/types/domain';
 import type { FMMoveBatchResult, FMOpResult, FSTreeNode, LocalMod } from '../src/types/workspace';
-import { archiveRef, buildArchiveIndex } from '../src/utils/archiveTree';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -24,7 +23,6 @@ const mocks = vi.hoisted(() => ({
   clearAll: vi.fn(async () => undefined),
   openDB: vi.fn(async () => ({})),
   pushToast: vi.fn(),
-  buildArchiveIndexCalls: vi.fn(),
 }));
 
 vi.mock('../src/services/dbService', () => ({
@@ -42,16 +40,6 @@ vi.mock('../src/hooks/useToast', async (importOriginal) => {
   return {
     ...actual,
     useToast: () => ({ pushToast: mocks.pushToast, toasts: [], dismissToast: vi.fn() }),
-  };
-});
-vi.mock('../src/utils/archiveTree', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/utils/archiveTree')>();
-  return {
-    ...actual,
-    buildArchiveIndex: (mods: LocalMod[]) => {
-      mocks.buildArchiveIndexCalls();
-      return actual.buildArchiveIndex(mods);
-    },
   };
 });
 
@@ -215,32 +203,37 @@ describe('v59/T02-A · fmMoveBatch 单事务', () => {
   });
 });
 
-describe('v59/T02-B · 归档索引 0~1 次与冻结契约', () => {
-  it('传入索引时零构建；未传时最多构建一次', async () => {
+describe('v61/T02-B · fmMoveBatch 第三参兼容占位冻结契约', () => {
+  it('第三参无论传入任意占位对象还是省略，真实目标 ref 都正常移动', async () => {
     const mods = [makeMod('m1', {
       sourcePath: 'CP/AutoDoor/', fileTree: [dir('d1', 'Docs', [file('f1', 'a.txt')])],
-    })];
-    await mountProvider(mods);
-    const index = buildArchiveIndex(mods);
-    const callsBefore = mocks.buildArchiveIndexCalls.mock.calls.length;
-    await act(async () => {
-      await captured.actions!.fmMoveBatch(
-        [{ modId: 'm1', nodeId: 'd1' }],
-        archiveRef('CP/AutoDoor'),
-        index,
-      );
-    });
-    expect(mocks.buildArchiveIndexCalls).toHaveBeenCalledTimes(callsBefore);
+    }), makeMod('m2', { fileTree: [] })];
 
     await mountProvider(mods);
-    const before2 = mocks.buildArchiveIndexCalls.mock.calls.length;
+    let withLegacyArg: FMMoveBatchResult | undefined;
     await act(async () => {
-      await captured.actions!.fmMoveBatch(
+      withLegacyArg = await captured.actions!.fmMoveBatch(
         [{ modId: 'm1', nodeId: 'd1' }],
-        archiveRef('CP/AutoDoor'),
+        { modId: 'm2', nodeId: null },
+        // 第三参是 v59 遗留兼容占位；任意值都不参与移动决策。
+        { staleArchiveIndex: true },
       );
     });
-    expect(mocks.buildArchiveIndexCalls).toHaveBeenCalledTimes(before2 + 1);
+    expect(withLegacyArg).toMatchObject({ ok: true, count: 1 });
+    expect(currentMod('m2').fileTree.find((node) => node.nodeId === 'd1')).toBeDefined();
+    expect(currentMod('m2').fileTree.find((node) => node.nodeId === 'd1')?.children[0].nodeId).toBe('f1');
+
+    await mountProvider(mods);
+    let withoutLegacyArg: FMMoveBatchResult | undefined;
+    await act(async () => {
+      withoutLegacyArg = await captured.actions!.fmMoveBatch(
+        [{ modId: 'm1', nodeId: 'd1' }],
+        { modId: 'm2', nodeId: null },
+      );
+    });
+    // 省略第三参行为完全一致（归档索引已下线，不再有任何副作用）。
+    expect(withoutLegacyArg).toMatchObject({ ok: true, count: 1 });
+    expect(currentMod('m2').fileTree.find((node) => node.nodeId === 'd1')).toBeDefined();
   });
 
   it('fmMove 冻结契约：saveMods 次数=1、参数顺序 [m1,m2]、返回 {ok:true,count:1}', async () => {

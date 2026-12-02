@@ -1,0 +1,77 @@
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant App as main / useAppState
+    participant DB as dbService
+    participant SM as sourcePathMaterialize
+    participant FM as FileManagerPage
+    participant VF as virtualFS / fsTree
+    participant ZS as zipService
+
+    %% ===== 启动迁移 =====
+    rect rgb(235,245,255)
+    Note over App,SM: 启动：一次性实体化迁移（幂等）
+    App->>DB: loadAllMods()（游标化逐条 normalize）
+    DB->>SM: materializeSourcePath(mod)（每条）
+    SM->>SM: deriveSourcePath 拆段 → 包真实父链
+    SM-->>DB: LocalMod(fileTree 已含父链, sourcePathMaterialized=true)
+    DB-->>App: LocalMod[]
+    App->>App: HYDRATE_LIBRARY（单次 dispatch，半库不可见）
+    end
+
+    %% ===== 浏览真实树 =====
+    rect rgb(240,255,240)
+    Note over U,VF: 浏览单一真实树（无合成目录）
+    U->>FM: 进入文件管理器 / 下钻目录
+    FM->>VF: listVirtualChildren(path, mods)（真实 fileTree）
+    VF-->>FM: VirtualNode[]（父目录均为真实节点）
+    FM-->>U: 渲染：Mods/前置/功能/美化/…（可点可移可删）
+    end
+
+    %% ===== 移动文件夹：核心，移动后必可见 =====
+    rect rgb(255,248,230)
+    Note over U,DB: 移动（单源 / 批量）—— 全部真实节点操作
+    U->>FM: 勾选节点 → 移动 → 选目标真实目录
+    FM->>VF: isInSubtree(source, target) 自环守卫（真实路径判定）
+    FM->>App: fmMove / fmMoveBatch(source, target::nodeId)
+    App->>VF: deleteNode(源 tree, source.nodeId)
+    App->>VF: insertNode(目标 tree, target.nodeId, node)
+    App->>DB: saveMods(changed)（单事务，失败零 dispatch）
+    DB-->>App: ok
+    App->>App: REPLACE_LOCAL_MODS + CLEAR_FM_SELECTION
+    App-->>FM: {ok, count}
+    FM->>VF: listVirtualChildren(目标目录)（重渲染）
+    VF-->>FM: 目标目录下含被移动节点
+    FM-->>U: toast「已移动 X」+ 目标目录立即可见
+    end
+
+    %% ===== 删除 =====
+    rect rgb(255,235,235)
+    Note over U,DB: 删除（文件 / 文件夹 / 整包）
+    U->>FM: 勾选 → 删除
+    FM->>FM: classifyDeleteTargets（真实 ref，无合成展开）
+    FM->>App: fmDeleteSelected(targets)
+    App->>VF: deleteNode × N / deleteMod（整包）
+    App->>DB: saveMods + deleteMod（两阶段）
+    DB-->>App: ok
+    App->>App: REPLACE_LOCAL_MODS / REMOVE_LOCAL_MOD
+    App-->>FM: {ok, count}
+    FM-->>U: 目标消失，toast 文案不变
+    end
+
+    %% ===== 搜索零回归 =====
+    rect rgb(240,240,255)
+    Note over U,FM: 多关键词搜索（四函数零改动）
+    U->>FM: 输入「前置 美化 2400」
+    FM->>FM: matchesLibraryMod / findDeepNodeHits（口径不变）
+    FM-->>U: 命中集合 = 迁移前 ∪ 父链新增命中（只增不减）
+    end
+
+    %% ===== 打包所见即所得 =====
+    rect rgb(245,235,255)
+    Note over U,ZS: 打包（所见即所得，无 sourcePath 双重前缀）
+    U->>App: packSelected / 压缩勾选目录
+    App->>ZS: packTreeToZip(mods, cb, wrap=false)（以真实树顶层为路径）
+    ZS-->>App: Blob（zip 内路径 = 用户所见树）
+    App-->>U: 下载 Mods.zip / 当前目录名.zip
+    end

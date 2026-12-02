@@ -49,6 +49,20 @@ vi.mock('../src/hooks/useToast', async (importOriginal) => {
 import { AppStoreProvider, useApp, type AppActions } from '../src/hooks/useAppState';
 import type { AppState } from '../src/types/domain';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
+import { materializeSourcePath } from '../src/utils/sourcePathMaterialize';
+
+function findByName(tree: FSTreeNode[], name: string): FSTreeNode | undefined {
+  for (const node of tree) {
+    if (node.name === name) {
+      return node;
+    }
+    const nested = findByName(Array.isArray(node.children) ? node.children : [], name);
+    if (nested) {
+      return nested;
+    }
+  }
+  return undefined;
+}
 
 function file(nodeId: string, name: string, text = name): FSTreeNode {
   return { nodeId, name, kind: 'file', children: [], data: new Blob([text]), size: text.length, mime: 'text/plain' };
@@ -148,20 +162,21 @@ afterEach(async () => {
   document.body.innerHTML = '';
 });
 
-describe('v51/T03 · 默认归档视图与逐级下钻', () => {
-  it('根层显示原始父层「前置」，不剥层为 SomeMod；下钻与面包屑逐层一致', async () => {
-    await mount(nestedMods());
-    expect(captured.state!.fmNav.view).toBe('archive');
+describe('v61/T03 · 单一真实树与逐级下钻', () => {
+  it('根层显示真实挂载点（SomeMod/前置/archive），实体化父链真实可点，下钻与面包屑逐层一致', async () => {
+    const mods = nestedMods().map((mod) => materializeSourcePath(mod));
+    await mount(mods);
+    // 挂载点层按 mountPointName（rootFolder）显示，不再有跨模组聚合的「前置」合成目录。
+    expect(byLabel('文件夹行 SomeMod')).toBeTruthy();
     expect(byLabel('文件夹行 前置')).toBeTruthy();
-    expect(byLabel('文件行 loose.txt')).toBeTruthy();
-    absent('文件夹行 SomeMod');
+    expect(byLabel('文件夹行 archive')).toBeTruthy();
+
+    // 进入 SomeMod 挂载点后看到实体化的真实父链「前置」→ SomeMod → content。
+    await click(byLabel('进入文件夹 SomeMod'));
+    expect(byLabel('文件夹行 前置')).toBeTruthy();
+    expect(captured.state!.fmNav.path[0]).toEqual({ modId: 'm1', nodeId: null });
 
     await click(byLabel('进入文件夹 前置'));
-    expect(captured.state!.fmNav.path).toEqual([{ modId: '__archive__', nodeId: '前置' }]);
-    expect(byLabel('文件夹行 SomeMod')).toBeTruthy();
-    expect(byLabel('文件夹行 子目录')).toBeTruthy();
-    expect(byLabel('返回到 前置')).toBeTruthy();
-
     await click(byLabel('进入文件夹 SomeMod'));
     await click(byLabel('进入文件夹 content'));
     await click(byLabel('进入文件夹 deep'));
@@ -170,26 +185,27 @@ describe('v51/T03 · 默认归档视图与逐级下钻', () => {
     expect(document.querySelector('[aria-label="文件浏览路径"]')?.textContent).toContain('content');
   });
 
-  it('合成目录右键/长按不弹菜单：无选择/压缩/复制/剪切/移动/改名/删除/下载入口', async () => {
+  it('真实目录右键/长按不弹菜单：无选择/压缩/复制/剪切/移动/改名/删除/下载入口', async () => {
     await mount(nestedMods());
-    const row = document.querySelector('[data-fm-key="__archive__::前置"]') as HTMLElement;
-    expect(row).toBeTruthy();
+    // 根层是挂载点；下钻 m1 后 content 真实目录才可见（未实体化夹具下 fileTree 顶层即 content）。
+    await click(byLabel('进入文件夹 SomeMod'));
+    const row = document.querySelector('[data-fm-key="m1::d-content"]') as HTMLElement;
+    expect(row, '找不到 d-content 行').toBeTruthy();
     await act(async () => {
       row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     });
-    absent('操作 前置');
     for (const label of ['选择', '压缩', '复制', '剪切', '移动', '改名', '删除', '下载']) {
-      absent(`${label} 前置`);
+      absent(`${label} content`);
     }
   });
 
-  it('合成目录压缩回调携带 __archive__ ref，产物顶层=所选目录（底层 action 直调，菜单已移除）', async () => {
-    await mount(nestedMods());
-    // 菜单入口已移除：直调底层 action，__archive__ ref 的解析与压缩口径照旧。
+  it('真实目录压缩：产物顶层=所选目录（底层 action 直调，菜单已移除）', async () => {
+    const mods = nestedMods().map((mod) => materializeSourcePath(mod));
+    await mount(mods);
+    const someMod = findByName(mods[0].fileTree, 'SomeMod')!;
     await act(async () => {
-      await captured.actions!.fmCompress([{ modId: '__archive__', nodeId: '前置/SomeMod' }]);
+      await captured.actions!.fmCompress([{ modId: 'm1', nodeId: someMod.nodeId }]);
     });
-    // 等待 zip.js 流式写包完成。
     await act(async () => {
       await vi.waitFor(() => expect(mocks.downloadBlobFile).toHaveBeenCalledTimes(1));
     });
@@ -203,14 +219,13 @@ describe('v51/T03 · 默认归档视图与逐级下钻', () => {
   });
 });
 
-describe('v51/T03 · 兼容视图', () => {
-  it('整库无 sourcePath 的老数据仍显示 v45 挂载点视图', async () => {
+describe('v61/T03 · 老数据显示为单一真实树', () => {
+  it('整库无 sourcePath 的老数据仍显示挂载点视图', async () => {
     await mount([makeMod('legacy', {
       rootFolder: 'Desert',
       fileTree: [dir('d1', 'Docs', [file('f1', 'a.txt')])],
     })]);
-    // 会话态仍是归档默认值；展示层因缺少 sourcePath 投影自动回退到既有口径。
-    expect(captured.state!.fmNav.view).toBe('archive');
+    // 【v61/T04】单一真实树：挂载点 Desert 直接可见（无归档投影）。
     expect(byLabel('文件夹行 Desert')).toBeTruthy();
     await click(byLabel('进入文件夹 Desert'));
     expect(byLabel('文件夹行 Docs')).toBeTruthy();
@@ -218,23 +233,24 @@ describe('v51/T03 · 兼容视图', () => {
 });
 
 /**
- * 【QA 独立补充 · v58/问题2 P0】删后导航自愈：删除当前所在的真实子目录后，
- * handleDeleteSelected 在旧 state 上重建归档索引，若当前 archivePath 已消失则
- * 逐级回退到最近仍存在的祖先，杜绝"卡在空白目录"。
+ * 【v61/T04】删后导航自愈：删除当前所在的真实目录后，
+ * handleDeleteSelected 用 findNodeByPath 逐级回退到最近仍存在的祖先，杜绝"卡在空白目录"。
  */
-describe('v58/问题2 · 删除后归档路径自愈', () => {
-  it('删除当前所在的真实子目录 content 后回退到最近存在的祖先 前置/SomeMod', async () => {
-    await mount(nestedMods());
-    await click(byLabel('进入文件夹 前置'));
+describe('v61/T04 · 删除后真实路径自愈', () => {
+  it('删除当前所在的真实子目录 content 后回退到最近存在的祖先', async () => {
+    const mods = [makeMod('m1', {
+      rootFolder: 'SomeMod',
+      fileTree: [dir('d-content', 'content', [dir('d-deep', 'deep', [file('f-a', 'a.txt')])])],
+    })];
+    await mount(mods);
     await click(byLabel('进入文件夹 SomeMod'));
     await click(byLabel('进入文件夹 content'));
     expect(captured.state!.fmNav.path).toEqual([
-      { modId: '__archive__', nodeId: '前置' },
-      { modId: '__archive__', nodeId: '前置/SomeMod' },
-      { modId: '__archive__', nodeId: '前置/SomeMod/content' },
+      { modId: 'm1', nodeId: null },
+      { modId: 'm1', nodeId: 'd-content' },
     ]);
 
-    // 进入多选态后勾选 content 真实目录节点（归档视图里下钻用归档段，但勾选 ref 是真实节点）。
+    // 进入多选态后勾选当前 content 真实目录节点。
     await click(byLabel('选择'));
     await act(async () => {
       captured.actions!.setFMSelection(['m1::d-content'], true);
@@ -244,9 +260,9 @@ describe('v58/问题2 · 删除后归档路径自愈', () => {
       await click(byLabel('删除'));
       await act(async () => {
         await vi.waitFor(() => {
+          // content 被删后回退到挂载点层。
           expect(captured.state!.fmNav.path).toEqual([
-            { modId: '__archive__', nodeId: '前置' },
-            { modId: '__archive__', nodeId: '前置/SomeMod' },
+            { modId: 'm1', nodeId: null },
           ]);
         });
       });

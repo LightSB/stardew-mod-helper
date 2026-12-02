@@ -52,6 +52,7 @@ vi.mock('../src/hooks/useToast', async (importOriginal) => {
 import { AppStoreProvider, useApp, type AppActions } from '../src/hooks/useAppState';
 import type { AppState } from '../src/types/domain';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
+import { materializeSourcePath } from '../src/utils/sourcePathMaterialize';
 
 interface Captured {
   actions: AppActions | null;
@@ -146,57 +147,62 @@ afterEach(async () => {
   document.body.innerHTML = '';
 });
 
-describe('v57/BugFix · 端到端：导入后文件列表可见', () => {
-  it('空库导入带 sourcePath 的 zip：提示完成且归档根出现导入的父目录', async () => {
+describe('v61/BugFix · 端到端：导入后文件列表可见（单一真实树）', () => {
+  const MYMOD_ZIP = {
+    'Mods/MyMod/manifest.json': '{"Name":"MyMod","UniqueID":"my.mod","UpdateKeys":["Nexus:1"]}',
+    'Mods/MyMod/content/a.txt': 'A',
+  };
+
+  it('空库导入带 sourcePath 的 zip：提示完成，挂载点可见且 sourcePath 已实体化为真实父链', async () => {
     await mount([]);
-    await importZip(await zipFile({
-      'Mods/MyMod/manifest.json': '{"Name":"MyMod","UniqueID":"my.mod","UpdateKeys":["Nexus:1"]}',
-      'Mods/MyMod/content/a.txt': 'A',
-    }));
+    await importZip(await zipFile(MYMOD_ZIP));
     expect(captured.state!.localMods).toHaveLength(1);
     expect(captured.state!.uploadProgress?.phase).toBe('done');
-    present('文件夹行 Mods');
+    const mod = captured.state!.localMods[0];
+    expect(mod.sourcePath).toBe('Mods/MyMod/');
+    expect(mod.sourcePathMaterialized).toBe(true);
+    expect(mod.fileTree[0].name).toBe('Mods'); // 实体化父链成为真实根节点
+    // 挂载点视图：显示 rootFolder（MyMod）。
+    present('文件夹行 MyMod');
   });
 
-  it('老库（无 sourcePath）根层下导入：翻转到归档视图后新包可见', async () => {
+  it('老库根层下导入：新包挂载点出现在同一真实树，无 view 翻转', async () => {
     const legacy = makeMod('legacy', {
       rootFolder: 'Legacy',
       fileTree: [dir('d-legacy-sub', 'OldFolder', [file('f-old', 'old.txt')])],
     });
     await mount([legacy]);
-    await importZip(await zipFile({
-      'Mods/MyMod/manifest.json': '{"Name":"MyMod","UniqueID":"my.mod","UpdateKeys":["Nexus:1"]}',
-      'Mods/MyMod/content/a.txt': 'A',
-    }));
+    await importZip(await zipFile(MYMOD_ZIP));
     expect(captured.state!.localMods).toHaveLength(2);
-    present('文件夹行 Mods');
+    present('文件夹行 Legacy');
+    present('文件夹行 MyMod');
   });
 
-  it('【复现】老库下钻到真实文件夹内部后导入：view 翻转，旧 path 被当成归档段 → 列表空', async () => {
+  it('老库下钻到真实文件夹内部后导入：path 仍是真实 ref，回到挂载点层新包可见', async () => {
     const legacy = makeMod('legacy', {
       rootFolder: 'Legacy',
       fileTree: [dir('d-legacy-sub', 'OldFolder', [file('f-old', 'old.txt')])],
     });
     await mount([legacy]);
-    // 兼容视图下下钻两层到真实文件夹内部：path=[挂载点, 真实 dir]
     await click(present('进入文件夹 Legacy'));
     await click(present('进入文件夹 OldFolder'));
     expect(present('文件行 old.txt')).toBeTruthy();
     expect(captured.state!.fmNav.path.length).toBe(2);
 
-    await importZip(await zipFile({
-      'Mods/MyMod/manifest.json': '{"Name":"MyMod","UniqueID":"my.mod","UpdateKeys":["Nexus:1"]}',
-      'Mods/MyMod/content/a.txt': 'A',
-    }));
+    await importZip(await zipFile(MYMOD_ZIP));
     expect(captured.state!.localMods).toHaveLength(2);
     expect(captured.state!.uploadProgress?.phase).toBe('done');
-    // view 已从兼容翻转为归档
-    expect(captured.state!.fmNav.view).toBe('archive');
-    // 断言：导入的内容应可见（无论是回到根、还是下钻到新目录）
-    present('文件夹行 Mods');
-    absent('此文件夹为空');
+    // v61 单一真实树：没有 view 翻转，path 保持真实 ref。
+    expect(captured.state!.fmNav.path[0]).toEqual({ modId: 'legacy', nodeId: null });
 
-    // 残留的兼容视图 ref 不破坏归档下钻：逐级进入仍按归档段解析。
+    // 回到挂载点层，逐级下钻新包真实树：MyMod → Mods → MyMod → content。
+    const rootCrumb = Array.from(document.querySelectorAll('nav.breadcrumb button'))
+      .find((button) => button.textContent === '全部文件');
+    expect(rootCrumb, '找不到面包屑「全部文件」').toBeTruthy();
+    await click(rootCrumb!);
+    present('文件夹行 MyMod');
+    await click(present('进入文件夹 MyMod'));
+    present('文件夹行 Mods');
     await click(present('进入文件夹 Mods'));
     present('文件夹行 MyMod');
     await click(present('进入文件夹 MyMod'));
@@ -205,11 +211,8 @@ describe('v57/BugFix · 端到端：导入后文件列表可见', () => {
     present('文件行 a.txt');
   });
 
-  // ===== QA 补充边界用例（ROUTE: QA 标注；非工程师自检用例）=====
-  // 覆盖「归档段与真实 ref 混合 path」：过滤后必须只按合法归档段解析，
-  // 既不误伤合法归档下钻，也不让残留真实 mod ref 影响面包屑 / 列表。
-  it('【QA 边界】混合 path（真实 ref + 归档段）过滤后只按归档段下钻，合法归档导航不被误伤', async () => {
-    const mod = makeMod('with-source', {
+  it('真实路径导航：逐级下钻实体化父链正常解析到真实文件', async () => {
+    const mod = materializeSourcePath(makeMod('with-source', {
       name: 'MyMod',
       rootFolder: 'MyMod',
       sourcePath: 'Mods/MyMod/',
@@ -217,28 +220,20 @@ describe('v57/BugFix · 端到端：导入后文件列表可见', () => {
         file('f-manifest', 'manifest.json'),
         dir('d-real', 'RealFolder', [file('f-real', 'real.txt')]),
       ],
-    });
+    }));
     await mount([mod]);
-    // 构造混合 path：残留的真实 mod ref（compat 下钻） + 合法归档段 ref（哨兵 __archive__）
-    await act(async () => {
-      captured.actions!.fmNavigate([
-        { modId: mod.id, nodeId: null },
-        { modId: '__archive__', nodeId: 'Mods' },
-      ]);
-    });
-    // 过滤后只剩归档段 'Mods' → 显示 MyMod，而非真实 ref 指向的内容
-    present('文件夹行 MyMod');
-    // 合法归档下钻继续可用：Mods → MyMod → content 层级正常解析到真实文件
     await click(present('进入文件夹 MyMod'));
-    present('文件夹行 RealFolder');
+    present('文件夹行 Mods');
+    await click(present('进入文件夹 Mods'));
+    present('文件夹行 MyMod');
+    await click(present('进入文件夹 MyMod'));
     present('文件行 manifest.json');
+    present('文件夹行 RealFolder');
     await click(present('进入文件夹 RealFolder'));
     present('文件行 real.txt');
   });
 
-  // ===== v57/BugFix 第2轮：混合 path 下 breadcrumb 的 index 与规范化 path 同源 =====
-  // 原 it.fails 哨兵已转正：handleJump 改用 effectivePath（仅归档段）后按归档层级精确跳转。
-  it('【缺陷1回归】老库下钻后导入再下钻，点面包屑「返回到 Mods」应回到 Mods 层', async () => {
+  it('面包屑回退：深层下钻后点上级按真实 path 精确回退', async () => {
     const legacy = makeMod('legacy', {
       rootFolder: 'Legacy',
       fileTree: [dir('d-legacy-sub', 'OldFolder', [file('f-old', 'old.txt')])],
@@ -246,42 +241,25 @@ describe('v57/BugFix · 端到端：导入后文件列表可见', () => {
     await mount([legacy]);
     await click(present('进入文件夹 Legacy'));
     await click(present('进入文件夹 OldFolder'));
-    await importZip(await zipFile({
-      'Mods/MyMod/manifest.json': '{"Name":"MyMod","UniqueID":"my.mod","UpdateKeys":["Nexus:1"]}',
-      'Mods/MyMod/content/a.txt': 'A',
-    }));
-    await click(present('进入文件夹 Mods'));
-    await click(present('进入文件夹 MyMod'));
-    // 此刻 path = [Legacy真实ref, OldFolder真实ref, 归档Mods, 归档Mods/MyMod]
-    // 面包屑只渲染过滤后的 ['Mods','MyMod']，但 handleJump 用 path.slice(0, index+1)
-    present('文件夹行 content');
-    // 点「返回到 Mods」期望回到 Mods 层（看到 MyMod 文件夹）
-    await click(present('返回到 Mods'));
-    present('文件夹行 MyMod');
+    expect(captured.state!.fmNav.path.length).toBe(2);
+    await click(present('返回到 Legacy'));
+    expect(captured.state!.fmNav.path).toHaveLength(1);
+    expect(captured.state!.fmNav.path[0].nodeId).toBeNull();
+    present('文件夹行 OldFolder');
   });
 
-  // ===== QA 缺陷2实证：归档根残留真实 mod ref → currentTargetRef 误指向老 mod 真实目录 =====
-  // 修复后归档根 / 合成层回退到归档哨兵 __archive__，新建文件夹绝不写进老 mod 真实目录。
-  it('【缺陷2回归】归档根残留真实 ref 时，新建文件夹不写进老 mod 的真实目录', async () => {
+  it('导入后新建文件夹：写入当前真实目录，绝不落到别的 mod', async () => {
     const legacy = makeMod('legacy', {
       rootFolder: 'Legacy',
       fileTree: [dir('d-legacy-sub', 'OldFolder', [file('f-old', 'old.txt')])],
     });
     await mount([legacy]);
-    // compat 视图下下钻进真实文件夹，再导入新包使 view 翻转为归档；path 残留 [Legacy真实, OldFolder真实]
     await click(present('进入文件夹 Legacy'));
     await click(present('进入文件夹 OldFolder'));
-    await importZip(await zipFile({
-      'Mods/MyMod/manifest.json': '{"Name":"MyMod","UniqueID":"my.mod","UpdateKeys":["Nexus:1"]}',
-      'Mods/MyMod/content/a.txt': 'A',
-    }));
-    expect(captured.state!.fmNav.view).toBe('archive');
-    // 归档根显示归档顶层，而非老 mod 真实子目录
-    present('文件夹行 Mods');
-
-    // 触发「新建文件夹」（归档根 canAddIntoNode=true），捕获目标 ref。
+    await importZip(await zipFile(MYMOD_ZIP));
+    // path 仍指向 legacy 的真实 OldFolder，新建应写进这里。
     const originalPrompt = window.prompt;
-    const promptSpy = vi.fn(() => 'ShouldNotLandHere');
+    const promptSpy = vi.fn(() => 'NewFolderReal');
     window.prompt = promptSpy as typeof window.prompt;
     try {
       await click(present('更多操作'));
@@ -290,11 +268,8 @@ describe('v57/BugFix · 端到端：导入后文件列表可见', () => {
       window.prompt = originalPrompt;
     }
     expect(promptSpy).toHaveBeenCalled();
-
-    // 老 mod 真实目录不得被写入；归档视图也不应出现该误写文件夹。
     const legacyAfter = captured.state!.localMods.find((mod) => mod.id === 'legacy');
     const oldFolder = legacyAfter?.fileTree.find((node) => node.nodeId === 'd-legacy-sub');
-    expect(oldFolder?.children?.some((node) => node.name === 'ShouldNotLandHere')).not.toBe(true);
-    absent('文件夹行 ShouldNotLandHere');
+    expect(oldFolder?.children?.some((node) => node.name === 'NewFolderReal')).toBe(true);
   });
 });

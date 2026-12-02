@@ -1,18 +1,13 @@
 /**
- * 【v51/T05】存量兼容：零迁移、零改库。
- * normalizeLocalMod 可选字段逐字透传；无 sourcePath 的 G1 兜底不吞层；
- * 初始 / HYDRATE 的 fmNav.view='archive' 且不持久化；旧 nav 不带 view 时兼容。
+ * 【v51/T05】存量兼容：normalizeLocalMod 可选字段逐字透传；
+ * 无 sourcePath 的 G1 兜底不吞层（v61 由 deriveMaterializePath 承接，归档投影已下线）；
+ * 初始 / HYDRATE 的 fmNav.view 不持久化；旧 nav 不带 view 时兼容。
  */
 import { describe, expect, it } from 'vitest';
 import type { AppState } from '../src/types/domain';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
-import {
-  buildArchiveIndex,
-  collectArchiveFiles,
-  deriveSourcePath,
-  listArchiveChildren,
-} from '../src/utils/archiveTree';
 import { normalizeLocalMod } from '../src/utils/normalizeLocalMod';
+import { deriveMaterializePath } from '../src/utils/sourcePathMaterialize';
 import { persistableSelection, workspaceReducer } from '../src/hooks/workspaceReducer';
 
 function file(name: string): FSTreeNode {
@@ -68,15 +63,10 @@ describe('v51/T05 · normalizeLocalMod 零改与字段透传', () => {
 
   it('G1 兜底：groupPath + rootFolder 原样拼接，真实重复段不吞层', () => {
     const mod = legacyMod({ groupPath: '前置' });
-    expect(deriveSourcePath(mod)).toBe('前置/前置');
-    const index = buildArchiveIndex([mod]);
-    expect(listArchiveChildren(index, ['前置']).map((node) => node.name)).toEqual(['前置']);
-    expect(listArchiveChildren(index, ['前置', '前置']).map((node) => node.name)).toEqual(['inside.txt']);
-    expect(collectArchiveFiles([mod], ['前置/前置']).map((item) => item.path)).toEqual(['前置/inside.txt']);
+    expect(deriveMaterializePath(mod)).toBe('前置/前置');
 
     const root = legacyMod({ groupPath: '', rootFolder: '', sourcePath: '__root__/' });
-    expect(deriveSourcePath(root)).toBe('');
-    expect(listArchiveChildren(buildArchiveIndex([root]), []).map((node) => node.name)).toEqual(['inside.txt']);
+    expect(deriveMaterializePath(root)).toBe('');
   });
 });
 

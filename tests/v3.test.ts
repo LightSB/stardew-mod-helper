@@ -726,7 +726,7 @@ describe('E. zip 解析与打包（真实 JSZip，全程无网络）', () => {
         ),
       ),
     ).toBe(false);
-    expect(collectPaths(beta?.fileTree ?? []).includes('content/b.txt')).toBe(true);
+    expect(collectPaths(beta?.fileTree ?? []).includes('Beta/content/b.txt')).toBe(true);
     expect(networkSpy).toHaveBeenCalledTimes(0);
   });
 
@@ -746,7 +746,7 @@ describe('E. zip 解析与打包（真实 JSZip，全程无网络）', () => {
     expect(outcome.mods[0].rootFolder).toBe('ContentPatcher');
     expect(outcome.mods[0].source).toBe('single-zip');
     expect(collectPaths(outcome.mods[0].fileTree)).toEqual(
-      expect.arrayContaining(['manifest.json', 'patch.json']),
+      expect.arrayContaining(['ContentPatcher/manifest.json', 'ContentPatcher/patch.json']),
     );
     expect(networkSpy).toHaveBeenCalledTimes(0);
   });
