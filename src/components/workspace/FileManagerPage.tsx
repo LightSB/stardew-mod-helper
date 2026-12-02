@@ -288,9 +288,24 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   );
   const archiveSegments = useMemo(
     () => (archiveView
-      ? path.map((ref) => (typeof ref.nodeId === 'string' ? ref.nodeId : '')).filter((segment) => segment.length > 0)
+      ? path
+        // 【v57/BugFix】只认归档段：兼容视图残留的真实 mod ref（nodeId 是 FSTreeNode id）
+        // 不能被当成归档路径段，否则 view 翻转后查无此节点 → 列表空、刚导入的内容不可见。
+        .filter((ref) => isArchiveRef(ref))
+        .map((ref) => (typeof ref.nodeId === 'string' ? ref.nodeId : ''))
+        .filter((segment) => segment.length > 0)
       : []),
     [archiveView, path],
+  );
+  /**
+   * 【v57/BugFix 第2轮】规范化导航路径：归档视图下用归档哨兵重建，只保留归档段；
+   * compat 视图原样返回（filter 只在归档视图生效，挂载点下钻零改）。
+   * 所有基于 nav path 的 downstream 消费（面包屑 index、写入目标）与面包屑同源，
+   * 避免 view 翻转后残留真实 mod ref 造成层级错位 / 写入老目录。
+   */
+  const effectivePath: FMPath = useMemo(
+    () => (archiveView ? archiveSegments.map((segment) => archiveRef(segment)) : path),
+    [archiveView, archiveSegments, path],
   );
   // 归档段 ref 的 nodeId 是从根起的完整路径（逐层累积），当前层只取最后一段。
   const currentArchivePath = archiveSegments.length > 0 ? archiveSegments[archiveSegments.length - 1] : '';
@@ -316,9 +331,13 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     : null;
   const canEditHere = !archiveView || currentArchiveNode?.isSynthetic !== true;
   // 归档视图的真实目录沿用既有写入语义：写入目标取真实 node ref；
+  // 【v57/BugFix 第2轮】归档根 / 合成投影层回退到归档哨兵 ref，绝不落到残留的真实 mod ref，
+  // 否则 canAddIntoNode=true 时「新建文件夹」会写进老 mod 真实目录（fmPaste / pickFilesIntoNode 同此目标）。
   // 兼容视图仍是 { currentModId, parentId }，一行不改。
-  const currentTargetRef: NodeRef = archiveView && currentArchiveNode && !currentArchiveNode.isSynthetic
-    ? currentArchiveNode.ref
+  const currentTargetRef: NodeRef = archiveView
+    ? (currentArchiveNode && !currentArchiveNode.isSynthetic
+      ? currentArchiveNode.ref
+      : archiveRef(currentArchivePath))
     : { modId: currentModId, nodeId: parentId };
   const moveTargets = useMemo(() => collectMoveTargets(mods), [mods]);
 
@@ -765,7 +784,9 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   };
 
   const handleJump = (index: number): void => {
-    actions.fmNavigate(index < 0 ? [] : path.slice(0, index + 1));
+    // 【v57/BugFix 第2轮】面包屑 index 由过滤后的 crumbNames（archiveSegments）生成，
+    // 切片必须同源用 effectivePath；原始 path 含残留真实 ref 会错位跳到老 mod 层。
+    actions.fmNavigate(index < 0 ? [] : effectivePath.slice(0, index + 1));
   };
 
   const handleDeepHit = (hit: DeepNodeHit): void => {
