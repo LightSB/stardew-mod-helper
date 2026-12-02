@@ -1,0 +1,63 @@
+%% v58 增量设计类图（基线 v57 / 840a2ba）— 架构师 高见远（Gao）
+classDiagram
+  class ArchiveIndex {
+    +roots: ArchiveNode[]
+    +byPath: Map~string, ArchiveNode~
+    +filesByPrefix(path: string): FlatFileItem[]
+  }
+  class ArchiveNode {
+    +name: string
+    +archivePath: string
+    +kind: dir_or_file
+    +isSynthetic: boolean
+    +ref: NodeRef
+    +navRef: NodeRef
+    +children: ArchiveNode[]
+    +childCount: number
+  }
+  class ArchiveResolver {
+    <<new in archiveTree.ts>>
+    +resolveArchiveNodeRefs(index, ref): NodeRef[]
+    +resolveArchiveWriteTarget(index, mods, ref): WriteTarget
+  }
+  class DeleteClassification {
+    +nodeRefs: NodeRef[]
+    +wholeModIds: string[]
+    +skipped: number
+  }
+  class FmDeleteTargets {
+    +classifyDeleteTargets(keys, mods, index): DeleteClassification
+  }
+  class AppActions {
+    +fmDeleteSelected(targets): Promise~FMOpResult~
+    +fmMove(source, targetDir): Promise~FMOpResult~
+    +fmCopy(items)
+    +fmCut(items)
+    +fmPaste(dir)
+  }
+  class FMTaskBar {
+    +multiSelectMode: boolean
+    +canDelete: boolean
+    +onDelete: function
+    +canMove: boolean
+    +onMove: function
+  }
+  class FMGesture {
+    -isRowRemoveSwipe(start, end): boolean
+    -shouldSuppressClick(): boolean
+  }
+  class FileManagerPage {
+    -handleDeleteSelected(): void
+    -handleMoveSelected(): void
+    -collectMoveTargets(mods, index): MoveTarget[]
+    -navigateUp(): void
+  }
+  ArchiveIndex "1" o-- "many" ArchiveNode
+  ArchiveResolver ..> ArchiveIndex : reads
+  ArchiveResolver ..> FmDeleteTargets : ref expands
+  FmDeleteTargets --> DeleteClassification : produces
+  FileManagerPage --> FmDeleteTargets : classify
+  FileManagerPage --> FMTaskBar : renders
+  FileManagerPage --> AppActions : calls
+  FileManagerPage --> FMGesture : listHandlers
+  FMGesture ..> FileManagerPage : shouldSuppressClick

@@ -175,7 +175,7 @@ describe('v50/T01 · 底栏 fixed 与层级', () => {
     const multi = document.querySelector('.fm-task-bar') as HTMLElement;
     expect(multi.className).toContain('fixed');
     expect(multi.className).toContain('z-30');
-    expect(multi.querySelectorAll('button')).toHaveLength(4);
+    expect(multi.querySelectorAll('button')).toHaveLength(6);
   });
 });
 
@@ -204,13 +204,14 @@ describe('v50/T03 · 【v57/BugFix】长按与右键菜单均已移除', () => {
 });
 
 describe('v50/T04 · 挂载点勾选与按钮态', () => {
-  it('底栏复制/剪切/移动已移除；挂载点操作能力保留在底层 action（长按菜单已移除）', async () => {
+  it('底栏复制/剪切未恢复，移动仅多选态可见；挂载点操作能力保留在底层 action', async () => {
     await mount([makeMod('m1', { rootFolder: 'Desert', fileTree: [dir('d1', 'Docs')] })], true);
     await click(byLabel('选择'));
     await click(byLabel('勾选 Desert'));
     const bar = document.querySelector('.fm-task-bar') as HTMLElement;
-    // 【v56/v57/BugFix】底栏操作按钮不再渲染，长按菜单也已移除；仅底层 action 能力保留。
-    for (const label of ['复制', '剪切', '移动']) {
+    // 【v58/T03/Q2】移动在多选态恢复（挂载点勾选 → canMove=true）；复制/剪切仍不渲染。
+    expect(bar.querySelector('[aria-label="移动"]')).toBeTruthy();
+    for (const label of ['复制', '剪切']) {
       expect(bar.querySelector(`[aria-label="${label}"]`), `底栏不应有 ${label}`).toBeNull();
     }
 

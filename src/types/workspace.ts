@@ -364,7 +364,7 @@ export interface VirtualNode {
   mod?: LocalMod;
   /** 【v51】归档视图下钻目标：恒为归档段 ref；旧视图不写此字段。 */
   navRef?: NodeRef;
-  /** 【v51】true 表示 sourcePath 投影出的合成目录（只读，无 FSTreeNode）。 */
+  /** 【v51 · v58】true 表示 sourcePath 投影出的合成目录（无 FSTreeNode）；v58 起可删可移：展开为子树真实节点操作。 */
   isSynthetic?: boolean;
   /** 【v51】从归档根起的完整路径，'/' 分隔；仅归档视图节点携带。 */
   archivePath?: string;

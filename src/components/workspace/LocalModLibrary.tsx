@@ -191,8 +191,6 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                     onToggleSort={() => actions.setLibrarySort(nextSortMode(sort))}
                     onExportFormatChange={(format) => setExportFormat(format)}
                     onExport={(format) => actions.exportLibrary(format)}
-                    onScanCache={actions.scanCache}
-                    onCleanCache={actions.cleanCache}
                     onClear={() => actions.clearLocalLibrary()}
                     onBatchAppendSuffix={() => {
                       setBatchScope('all');
@@ -209,8 +207,6 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                     }
                     onCopyOutdatedIds={() => void actions.copyOutdatedIds()}
                     outdatedCount={collectOutdatedModIds(state.localMods).length}
-                    onExpandAll={() => actions.setFolderExpandMode('all')}
-                    onCollapseAll={() => actions.setFolderExpandMode('none')}
                   />
                 </div>
               )}

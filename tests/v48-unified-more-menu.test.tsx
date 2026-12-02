@@ -302,7 +302,7 @@ describe('v48/T02 · ⋯ 是唯一入口', () => {
 
 describe('v48/T03 · 底部任务栏收敛', () => {
   // 【v56/BugFix】常态栏 5 格（去粘贴/删除）；多选栏 4 格（去复制/剪切/移动/删除）。
-  it('常态 5 格均分，多选态 4 格，被移除入口均不渲染', async () => {
+  it('常态 5 格均分，多选态 6 格（恢复删除/移动），复制/剪切仍不渲染', async () => {
     await render();
     const bar = document.querySelector('.fm-task-bar')!;
     expect(bar.getAttribute('aria-label')).toBe('文件管理任务栏');
@@ -316,8 +316,10 @@ describe('v48/T03 · 底部任务栏收敛', () => {
     await flush();
     const multiBar = document.querySelector('.fm-task-bar')!;
     expect(multiBar.getAttribute('aria-label')).toBe('文件管理多选任务栏');
-    expect(multiBar.querySelectorAll('button').length).toBe(4);
-    for (const label of ['复制', '剪切', '移动', '删除']) {
+    expect(multiBar.querySelectorAll('button').length).toBe(6);
+    expect(multiBar.querySelector('[aria-label="删除"]')).toBeTruthy();
+    expect(multiBar.querySelector('[aria-label="移动"]')).toBeTruthy();
+    for (const label of ['复制', '剪切']) {
       expect(multiBar.querySelector(`[aria-label="${label}"]`), `多选栏不应有 ${label}`).toBeNull();
     }
   });

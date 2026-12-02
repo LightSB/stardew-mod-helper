@@ -14,6 +14,7 @@ import type { FSTreeNode, LocalMod, WriteManifestResult, WriteTextFileResult } f
 
 const mocks = vi.hoisted(() => ({
   saveMod: vi.fn(async (_mod: unknown) => undefined),
+  saveMods: vi.fn(async (_mods: unknown[]) => undefined),
   loadAllMods: vi.fn(async () => [] as LocalMod[]),
   saveMeta: vi.fn(async (_key: string, _value: unknown) => undefined),
   loadMeta: vi.fn(async (_key: string) => undefined as unknown),
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../src/services/dbService', () => ({
   saveMod: (mod: unknown) => mocks.saveMod(mod),
+  saveMods: (mods: unknown[]) => mocks.saveMods(mods),
   loadAllMods: () => mocks.loadAllMods(),
   saveMeta: (key: string, value: unknown) => mocks.saveMeta(key, value),
   loadMeta: (key: string) => mocks.loadMeta(key),
@@ -141,7 +143,9 @@ describe('v18/T4 · 截图场景真实上传链路', () => {
     expect(state.localMods).toHaveLength(2);
     expect(state.lastParseIssues).toEqual([]);
     expect(state.uploadProgress?.phase).toBe('done');
-    expect(mocks.saveMod).toHaveBeenCalledTimes(2);
+    // 【v58/Q5】两个模组合并为一次 saveMods 单事务。
+    expect(mocks.saveMods).toHaveBeenCalledTimes(1);
+    expect((mocks.saveMods.mock.calls[0][0] as unknown[])).toHaveLength(2);
     expect(mocks.pushToast.mock.calls.some(([message]) => String(message).includes('无法解析'))).toBe(false);
     expect(state.localMods.map((mod) => mod.name).sort()).toEqual(['场景A', '场景B']);
     await unmount(mounted);
@@ -202,7 +206,9 @@ describe('v18/T4 · Q4 改名链路与 Q1 writeTextFile 严格回归', () => {
     const savedMod = current().state.localMods[0];
     expect(savedMod.name).toBe('改名成功');
     expect(await readBlobText(findByName(savedMod.fileTree, 'manifest.json')!.data!)).toBe(patched);
-    expect(mocks.saveMod).toHaveBeenCalledTimes(2);
+    // 导入 1 次 saveMods + writeManifest 仍走 1 次 saveMod（逐字保留）。
+    expect(mocks.saveMods).toHaveBeenCalledTimes(1);
+    expect(mocks.saveMod).toHaveBeenCalledTimes(1);
     await unmount(mounted);
   });
 

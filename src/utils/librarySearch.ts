@@ -303,9 +303,10 @@ export function searchLibrary(mods: LocalMod[], state: LibrarySearchState): Libr
 }
 
 /**
- * 【v45】文件名 / 文件夹名深度命中：仅用于定位跳转，不带勾选框、不改 selectedPackIds。
- * 先用 collectFileTreeStrings 做同口径快速筛除，再深度遍历收集 nodeId 与相对路径；
- * 大小写不敏感子串匹配，命中节点名或「从 mod 根起」的完整路径均可。
+ * 【v45 · v58/T05 序2】文件名 / 文件夹名深度命中：仅用于定位跳转，不带勾选框、不改 selectedPackIds。
+ * 【v58】改为单次 DFS：原实现先 collectFileTreeStrings 全树建数组 + .some 预筛，命中后再 walk
+ * 第二次全树遍历；搜索框每次按键都跑两遍。现在遍历中同时判定 name/path 命中并 push，
+ * 已命中子树仍继续收集后代（原逻辑不变），结果顺序与逐字文案完全一致。
  */
 export function findDeepNodeHits(mods: LocalMod[], q: string): DeepNodeHit[] {
   const query = typeof q === 'string' ? q.trim().toLowerCase() : '';
@@ -334,11 +335,7 @@ export function findDeepNodeHits(mods: LocalMod[], q: string): DeepNodeHit[] {
     if (!mod || typeof mod.id !== 'string') {
       continue;
     }
-    const tree = Array.isArray(mod.fileTree) ? mod.fileTree : [];
-    if (!collectFileTreeStrings(tree).some((text) => text.toLowerCase().includes(query))) {
-      continue;
-    }
-    walk(tree, '', mod.id);
+    walk(Array.isArray(mod.fileTree) ? mod.fileTree : [], '', mod.id);
   }
   return hits;
 }

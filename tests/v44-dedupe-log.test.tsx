@@ -17,6 +17,7 @@ import { makePlainFolder, makeV44Mod } from './fixtures/v44PlainFolder';
 
 const mocks = vi.hoisted(() => ({
   saveMod: vi.fn(async (_mod: unknown) => undefined),
+  saveMods: vi.fn(async (_mods: unknown[]) => undefined),
   loadAllMods: vi.fn(async () => [] as unknown[]),
   saveMeta: vi.fn(async (_key: string, _value: unknown) => undefined),
   loadMeta: vi.fn(async (_key: string) => undefined),
@@ -30,6 +31,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../src/services/dbService', () => ({
   saveMod: (mod: unknown) => mocks.saveMod(mod),
+  saveMods: (mods: unknown[]) => mocks.saveMods(mods),
   loadAllMods: () => mocks.loadAllMods(),
   saveMeta: (key: string, value: unknown) => mocks.saveMeta(key, value),
   loadMeta: (key: string) => mocks.loadMeta(key),

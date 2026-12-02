@@ -3,7 +3,7 @@
  * 【v55/T04】删除目标分类 + 底栏删除/toggle 渲染回归：
  * ① classifyDeleteTargets 把第五套 key 分成 nodeRefs / wholeModIds / skipped；
  * ② 合成目录 / 解析失败 / 不存在的源一律 skipped；
- * ③ 两栏都渲染「删除」；空勾选点击走 onDisabledHint；
+ * ③ 【v58/T03/Q2】删除/移动仅多选态渲染，常态保持 5 格；空勾选点击走 onDisabledHint；
  * ④ 多选栏全选⇄清空合并为单 toggle 按钮，allSelected 切换 label，空集合走 disabledHint；
  * ⑤ 未提供 onToggleSelectAll 时回退旧 onSelectAll / onClear 渲染（旧 mock 不炸）。
  */
@@ -74,18 +74,21 @@ describe('v55/T01 · classifyDeleteTargets 分类', () => {
     );
     expect(result.wholeModIds).toEqual(['m1']);
     expect(result.nodeRefs.map((ref) => `${ref.modId}::${ref.nodeId}`)).toEqual(['m1::d1', 'm1::f1']);
-    // 合成 + 不存在 mod + 不存在的节点 + 非法 key = 4 项跳过。
+    // 合成（无 archiveIndex，旧签名兼容）+ 不存在 mod + 不存在的节点 + 非法 key = 4 项跳过。
     expect(result.skipped).toBe(4);
+    // 【v58/Q7】只回传真正可删的 key，skipped 项不进 clearedKeys。
+    expect(result.clearedKeys).toEqual(['m1::@root', 'm1::d1', 'm1::f1']);
   });
 
   it('整包 id 去重保序；空 key 列表零目标', () => {
     const result = classifyDeleteTargets(['m2::@root', 'm1::@root', 'm2::@root'], mods);
     expect(result.wholeModIds).toEqual(['m2', 'm1']);
-    expect(classifyDeleteTargets([], mods)).toEqual({ nodeRefs: [], wholeModIds: [], skipped: 0 });
+    expect(result.clearedKeys).toEqual(['m2::@root', 'm1::@root']);
+    expect(classifyDeleteTargets([], mods)).toEqual({ nodeRefs: [], wholeModIds: [], skipped: 0, clearedKeys: [] });
   });
 });
 
-describe('v55/T02 · 底栏删除入口（v56 起移除）', () => {
+describe('v58/T03 · 底栏删除/移动入口（仅多选态恢复）', () => {
   const baseProps = {
     clipboardCount: 0,
     canPaste: false,
@@ -98,22 +101,59 @@ describe('v55/T02 · 底栏删除入口（v56 起移除）', () => {
     onCompress: vi.fn(),
   };
 
-  it('常态栏与多选栏都不再渲染「删除」（props 兼容壳保留）', async () => {
-    await render(<FMTaskBar {...baseProps} multiSelectMode={false} canDelete onDelete={vi.fn()} />);
+  it('常态栏保持 5 格，不渲染「删除 / 移动」', async () => {
+    await render(
+      <FMTaskBar
+        {...baseProps}
+        multiSelectMode={false}
+        canDelete
+        onDelete={vi.fn()}
+        canMove
+        onMove={vi.fn()}
+      />,
+    );
     expect(document.querySelector('[aria-label="删除"]')).toBeNull();
-    await cleanup();
-    await render(<FMTaskBar {...baseProps} multiSelectMode canDelete onDelete={vi.fn()} />);
-    expect(document.querySelector('[aria-label="删除"]')).toBeNull();
+    expect(document.querySelector('[aria-label="移动"]')).toBeNull();
+    expect(document.querySelectorAll('.fm-task-btn')).toHaveLength(5);
   });
 
-  it('传入 canDelete/onDelete 不触发渲染，也不吞掉其它按钮的 hint 机制', async () => {
+  it('多选态渲染「删除 / 移动」两格；空勾选走 onDisabledHint', async () => {
     const hint = vi.fn();
     const onDelete = vi.fn();
-    await render(<FMTaskBar {...baseProps} multiSelectMode={false} canDelete={false} onDelete={onDelete} onDisabledHint={hint} />);
-    expect(document.querySelector('[aria-label="删除"]')).toBeNull();
-    await click(byLabel('压缩所选'));
-    expect(hint).toHaveBeenCalledWith('压缩所选');
+    const onMove = vi.fn();
+    await render(
+      <FMTaskBar
+        {...baseProps}
+        multiSelectMode
+        canDelete={false}
+        onDelete={onDelete}
+        canMove={false}
+        onMove={onMove}
+        onDisabledHint={hint}
+      />,
+    );
+    await click(byLabel('删除'));
+    await click(byLabel('移动'));
+    expect(hint).toHaveBeenCalledWith('删除');
+    expect(hint).toHaveBeenCalledWith('移动');
     expect(onDelete).not.toHaveBeenCalled();
+    expect(onMove).not.toHaveBeenCalled();
+    // 不恢复复制 / 剪切 / 粘贴。
+    expect(document.querySelector('[aria-label="复制"]')).toBeNull();
+    expect(document.querySelector('[aria-label="剪切"]')).toBeNull();
+    expect(document.querySelector('[aria-label="粘贴"]')).toBeNull();
+  });
+
+  it('多选态勾选非空时点击删除/移动触发各自回调', async () => {
+    const onDelete = vi.fn();
+    const onMove = vi.fn();
+    await render(
+      <FMTaskBar {...baseProps} multiSelectMode canDelete onDelete={onDelete} canMove onMove={onMove} />,
+    );
+    await click(byLabel('删除'));
+    await click(byLabel('移动'));
+    expect(onDelete).toHaveBeenCalledTimes(1);
+    expect(onMove).toHaveBeenCalledTimes(1);
   });
 });
 

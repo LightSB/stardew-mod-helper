@@ -10,6 +10,7 @@ import type {
   VirtualNode,
 } from '../types/workspace';
 import { findNode } from './fsTree';
+import { ARCHIVE_MOD_ID } from './archiveTree';
 
 export type { DeepNodeHit } from '../types/workspace';
 /** 深度命中与 librarySearch 共用同一实现，杜绝重复逻辑。 */
@@ -40,6 +41,11 @@ export function parseRefKey(key: string): NodeRef | null {
   const rawNodeId = key.slice(splitAt + 2);
   if (modId.length === 0 || rawNodeId.length === 0) {
     return null;
+  }
+  // 【v58/问题11】'@root' 只代表真实挂载点；合成归档目录的 nodeId 是 archivePath 字符串，
+  // 极端情况下路径恰为 '@root' 时不得被误解析为挂载点（否则合成 ref 丢路径、删移错目录）。
+  if (modId === ARCHIVE_MOD_ID) {
+    return { modId, nodeId: rawNodeId };
   }
   return { modId, nodeId: rawNodeId === ROOT_TOKEN ? null : rawNodeId };
 }
@@ -199,7 +205,24 @@ export function collectDescendantIds(node: FSTreeNode): Set<string> {
 
 /** target 是否位于 source 子树内（含 source 自身）；跨 mod 恒 false。 */
 export function isInSubtree(source: NodeRef, target: NodeRef, mods: LocalMod[]): boolean {
-  if (!source || !target || source.modId !== target.modId) {
+  if (!source || !target) {
+    return false;
+  }
+  // 【v58/问题1】合成 ref 走 archivePath 前缀判定：合成目录是"路径前缀下的真实节点集合"，
+  // 不能靠 resolveRef（__archive__ 无对应 mod）判定，否则可把合成目录移进自身子树造成投影自环。
+  if (source.modId === ARCHIVE_MOD_ID && target.modId === ARCHIVE_MOD_ID) {
+    // '@root' 是 refToKey 对空 nodeId 的 key 串，等价归档根。
+    const normalize = (value: string | null): string =>
+      value === null || value === '@root' ? '' : value.replace(/^\/+|\/+$/g, '');
+    const sourcePath = normalize(source.nodeId);
+    const targetPath = normalize(target.nodeId);
+    if (sourcePath.length === 0) {
+      // 归档根吸收全部后代（与 suppressAncestorPaths 的空串口径一致）。
+      return true;
+    }
+    return targetPath === sourcePath || targetPath.startsWith(`${sourcePath}/`);
+  }
+  if (source.modId !== target.modId) {
     return false;
   }
   if (source.nodeId === null) {

@@ -216,3 +216,42 @@ describe('v51/T03 · 兼容视图', () => {
     expect(byLabel('文件夹行 Docs')).toBeTruthy();
   });
 });
+
+/**
+ * 【QA 独立补充 · v58/问题2 P0】删后导航自愈：删除当前所在的真实子目录后，
+ * handleDeleteSelected 在旧 state 上重建归档索引，若当前 archivePath 已消失则
+ * 逐级回退到最近仍存在的祖先，杜绝"卡在空白目录"。
+ */
+describe('v58/问题2 · 删除后归档路径自愈', () => {
+  it('删除当前所在的真实子目录 content 后回退到最近存在的祖先 前置/SomeMod', async () => {
+    await mount(nestedMods());
+    await click(byLabel('进入文件夹 前置'));
+    await click(byLabel('进入文件夹 SomeMod'));
+    await click(byLabel('进入文件夹 content'));
+    expect(captured.state!.fmNav.path).toEqual([
+      { modId: '__archive__', nodeId: '前置' },
+      { modId: '__archive__', nodeId: '前置/SomeMod' },
+      { modId: '__archive__', nodeId: '前置/SomeMod/content' },
+    ]);
+
+    // 进入多选态后勾选 content 真实目录节点（归档视图里下钻用归档段，但勾选 ref 是真实节点）。
+    await click(byLabel('选择'));
+    await act(async () => {
+      captured.actions!.setFMSelection(['m1::d-content'], true);
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      await click(byLabel('删除'));
+      await act(async () => {
+        await vi.waitFor(() => {
+          expect(captured.state!.fmNav.path).toEqual([
+            { modId: '__archive__', nodeId: '前置' },
+            { modId: '__archive__', nodeId: '前置/SomeMod' },
+          ]);
+        });
+      });
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+});

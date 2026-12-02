@@ -278,10 +278,10 @@ describe('v53/T03+T04 · 行内左滑移除（v55/T01 已下线：不露抽屉�
     expect(mocks.actions.fmNavigate).not.toHaveBeenCalled();
   });
 
-  it('⑦ 左边缘右滑仍返回上一层且不露出', async () => {
+  it('⑦ 【v58/T04】左边缘右滑不再返回（`<` 与面包屑才是返回入口）', async () => {
     await renderPage();
     await swipe('m1::d2', 15, 95);
-    expect(mocks.actions.fmNavigate).toHaveBeenCalledWith([{ modId: 'm1', nodeId: null }]);
+    expect(mocks.actions.fmNavigate).not.toHaveBeenCalled();
     expect(document.querySelector('.fm-row-remove')).toBeNull();
   });
 

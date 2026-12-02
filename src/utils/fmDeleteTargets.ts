@@ -1,35 +1,52 @@
 /**
- * 【v55/T01】底部批量删除的目标分类纯函数。
+ * 【v55/T01 · v58/T02】底部批量删除的目标分类纯函数。
  * 数据源唯一：只接收第五套 fmSelectedNodeKeys 的原始 key（refToKey 编码），
  * 绝不读取搜索态第一套 selectedPackIds。
  * - nodeId === null 且 mod 真实存在 → 整包删除（wholeModIds）。
  * - nodeId !== null 且 fsTree.findNode 命中 → 节点删除（nodeRefs）。
- * - 合成归档目录 / 解析失败 / 源已不存在 → skipped（不删，由页面层提示只读）。
+ * - 合成归档目录 → 【v58】经 resolveArchiveNodeRefs 展开为其 archivePath 前缀下、
+ *   横跨所有 mod 的真实 FSTreeNode ref（祖先抑制 + 去重）；展开为空才 skipped。
+ * - 解析失败 / 源已不存在 → skipped。
+ * 【v58/Q7】clearedKeys 记录本次真正可删的原始勾选 key；删除成功后只清这些，
+ * skipped 项保留（修复"连跳过未删的一起清掉"问题）。
  * 纯函数：不改入参、不读 Blob 字节、不碰任何勾选状态。
  */
 import type { LocalMod, NodeRef } from '../types/workspace';
-import { isArchiveRef } from './archiveTree';
+import type { ArchiveIndex } from './archiveTree';
+import { isArchiveRef, resolveArchiveNodeRefs } from './archiveTree';
 import { findNode } from './fsTree';
 import { parseRefKey } from './virtualFS';
 
 /** classifyDeleteTargets 的分类结果。 */
 export interface DeleteClassification {
-  /** 真实节点删除目标（nodeId !== null 且 findNode 命中）。 */
+  /** 真实节点删除目标（nodeId !== null 且 findNode 命中），全局去重保序。 */
   nodeRefs: NodeRef[];
   /** 整包删除目标（nodeId === null 且 mod 存在），去重保序。 */
   wholeModIds: string[];
-  /** 合成 / 解析失败 / 不存在的跳过数。 */
+  /** 合成展开为空 / 解析失败 / 不存在的跳过数。 */
   skipped: number;
+  /** 【v58/Q7】成功分类（即可删）的原始勾选 key；供页面精确清勾选，skipped 保留。 */
+  clearedKeys?: string[];
 }
 
 /**
  * 把第五套勾选 key 列表分类为「节点删除 / 整包删除 / 跳过」三类。
- * 用 parseRefKey 解码（禁止手写 modId::nodeId 拼接）；整包 id 去重保序。
+ * 用 parseRefKey 解码（禁止手写 modId::nodeId 拼接）；两类目标均去重保序。
+ * 第三参数 archiveIndex 可选：不传时合成 ref 仍按旧口径 skipped（兼容旧单测签名）。
  */
-export function classifyDeleteTargets(keys: string[], mods: LocalMod[]): DeleteClassification {
+export function classifyDeleteTargets(
+  keys: string[],
+  mods: LocalMod[],
+  archiveIndex?: ArchiveIndex | null,
+): DeleteClassification {
   const nodeRefs: NodeRef[] = [];
+  const nodeSeen = new Set<string>();
   const wholeModIds: string[] = [];
+  const wholeSeen = new Set<string>();
+  const clearedKeys: string[] = [];
+  const clearedSeen = new Set<string>();
   let skipped = 0;
+
   const safeMods = Array.isArray(mods) ? mods : [];
   const byId = new Map<string, LocalMod>();
   for (const mod of safeMods) {
@@ -37,28 +54,77 @@ export function classifyDeleteTargets(keys: string[], mods: LocalMod[]): DeleteC
       byId.set(mod.id, mod);
     }
   }
+
+  /** 记录成功删除的原始勾选 key（去重保序），供 Q7 精确清勾选。 */
+  const pushClearedKey = (key: string): void => {
+    if (clearedSeen.has(key)) {
+      return;
+    }
+    clearedSeen.add(key);
+    clearedKeys.push(key);
+  };
+
+  /** 真实节点 ref 的存在性与去重校验；命中则入列并返回 true。 */
+  const pushNodeRef = (ref: NodeRef): boolean => {
+    if (ref.nodeId === null || typeof ref.nodeId !== 'string') {
+      return false;
+    }
+    const mod = byId.get(ref.modId);
+    if (!mod || !findNode(Array.isArray(mod.fileTree) ? mod.fileTree : [], ref.nodeId)) {
+      return false;
+    }
+    const dedupeKey = `${ref.modId}::${ref.nodeId}`;
+    if (nodeSeen.has(dedupeKey)) {
+      return true;
+    }
+    nodeSeen.add(dedupeKey);
+    nodeRefs.push(ref);
+    return true;
+  };
+
   for (const key of Array.isArray(keys) ? keys : []) {
     const ref = parseRefKey(key);
-    if (!ref || isArchiveRef(ref)) {
+    if (!ref) {
       skipped += 1;
       continue;
     }
-    if (ref.nodeId === null) {
-      if (byId.has(ref.modId)) {
-        if (!wholeModIds.includes(ref.modId)) {
-          wholeModIds.push(ref.modId);
+    if (isArchiveRef(ref)) {
+      // 【v58/T02】合成目录展开为跨 mod 的真实 ref；无索引时退化为旧 skipped 口径。
+      const expanded = archiveIndex ? resolveArchiveNodeRefs(archiveIndex, ref) : [];
+      if (expanded.length === 0) {
+        skipped += 1;
+        continue;
+      }
+      let anyValid = false;
+      for (const realRef of expanded) {
+        if (pushNodeRef(realRef)) {
+          anyValid = true;
         }
+      }
+      if (anyValid) {
+        pushClearedKey(key);
       } else {
         skipped += 1;
       }
       continue;
     }
-    const mod = byId.get(ref.modId);
-    if (mod && findNode(Array.isArray(mod.fileTree) ? mod.fileTree : [], ref.nodeId as string)) {
-      nodeRefs.push(ref);
+    if (ref.nodeId === null) {
+      if (byId.has(ref.modId)) {
+        if (!wholeSeen.has(ref.modId)) {
+          wholeSeen.add(ref.modId);
+          wholeModIds.push(ref.modId);
+        }
+        pushClearedKey(key);
+      } else {
+        skipped += 1;
+      }
+      continue;
+    }
+    if (pushNodeRef(ref)) {
+      pushClearedKey(key);
     } else {
       skipped += 1;
     }
   }
-  return { nodeRefs, wholeModIds, skipped };
+  return { nodeRefs, wholeModIds, skipped, clearedKeys };
 }

@@ -12,12 +12,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import FileManagerPage from '../src/components/workspace/FileManagerPage';
-import {
-  FM_GESTURE,
-  isLongPressMoveWithinTolerance,
-  isSwipeBack,
-  type TouchPoint,
-} from '../src/hooks/useFMGesture';
+import { isLongPressMoveWithinTolerance, type TouchPoint } from '../src/hooks/useFMGesture';
 import type { AppState } from '../src/types/domain';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
 
@@ -203,29 +198,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-describe('v46 · 手势阈值纯函数', () => {
-  it('左滑返回：边缘起手 + ΔX≥60 + |ΔY|<40 + ≤500ms + 单指语义', () => {
-    const start: TouchPoint = { x: 20, y: 100, t: 1000 };
-    expect(isSwipeBack(start, { x: 90, y: 105, t: 1400 })).toBe(true);   // ΔX=70，命中
-    expect(isSwipeBack(start, { x: 89, y: 105, t: 1400 })).toBe(true);   // ΔX=69，仍 ≥60
-    expect(isSwipeBack(start, { x: 79, y: 105, t: 1400 })).toBe(false);  // ΔX=59，不足
-  });
-
-  it('左滑阈值边界：起手 >30 不触发 / ΔX<60 不触发 / |ΔY|≥40 不触发 / 超 500ms 不触发', () => {
-    const base: TouchPoint = { x: 30, y: 200, t: 1000 };
-    expect(isSwipeBack(base, { x: 100, y: 200, t: 1500 })).toBe(true);
-    expect(isSwipeBack({ ...base, x: 31 }, { x: 110, y: 200, t: 1500 })).toBe(false);
-    expect(isSwipeBack(base, { x: 89, y: 200, t: 1500 })).toBe(false);
-    expect(isSwipeBack(base, { x: 100, y: 240, t: 1500 })).toBe(false);   // ΔY=40 边界
-    expect(isSwipeBack(base, { x: 100, y: 239, t: 1500 })).toBe(true);    // ΔY=39
-    expect(isSwipeBack(base, { x: 100, y: 200, t: 1501 })).toBe(false);   // 501ms
-    expect(FM_GESTURE.edgeStartX).toBe(30);
-    expect(FM_GESTURE.minDeltaX).toBe(60);
-    expect(FM_GESTURE.maxDeltaY).toBe(40);
-    expect(FM_GESTURE.maxDurationMs).toBe(500);
-    expect(FM_GESTURE.longPressMs).toBe(500);
-  });
-
+describe('v46 · 手势阈值纯函数（v58 右滑用例已下线，长按保留）', () => {
   it('长按位移容差：≤10px 保留、>10px 取消', () => {
     const start: TouchPoint = { x: 100, y: 100, t: 0 };
     expect(isLongPressMoveWithinTolerance(start, { x: 110, y: 110, t: 100 })).toBe(true);

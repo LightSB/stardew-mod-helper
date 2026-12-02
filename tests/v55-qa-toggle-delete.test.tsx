@@ -222,26 +222,29 @@ describe('v55/T02 · toggle 作用域镜像（页面层）', () => {
   });
 });
 
-describe('v55/T02 · 底栏批量删除入口（v56 起移除，页面层）', () => {
-  it('勾选挂载点时底栏不再渲染「删除」，批量删除 action 不被误触发', async () => {
+describe('v58/T03 · 底栏批量删除入口（页面层，仅多选态）', () => {
+  it('常态栏无「删除」；进入多选态后挂载点勾选可见「删除」并走二次确认 + fmDeleteSelected', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     mocks.state.fmSelectedNodeKeys = ['m1::@root'];
     await render();
     const bar = document.querySelector('.fm-task-bar') as HTMLElement;
     expect(bar.querySelector('[aria-label="删除"]')).toBeNull();
-    expect(allByLabel('删除')).toHaveLength(0);
-    expect(confirm).not.toHaveBeenCalled();
-    expect(mocks.actions.fmDeleteSelected).not.toHaveBeenCalled();
+    await click(allByLabel('选择')[0]);
+    expect(byLabel('删除')).toBeTruthy();
+    expect(byLabel('移动')).toBeTruthy();
+    await click(byLabel('删除'));
+    expect(confirm).toHaveBeenCalled();
+    expect(mocks.actions.fmDeleteSelected).toHaveBeenCalledTimes(1);
   });
 
-  it('合成目录勾选时底栏同样无「删除」；只读删除口径不被误触发', async () => {
+  it('多选态空勾选点删除：提示先勾选，绝不触发 confirm / action', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    mocks.state.fmSelectedNodeKeys = ['__archive__::a/b'];
+    mocks.state.fmSelectedNodeKeys = [];
     await render();
-    const bar = document.querySelector('.fm-task-bar') as HTMLElement;
-    expect(bar.querySelector('[aria-label="删除"]')).toBeNull();
+    await click(allByLabel('选择')[0]);
+    await click(byLabel('删除'));
+    expect(mocks.pushToast).toHaveBeenCalledWith('请先勾选要删除的文件或文件夹', 'info');
     expect(confirm).not.toHaveBeenCalled();
     expect(mocks.actions.fmDeleteSelected).not.toHaveBeenCalled();
-    expect(mocks.pushToast).not.toHaveBeenCalledWith('合成目录只读，无法删除', 'info');
   });
 });

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * v38 · 多包导入逐包落库回归：
- *  1. 每解析完一个包就 dedupe + saveMod + dispatch，不再累积全部包的 Blob 后一次性落库；
+ *  1. 每解析完一个包就 dedupe + saveMods 单事务 + dispatch（v58），不再逐个 fire-and-forget；
  *  2. 解析完的包 outcome.mods 中间数组被立即清空释放；
  *  3. 跨包去重语义不变（同 uniqueId 保留最高版本）；
  *  4. 四套勾选命名空间相互隔离，selectedPackIds 不被其他勾选污染。
@@ -18,6 +18,7 @@ import type { LocalMod, ModParseOutcome } from '../src/types/workspace';
 
 const mocks = vi.hoisted(() => ({
   saveMod: vi.fn(async (_mod: unknown) => undefined),
+  saveMods: vi.fn(async (_mods: unknown[]) => undefined),
   loadAllMods: vi.fn(async () => [] as unknown[]),
   saveMeta: vi.fn(async (_key: string, _value: unknown) => undefined),
   loadMeta: vi.fn(async (_key: string) => undefined),
@@ -29,6 +30,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../src/services/dbService', () => ({
   saveMod: (mod: unknown) => mocks.saveMod(mod),
+  saveMods: (mods: unknown[]) => mocks.saveMods(mods),
   loadAllMods: () => mocks.loadAllMods(),
   saveMeta: (key: string, value: unknown) => mocks.saveMeta(key, value),
   loadMeta: (key: string) => mocks.loadMeta(key),
@@ -120,11 +122,11 @@ afterEach(async () => {
 });
 
 describe('v38 · 多包导入逐包落库', () => {
-  it('每包解析完就 saveMod + dispatch，不等全部包；中间数组被清空释放', async () => {
+  it('每包解析完就 saveMods 单事务 + dispatch，不等全部包；中间数组被清空释放', async () => {
     await mountProvider([]);
     const events: string[] = [];
-    mocks.saveMod.mockImplementation(async (mod: unknown) => {
-      events.push(`save:${(mod as LocalMod).id}`);
+    mocks.saveMods.mockImplementation(async (mods: unknown[]) => {
+      events.push(`save:${(mods as LocalMod[]).map((mod) => mod.id).join(',')}`);
     });
 
     const outcome1 = outcomeWith([makeMod('v1', { uniqueId: 'same.mod', version: '1.0' })]);
@@ -150,8 +152,10 @@ describe('v38 · 多包导入逐包落库', () => {
       await captured.actions!.uploadSingleZips(files);
     });
 
-    // 第一包解析完立即落库（save:v1 在 parse:2 之前），证明不再累积到全部解析完。
-    expect(events).toEqual(['parse:1', 'save:v1', 'parse:2', 'save:v2', 'save:other']);
+    // 第一包解析完立即单事务落库（save:v1 在 parse:2 之前）；第二包两个 mod 合并为 1 次 saveMods。
+    expect(events).toEqual(['parse:1', 'save:v1', 'parse:2', 'save:v2,other']);
+    expect(mocks.saveMods).toHaveBeenCalledTimes(2);
+    expect(mocks.saveMod).not.toHaveBeenCalled();
     // 两个 outcome.mods 中间数组都被清空释放，真实 Blob 仅由 LocalMod.fileTree 持有。
     expect(outcome1.mods).toHaveLength(0);
     expect(outcome2.mods).toHaveLength(0);

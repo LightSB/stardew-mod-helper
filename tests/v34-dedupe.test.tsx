@@ -21,6 +21,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   saveMod: vi.fn(async (_mod: unknown) => undefined),
+  saveMods: vi.fn(async (_mods: unknown[]) => undefined),
   loadAllMods: vi.fn(async () => [] as unknown[]),
   saveMeta: vi.fn(async (_key: string, _value: unknown) => undefined),
   loadMeta: vi.fn(async (_key: string) => undefined),
@@ -34,6 +35,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../src/services/dbService', () => ({
   saveMod: (mod: unknown) => mocks.saveMod(mod),
+  saveMods: (mods: unknown[]) => mocks.saveMods(mods),
   loadAllMods: () => mocks.loadAllMods(),
   saveMeta: (key: string, value: unknown) => mocks.saveMeta(key, value),
   loadMeta: (key: string) => mocks.loadMeta(key),
@@ -211,7 +213,8 @@ describe('【v44 更新】v34/R4 · 两条导入路径改为纯追加 + 重复�
 
       expect(captured.state!.localMods.map((mod) => mod.id)).toEqual(['old', 'fresh']);
       expect(mocks.deleteMod).not.toHaveBeenCalled();
-      expect(mocks.saveMod).toHaveBeenCalledWith(expect.objectContaining({ id: 'fresh' }));
+      // 【v58/Q5】导入改为 saveMods 单事务（数组参数）。
+      expect(mocks.saveMods).toHaveBeenCalledWith([expect.objectContaining({ id: 'fresh' })]);
       expect(captured.state!.uploadProgress?.resultText).toBe('1 个模组与文件夹');
       expect(captured.toasts.some((text) => text.includes('新增 1 个模组'))).toBe(true);
       expect(captured.toasts.some((text) => text.includes('检测到 1 处重复（详见重复报告）'))).toBe(true);

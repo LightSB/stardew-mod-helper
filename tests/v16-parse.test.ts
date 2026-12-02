@@ -14,6 +14,7 @@ import type { LocalMod, SkippedItem } from '../src/types/workspace';
 
 const mocks = vi.hoisted(() => ({
   saveMod: vi.fn(async (_mod: unknown) => undefined),
+  saveMods: vi.fn(async (_mods: unknown[]) => undefined),
   loadAllMods: vi.fn(async () => [] as LocalMod[]),
   saveMeta: vi.fn(async (_key: string, _value: unknown) => undefined),
   loadMeta: vi.fn(async (_key: string) => undefined as unknown),
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../src/services/dbService', () => ({
   saveMod: (mod: unknown) => mocks.saveMod(mod),
+  saveMods: (mods: unknown[]) => mocks.saveMods(mods),
   loadAllMods: () => mocks.loadAllMods(),
   saveMeta: (key: string, value: unknown) => mocks.saveMeta(key, value),
   loadMeta: (key: string) => mocks.loadMeta(key),
@@ -253,7 +255,8 @@ describe('v16/R2-b/d · 上传编排：清空、写入、toast 引导、手动�
     expect(current().state.lastParseIssues).toEqual([]);
     expect(current().state.uploadProgress?.phase).toBe('done');
     expect(current().state.uploadProgress?.resultText).toBe('1 个模组与文件夹');
-    expect(mocks.saveMod).toHaveBeenCalledTimes(1);
+    // 【v58/Q5】导入改为一次 saveMods 单事务。
+    expect(mocks.saveMods).toHaveBeenCalledTimes(1);
     expect(mocks.pushToast.mock.calls.some(([message]) => String(message).includes('无法解析'))).toBe(false);
     await unmount(mounted);
   });

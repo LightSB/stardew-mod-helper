@@ -20,7 +20,7 @@ export interface ArchiveNode {
   /** 从归档根起的完整路径，'/' 分隔。 */
   archivePath: string;
   kind: 'dir' | 'file';
-  /** true=sourcePath 投影出的父目录，没有对应 FSTreeNode（只读视图）。 */
+  /** true=sourcePath 投影出的父目录，没有对应 FSTreeNode（归档投影；v58 起可删可移：展开为子树真实节点操作）。 */
   isSynthetic: boolean;
   /** 勾选 / 编辑目标：真实节点={modId,nodeId}；合成目录={__archive__, archivePath}。 */
   ref: NodeRef;
@@ -235,7 +235,9 @@ export function buildArchiveIndex(mods: LocalMod[]): ArchiveIndex {
       ...(typeof node.mime === 'string' ? { mime: node.mime } : {}),
     };
     const level = parent === null ? roots : parent.children;
-    const existingAt = level.findIndex((item) => item.name === node.name);
+    // 【v58/T05 序7】先用已有 childMap 做 O(1) 同名判定，再按索引替换数组位；
+    // 保持"后出现的同名文件覆盖前者"的原有顺序语义零变化。
+    const existingAt = map.has(node.name) ? level.findIndex((item) => item.name === node.name) : -1;
     if (existingAt >= 0) {
       level[existingAt] = file;
     } else {
@@ -466,4 +468,197 @@ export function resolvePackRelativePath(mod: LocalMod | null | undefined): strin
     .map((segment) => sanitizeTopName(segment, ''))
     .filter((segment) => segment.length > 0);
   return segments.length > 0 ? segments.join('/') : `mod-${mod.id}`;
+}
+
+/* ===== 【v58/T02】合成目录可删可移：只解析、不写库的两个纯函数 ===== */
+
+/**
+ * 合成 ref 的 nodeId 归一为归档路径。
+ * '@root' 是 refToKey 对空 nodeId 的 key 串（非 nodeId 实体），等价归档根 ''。
+ */
+function normalizeRefArchivePath(nodeId: string | null | undefined): string {
+  if (typeof nodeId !== 'string' || nodeId === '@root') {
+    return '';
+  }
+  return normalizeArchivePath(nodeId);
+}
+
+/** 合成子树节点的真实 ref + 其归档路径（祖先抑制用，key 带 modId 防跨包误吞）。 */
+interface RealArchiveEntry {
+  ref: NodeRef;
+  archivePath: string;
+}
+
+/** 收集归档节点子树内全部真实节点（modId 非合成、nodeId 为字符串）。 */
+function collectRealArchiveEntries(node: ArchiveNode): RealArchiveEntry[] {
+  const entries: RealArchiveEntry[] = [];
+  const walk = (current: ArchiveNode): void => {
+    if (!current || typeof current !== 'object') {
+      return;
+    }
+    if (current.ref
+      && current.ref.modId !== ARCHIVE_MOD_ID
+      && typeof current.ref.nodeId === 'string'
+      && current.ref.nodeId.length > 0) {
+      entries.push({ ref: { modId: current.ref.modId, nodeId: current.ref.nodeId }, archivePath: current.archivePath });
+    }
+    for (const child of Array.isArray(current.children) ? current.children : []) {
+      walk(child);
+    }
+  };
+  walk(node);
+  return entries;
+}
+
+/**
+ * 【v58/T02】合成目录 ref → 子树内真实可写 NodeRef[]。
+ *
+ * 合成目录是 sourcePath 投影出的"归档路径前缀下的真实节点集合"，可能横跨多个 LocalMod；
+ * 因此删除/移动它 = 对该前缀下所有真实 FSTreeNode 逐个操作。
+ * 算法：原样返回非合成 ref → 按归档路径定位 → DFS 收集真实 ref → 去重保序 →
+ * 同 mod 内祖先抑制（A 的归档路径是 B 的严格前缀时删 B，保最外层）。
+ * 空数组表示子树内没有可写实体。
+ */
+export function resolveArchiveNodeRefs(index: ArchiveIndex | null | undefined, ref: NodeRef): NodeRef[] {
+  if (!isArchiveRef(ref)) {
+    return [ref];
+  }
+  if (!index) {
+    return [];
+  }
+  const path = normalizeRefArchivePath(ref.nodeId);
+  const entries: RealArchiveEntry[] = [];
+  if (path.length === 0) {
+    // 归档根：投影根节点本身不是 byPath 的键，遍历全部 roots。
+    for (const root of Array.isArray(index.roots) ? index.roots : []) {
+      entries.push(...collectRealArchiveEntries(root));
+    }
+  } else {
+    const node = index.byPath.get(path);
+    if (!node) {
+      return [];
+    }
+    entries.push(...collectRealArchiveEntries(node));
+  }
+
+  // 去重保序（同一真实节点可能由多个合成路径投影命中）。
+  const deduped: RealArchiveEntry[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const key = `${entry.ref.modId}::${entry.ref.nodeId}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    deduped.push(entry);
+  }
+  // 祖先抑制：同一 mod 内，只要存在另一条真实路径严格包含当前路径，就丢弃当前（后代）项。
+  // 与输入顺序无关（用户勾选顺序可能是后代在前）。
+  return deduped
+    .filter(
+      (entry) => !deduped.some(
+        (other) => other !== entry
+          && other.ref.modId === entry.ref.modId
+          && other.archivePath !== entry.archivePath
+          && entry.archivePath.startsWith(`${other.archivePath}/`),
+      ),
+    )
+    .map((entry) => entry.ref);
+}
+
+/** 合成目录作为移动目标的解析结果。 */
+export interface ArchiveWriteTarget {
+  /** 承载 mod（真实 mod id，绝不写 '__archive__'）。 */
+  modId: string;
+  /** 写入目录的真实 nodeId；null 表示承载 mod 的 fileTree 根。 */
+  nodeId: string | null;
+  /** 需要在承载 mod 的 fileTree 上逐段补建的真实目录名；空数组表示 nodeId 已可直接写入。 */
+  ensureDirs: string[];
+}
+
+/**
+ * 【v58/T02】合成目录作移动目标 → 承载 mod + 真实可写目录。
+ *
+ * 1) 子树内第一个真实目录节点 → 直接锚定其真实 ref（最常见，ensureDirs 为空，写入逻辑零改）；
+ * 2) 否则取子树内任一真实节点所属 mod 作承载，把归档路径去掉该 mod 的 sourcePath 基准后，
+ *    逐段在 fileTree 上找已有目录链，剩余段通过 ensureDirs 交给写入侧补建；
+ * 3) 纯合成空壳（子树无任何真实节点）→ 承载取首个真实 mod（无则首个 mod）走第 2 步；
+ * 4) 找不到承载 mod → null，UI 提示"未找到目标文件夹"。
+ *
+ * 关键纪律：绝不改写任何 mod 的 sourcePath（整包属性，改了会误伤包外内容）。
+ */
+export function resolveArchiveWriteTarget(
+  index: ArchiveIndex | null | undefined,
+  mods: LocalMod[],
+  archiveTarget: NodeRef,
+): ArchiveWriteTarget | null {
+  if (!isArchiveRef(archiveTarget) || !index) {
+    return null;
+  }
+  const path = normalizeRefArchivePath(archiveTarget.nodeId);
+  const safeMods = Array.isArray(mods) ? mods.filter((mod) => mod && typeof mod.id === 'string') : [];
+  const targetNode = path.length > 0 ? index.byPath.get(path) : null;
+  // 明确的非根路径查无此节点 → 目标不存在；不能退回整棵树（那会把"不存在的目标"写到别处）。
+  if (path.length > 0 && !targetNode) {
+    return null;
+  }
+  const subtreeNodes: ArchiveNode[] = targetNode
+    ? [targetNode, ...collectArchiveSubtreeNodes(targetNode)]
+    : [...(Array.isArray(index.roots) ? index.roots : [])].flatMap((root) => [root, ...collectArchiveSubtreeNodes(root)]);
+
+  // ① 子树内第一个真实目录：直接锚定，写入侧完全复用既有路径。
+  for (const node of subtreeNodes) {
+    if (!node.isSynthetic && node.kind === 'dir'
+      && node.ref.modId !== ARCHIVE_MOD_ID && typeof node.ref.nodeId === 'string') {
+      return { modId: node.ref.modId, nodeId: node.ref.nodeId, ensureDirs: [] };
+    }
+  }
+
+  // ② 找一个承载 mod：优先子树内真实节点所属 mod，否则取首个真实 mod（再退首个 mod）。
+  const realModId = subtreeNodes.find(
+    (node) => node.ref.modId !== ARCHIVE_MOD_ID && typeof node.ref.nodeId === 'string',
+  )?.ref.modId;
+  const carrier = (realModId ? safeMods.find((mod) => mod.id === realModId) : undefined)
+    ?? safeMods.find((mod) => mod.isPlainFolder !== true)
+    ?? safeMods[0];
+  if (!carrier) {
+    return null;
+  }
+
+  // 归档路径去掉承载 mod 的 sourcePath 基准，得到需要在 fileTree 上定位/补建的相对段。
+  const base = splitSegments(deriveSourcePath(carrier));
+  const full = splitSegments(path);
+  const rest = base.length > 0
+    && full.length >= base.length
+    && base.every((segment, indexAt) => segment === full[indexAt])
+    ? full.slice(base.length)
+    : full;
+
+  let level: FSTreeNode[] = Array.isArray(carrier.fileTree) ? carrier.fileTree : [];
+  let parentId: string | null = null;
+  const ensureDirs: string[] = [];
+  for (let indexAt = 0; indexAt < rest.length; indexAt += 1) {
+    const segment = rest[indexAt];
+    const existing = level.find((node) => node && node.kind === 'dir' && node.name === segment);
+    if (!existing) {
+      ensureDirs.push(...rest.slice(indexAt));
+      break;
+    }
+    parentId = existing.nodeId;
+    level = Array.isArray(existing.children) ? existing.children : [];
+  }
+  return { modId: carrier.id, nodeId: parentId, ensureDirs };
+}
+
+/** 归档节点的全部后代（DFS 保序）；不改入参。 */
+function collectArchiveSubtreeNodes(node: ArchiveNode): ArchiveNode[] {
+  const result: ArchiveNode[] = [];
+  const walk = (current: ArchiveNode): void => {
+    for (const child of Array.isArray(current.children) ? current.children : []) {
+      result.push(child);
+      walk(child);
+    }
+  };
+  walk(node);
+  return result;
 }

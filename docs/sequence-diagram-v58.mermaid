@@ -1,0 +1,42 @@
+%% v58 增量设计时序图（基线 v57 / 840a2ba）— 架构师 高见远（Gao）
+sequenceDiagram
+  actor U as 用户
+  participant P as FileManagerPage
+  participant R as ArchiveResolver
+  participant D as classifyDeleteTargets
+  participant A as AppActions
+  participant DB as dbService
+  participant G as useFMGesture
+
+  Note over U,G: 场景A 删除合成目录 + 删除后自愈
+  U->>P: 多选态勾选「前置/」→ 点底栏「删除」
+  P->>D: classifyDeleteTargets(fmSelectedNodeKeys, mods, archiveIndex)
+  D->>R: resolveArchiveNodeRefs(index, __archive__::前置)
+  R-->>D: 真实 NodeRef 数组（跨 mod 去重+祖先抑制）
+  D-->>P: nodeRefs / wholeModIds / skipped
+  P->>U: window.confirm 二次确认
+  U-->>P: 确认
+  P->>A: fmDeleteSelected(targets)
+  A->>DB: saveMods(changed) + deleteMod(whole) 单事务
+  DB-->>A: ok
+  A-->>P: FMOpResult{ok,count}
+  P->>P: 校验 currentArchivePath 仍存在，否则逐级回退 effectivePath
+  P->>U: toast 已删除 N 项
+
+  Note over U,G: 场景B 移动合成目录到合成目标
+  U->>P: 勾选「前置/」→ 点「移动」→ 选目标「Mods/」
+  P->>R: resolveArchiveNodeRefs(源) 展开为 refs
+  loop 每个 ref
+    P->>A: fmMove(ref, archiveRef("Mods"))
+    A->>R: resolveArchiveWriteTarget(index, mods, target)
+    R-->>A: 承载 mod + 真实目录链
+    A->>DB: saveMods 单事务
+  end
+  P->>U: toast 已移动 N 项
+
+  Note over U,G: 场景C 右滑返回已移除，左箭头与面包屑仍可用
+  U->>G: 在列表区右滑
+  G-->>U: 无返回动作（isSwipeBack 分支已删）
+  U->>P: 点 FMNavBar 的左箭头 / 面包屑
+  P->>A: fmNavigate(path.slice(0,-1))
+  Note over G: 长按 suppress / isRowRemoveSwipe 防误开仍工作

@@ -35,7 +35,6 @@ import {
   patchManifestName,
 } from '../services/zipService';
 import type { DedupeLogEntry } from '../types/dedupeLog';
-import type { CacheCleanResult, CacheScanResult } from '../types/cacheCleanup';
 import type {
   AppState,
   DownloadPlan,
@@ -70,8 +69,10 @@ import type {
 import { isRealMod } from '../types/workspace';
 import {
   archivePathDisplayNames,
+  buildArchiveIndex,
   collectArchiveFiles,
   isArchiveRef,
+  resolveArchiveWriteTarget,
   resolvePackRelativePath,
 } from '../utils/archiveTree';
 import { copyText, downloadBlobFile } from '../utils/download';
@@ -193,12 +194,6 @@ export interface AppActions {
   /** 【v55/T02】底部删除：nodeRefs 逐树删节点、wholeModIds 整包删，单事务落库后清 node 勾选。 */
   fmDeleteSelected(targets: DeleteClassification): Promise<FMOpResult>;
   fmCompress(refs: NodeRef[]): Promise<void>;
-
-  /* ===== 【v53】缓存清理：纯会话能力，成功仅 SET_LOCAL_MODS，失败零 dispatch ===== */
-  /** 只读扫描：白名单为 state.localMods，缺记录 / 忙 / 未水合时 canProceed=false。 */
-  scanCache(): Promise<CacheScanResult>;
-  /** 单事务原子重建：清孤儿 + 压缩；忙 / 缺记录 / 未水合一律拒绝。 */
-  cleanCache(): Promise<CacheCleanResult>;
 }
 
 type LegacyAction =
@@ -243,24 +238,6 @@ function normalizeStoredFontMode(value: unknown): FontMode {
 export interface StoredFolderExpandUi {
   expandMode: FolderExpandMode;
   expandedOverrides: Record<string, boolean>;
-}
-
-/** 【v53】读取存储占用；平台不支持 / 受限模式一律 undefined（UI 不承诺 MB）。 */
-export function readStorageUsage(): Promise<number | undefined> {
-  if (typeof navigator === 'undefined' || typeof navigator.storage?.estimate !== 'function') {
-    return Promise.resolve(undefined);
-  }
-  return navigator.storage.estimate().then(
-    (estimate) => (typeof estimate.usage === 'number' && Number.isFinite(estimate.usage)
-      ? estimate.usage
-      : undefined),
-    () => undefined,
-  );
-}
-
-/** 【v53】upload / pack 任一处于非 done 阶段即为忙，清理必须拒绝。 */
-function isProgressBusy(progress: { phase: string } | null | undefined): boolean {
-  return progress !== null && progress !== undefined && progress.phase !== 'done';
 }
 
 const VALID_FOLDER_EXPAND_MODES: readonly FolderExpandMode[] = ['default', 'all', 'none'];
@@ -519,8 +496,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   /** 【v37/A6】同操作 in-flight 去重：resolve 与检测各一把锁，完成后释放，可正常再次点击。 */
   const resolveInFlightRef = useRef<Promise<void> | null>(null);
   const detectionInFlightRef = useRef<Promise<void> | null>(null);
-  /** 【v53/T01】缓存清理单飞锁：忙时 scanCache / cleanCache 一律拒绝，零 DB 读写。 */
-  const cleanupBusyRef = useRef(false);
   const hydratedOnceRef = useRef(false);
   /** 【新增 R65/Q1】启动静默校验去重：记录已校验过的 key；setKey/clearKey 时清空 */
   const validatedKeyRef = useRef('');
@@ -949,9 +924,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         if (incoming.length > 0) {
           // 传副本：reducer 在后续渲染期才消费 action，绝不能让本包清空数组影响入列引用。
           dispatch({ type: 'ADD_LOCAL_MODS', mods: [...incoming] });
-          for (const mod of incoming) {
-            void dbService.saveMod(mod).catch(() => pushToast('本地保存失败，刷新后可能丢失', 'info'));
-          }
+          // 【v58/T05】一次 saveMods 单事务落库（替代逐个 fire-and-forget saveMod）；
+          // 失败提示沿用同一句，N 条合并为 1 条。
+          void dbService.saveMods([...incoming]).catch(() => pushToast('本地保存失败，刷新后可能丢失', 'info'));
         }
         dispatch({ type: 'SET_DEDUPE_LOG', entries: dedupeLog });
         const addedMods = incoming.filter(isRealMod).length;
@@ -1040,9 +1015,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             if (incoming.length > 0) {
               dispatch({ type: 'ADD_LOCAL_MODS', mods: [...incoming] });
               workingMods.push(...incoming);
-              for (const mod of incoming) {
-                void dbService.saveMod(mod).catch(() => pushToast('本地保存失败，刷新后可能丢失', 'info'));
-              }
+              // 【v58/T05】每包一次 saveMods 单事务：保持“逐包落库”OOM 语义，
+              // 同包多 mod 不再逐个 saveMod；失败提示合并为 1 条，文案不变。
+              void dbService.saveMods([...incoming]).catch(() => pushToast('本地保存失败，刷新后可能丢失', 'info'));
             }
             dedupeLog.push(...classifyDedupe(workingMods.slice(0, workingMods.length - incoming.length), incoming, file.name));
             skipped.push(...outcome.skipped);
@@ -1282,7 +1257,55 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const fmMove = useCallback(
     async (source: NodeRef, targetDir: NodeRef): Promise<FMOpResult> => {
       const mods = stateRef.current.localMods;
+      // 【v58/T02】先在原始 ref 上做自环判定：两个合成 ref 走 archivePath 前缀比较；
+      // 归一后目标换成真实 mod ref，合成自环信息会丢失，故这一步必须在归一之前。
       if (isInSubtree(source, targetDir, mods)) {
+        return { ok: false, reason: 'SELF_SUBTREE', message: '不能将文件夹移动到自身或其子目录中' };
+      }
+      // 合成目录作目标：选承载 mod 并补真实目录链；绝不改写 sourcePath。
+      const writeTarget = isArchiveRef(targetDir)
+        ? resolveArchiveWriteTarget(buildArchiveIndex(mods), mods, targetDir)
+        : null;
+      if (isArchiveRef(targetDir) && !writeTarget) {
+        return { ok: false, reason: 'NOT_FOUND', message: '未找到目标文件夹' };
+      }
+      const resolvedTarget: NodeRef = writeTarget
+        ? { modId: writeTarget.modId, nodeId: writeTarget.nodeId }
+        : targetDir;
+      /**
+       * 纯合成空壳目标：在承载 mod 的 fileTree 上逐段补建真实目录链（不改 sourcePath）。
+       * 目录名用 uniqueName 规整，避免覆盖同名兄弟；返回新树与末段真实目录 id。
+       */
+      const ensureTargetDirs = (
+        tree: FSTreeNode[],
+        dirs: string[],
+        startParentId: string | null,
+      ): { tree: FSTreeNode[]; parentId: string | null } => {
+        let nextTree = tree;
+        let parentId = startParentId;
+        for (const name of dirs) {
+          const siblings = parentId === null
+            ? nextTree
+            : (fsTree.findNode(nextTree, parentId)?.children ?? []);
+          const existing = siblings.find((node) => node?.kind === 'dir' && node.name === name);
+          if (existing) {
+            parentId = existing.nodeId;
+            continue;
+          }
+          const dir: FSTreeNode = {
+            nodeId: fsTree.makeNodeId(),
+            name: uniqueName(siblings, name),
+            kind: 'dir',
+            children: [],
+            size: 0,
+          };
+          nextTree = fsTree.insertNode(nextTree, parentId, dir);
+          parentId = dir.nodeId;
+        }
+        return { tree: nextTree, parentId };
+      };
+      // 归一后真实目标仍需再做一次常规子树判定（同 mod 内真实节点）。
+      if (resolvedTarget !== targetDir && isInSubtree(source, resolvedTarget, mods)) {
         return { ok: false, reason: 'SELF_SUBTREE', message: '不能将文件夹移动到自身或其子目录中' };
       }
       const sourceMod = mods.find((mod) => mod.id === source?.modId);
@@ -1291,12 +1314,16 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         if (!sourceMod) {
           return { ok: false, reason: 'NOT_FOUND', message: '未找到要移动的文件夹' };
         }
-        const targetMod = mods.find((mod) => mod.id === targetDir?.modId);
+        const targetMod = mods.find((mod) => mod.id === resolvedTarget?.modId);
         if (!targetMod) {
           return { ok: false, reason: 'NOT_FOUND', message: '未找到目标文件夹' };
         }
-        const parentId = targetDir.nodeId;
-        const targetTree = Array.isArray(targetMod.fileTree) ? targetMod.fileTree : [];
+        const rawTree = Array.isArray(targetMod.fileTree) ? targetMod.fileTree : [];
+        const ensured = writeTarget && writeTarget.ensureDirs.length > 0
+          ? ensureTargetDirs(rawTree, writeTarget.ensureDirs, resolvedTarget.nodeId)
+          : { tree: rawTree, parentId: resolvedTarget.nodeId };
+        const parentId = ensured.parentId;
+        const targetTree = ensured.tree;
         if (parentId !== null) {
           const parent = fsTree.findNode(targetTree, parentId);
           if (!parent || parent.kind !== 'dir') {
@@ -1329,14 +1356,18 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       if (!node) {
         return { ok: false, reason: 'NOT_FOUND', message: '未找到要移动的文件夹' };
       }
-      const targetMod = mods.find((mod) => mod.id === targetDir?.modId);
+      const targetMod = mods.find((mod) => mod.id === resolvedTarget?.modId);
       if (!targetMod) {
         return { ok: false, reason: 'NOT_FOUND', message: '未找到目标文件夹' };
       }
-      const parentId = targetDir.nodeId;
       const sameMod = targetMod.id === sourceMod.id;
       const sourceTree = fsTree.deleteNode(Array.isArray(sourceMod.fileTree) ? sourceMod.fileTree : [], source.nodeId);
-      const baseTree = sameMod ? sourceTree : (Array.isArray(targetMod.fileTree) ? targetMod.fileTree : []);
+      const rawBaseTree = sameMod ? sourceTree : (Array.isArray(targetMod.fileTree) ? targetMod.fileTree : []);
+      const ensured = writeTarget && writeTarget.ensureDirs.length > 0
+        ? ensureTargetDirs(rawBaseTree, writeTarget.ensureDirs, resolvedTarget.nodeId)
+        : { tree: rawBaseTree, parentId: resolvedTarget.nodeId };
+      const parentId = ensured.parentId;
+      const baseTree = ensured.tree;
       if (parentId !== null) {
         const parent = fsTree.findNode(baseTree, parentId);
         if (!parent || parent.kind !== 'dir') {
@@ -1544,7 +1575,16 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         const remaining = stateRef.current.selectedPackIds.filter((id) => !wholeModIds.includes(id));
         void dbService.saveMeta('selectedPackIds', persistableSelection(remaining)).catch(() => undefined);
       }
-      dispatch({ type: 'CLEAR_FM_SELECTION' });
+      // 【v58/Q7】只清本次真正删除成功的勾选 key；skipped 项（失效 / 展开为空）保留。
+      // 未传 clearedKeys 的旧调用方维持全清口径，保持数据层兼容。
+      const clearedKeys = Array.isArray(targets?.clearedKeys) ? targets.clearedKeys : null;
+      if (clearedKeys !== null) {
+        if (clearedKeys.length > 0) {
+          dispatch({ type: 'SET_FM_SELECTION', keys: clearedKeys, selected: false });
+        }
+      } else {
+        dispatch({ type: 'CLEAR_FM_SELECTION' });
+      }
 
       return { ok: true, count: nodeRefs.length + wholeModIds.length };
     },
@@ -2396,105 +2436,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     }
   }, [pushToast]);
 
-  /* ===== 【v53】缓存清理：扫描只读；清理单事务原子重建；失败零 dispatch ===== */
-
-  const scanCache = useCallback(async (): Promise<CacheScanResult> => {
-    const current = stateRef.current;
-    const stateIds = (Array.isArray(current.localMods) ? current.localMods : [])
-      .map((mod) => mod.id)
-      .filter((id): id is string => typeof id === 'string' && id.length > 0);
-    const blocked = (reason: string): CacheScanResult => ({
-      dbKeys: [],
-      orphanIds: [],
-      missingIds: [],
-      stateCount: stateIds.length,
-      canProceed: false,
-      blockReason: reason,
-    });
-    if (cleanupBusyRef.current) {
-      return blocked('正在清理缓存，请稍后重试');
-    }
-    if (isProgressBusy(current.uploadProgress) || isProgressBusy(current.packProgress)) {
-      return blocked('上传或压缩进行中，请稍后再试');
-    }
-    if (!current.libraryHydrated) {
-      return blocked('本地库尚未加载完成，请稍后重试');
-    }
-    try {
-      const dbKeys = await dbService.getAllModKeys();
-      const dbSet = new Set(dbKeys);
-      const stateSet = new Set(stateIds);
-      const orphanIds = dbKeys.filter((id) => !stateSet.has(id));
-      const missingIds = stateIds.filter((id) => !dbSet.has(id));
-      const usageBytes = await readStorageUsage();
-      return {
-        dbKeys,
-        orphanIds,
-        missingIds,
-        stateCount: stateIds.length,
-        ...(usageBytes === undefined ? {} : { usageBytes }),
-        canProceed: missingIds.length === 0,
-        ...(missingIds.length > 0 ? { blockReason: '本地库与存储记录不一致，请刷新后重试' } : {}),
-      };
-    } catch {
-      return blocked('扫描失败，请稍后重试');
-    }
-  }, []);
-
-  const cleanCache = useCallback(async (): Promise<CacheCleanResult> => {
-    if (cleanupBusyRef.current) {
-      return { ok: false, kept: 0, dropped: 0 };
-    }
-    cleanupBusyRef.current = true;
-    try {
-      const current = stateRef.current;
-      const stateIds = (Array.isArray(current.localMods) ? current.localMods : [])
-        .map((mod) => mod.id)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0);
-      if (isProgressBusy(current.uploadProgress) || isProgressBusy(current.packProgress)) {
-        return { ok: false, kept: 0, dropped: 0 };
-      }
-      if (!current.libraryHydrated) {
-        return { ok: false, kept: 0, dropped: 0 };
-      }
-      const usageBefore = await readStorageUsage();
-      // 缺记录校验放在写之前：宁可不做，也不猜白名单。
-      const dbKeys = await dbService.getAllModKeys();
-      const dbSet = new Set(dbKeys);
-      if (stateIds.some((id) => !dbSet.has(id))) {
-        return { ok: false, kept: 0, dropped: 0 };
-      }
-      const outcome = await dbService.compactMods(stateIds);
-      if (!outcome.ok) {
-        return { ok: false, kept: 0, dropped: 0 };
-      }
-      // 只读校验 + 同步内存态；失败静默跳过（内存态本就等于白名单）。
-      try {
-        const mods = await dbService.loadAllMods();
-        dispatch({ type: 'SET_LOCAL_MODS', mods });
-      } catch {
-        // IndexedDB 重建已成功，读回失败不影响正确性。
-      }
-      const usageAfter = await readStorageUsage();
-      const reclaimedBytes = usageBefore !== undefined && usageAfter !== undefined
-        ? Math.max(0, usageBefore - usageAfter)
-        : undefined;
-      return {
-        ok: true,
-        kept: outcome.kept,
-        dropped: outcome.dropped,
-        ...(usageBefore === undefined ? {} : { usageBefore }),
-        ...(usageAfter === undefined ? {} : { usageAfter }),
-        ...(reclaimedBytes === undefined ? {} : { reclaimedBytes }),
-      };
-    } catch {
-      // 任何失败都零 dispatch；UI 由 CacheCleanupDialog 展示错误并允许重试。
-      return { ok: false, kept: 0, dropped: 0 };
-    } finally {
-      cleanupBusyRef.current = false;
-    }
-  }, []);
-
   // 启动恢复：只调用一次；失败已在 hydrateLibrary 内部吞掉。
   useEffect(() => {
     if (hydratedOnceRef.current) {
@@ -2587,8 +2528,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       fmPaste,
       fmDeleteSelected,
       fmCompress,
-      scanCache,
-      cleanCache,
     }),
     [
       setKey,
@@ -2658,8 +2597,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       fmPaste,
       fmDeleteSelected,
       fmCompress,
-      scanCache,
-      cleanCache,
     ],
   );
 
