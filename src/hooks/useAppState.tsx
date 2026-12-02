@@ -51,12 +51,14 @@ import type {
   FMClipboardItem,
   FMPath,
   FMNavState,
+  FMMoveBatchResult,
   FMOpResult,
   FolderExpandMode,
   FolderTreeUiState,
   FSTreeNode,
   FlatFileItem,
   LocalMod,
+  MoveFailure,
   NodeRef,
   ProgressInfo,
   ProgressTarget,
@@ -74,6 +76,7 @@ import {
   isArchiveRef,
   resolveArchiveWriteTarget,
   resolvePackRelativePath,
+  type ArchiveIndex,
 } from '../utils/archiveTree';
 import { copyText, downloadBlobFile } from '../utils/download';
 import {
@@ -189,7 +192,14 @@ export interface AppActions {
   fmCopy(items: FMClipboardItem[]): void;
   fmCut(items: FMClipboardItem[]): void;
   fmClearClipboard(): void;
-  fmMove(source: NodeRef, targetDir: NodeRef): Promise<FMOpResult>;
+  /** 【v59/T02/P0-5】第三参可选：传入归档索引时跳过 buildArchiveIndex，单源零重建。 */
+  fmMove(source: NodeRef, targetDir: NodeRef, archiveIndex?: ArchiveIndex | null): Promise<FMOpResult>;
+  /** 【v59/T02】批量移动：单次快照 + 唯一工作副本 + 单索引 + 单事务 + 单 dispatch。 */
+  fmMoveBatch(
+    sources: NodeRef[],
+    targetDir: NodeRef,
+    archiveIndex?: ArchiveIndex | null,
+  ): Promise<FMMoveBatchResult>;
   fmPaste(targetDir: NodeRef): Promise<FMOpResult>;
   /** 【v55/T02】底部删除：nodeRefs 逐树删节点、wholeModIds 整包删，单事务落库后清 node 勾选。 */
   fmDeleteSelected(targets: DeleteClassification): Promise<FMOpResult>;
@@ -289,6 +299,40 @@ function pushManifestToasts(
 function withUpdatedStats(mod: LocalMod, fileTree: FSTreeNode[]): LocalMod {
   const stats = fsTree.computeStats(fileTree);
   return { ...mod, fileTree, fileCount: stats.fileCount, totalSize: stats.totalSize };
+}
+
+/**
+ * 【v59/T02】合成归档目标：在承载 mod 的 fileTree 上逐段补建真实目录链。
+ * fmMove / fmMoveBatch 共用同一实现，杜绝逻辑漂移；绝不改写 sourcePath。
+ * 目录名经 uniqueName 规整，避免覆盖同名兄弟；返回新树与末段真实目录 id。
+ */
+function ensureTargetDirs(
+  tree: FSTreeNode[],
+  dirs: string[],
+  startParentId: string | null,
+): { tree: FSTreeNode[]; parentId: string | null } {
+  let nextTree = tree;
+  let parentId = startParentId;
+  for (const name of dirs) {
+    const siblings = parentId === null
+      ? nextTree
+      : (fsTree.findNode(nextTree, parentId)?.children ?? []);
+    const existing = siblings.find((node) => node?.kind === 'dir' && node.name === name);
+    if (existing) {
+      parentId = existing.nodeId;
+      continue;
+    }
+    const dir: FSTreeNode = {
+      nodeId: fsTree.makeNodeId(),
+      name: uniqueName(siblings, name),
+      kind: 'dir',
+      children: [],
+      size: 0,
+    };
+    nextTree = fsTree.insertNode(nextTree, parentId, dir);
+    parentId = dir.nodeId;
+  }
+  return { tree: nextTree, parentId };
 }
 
 /** 【v50/T04】粘贴解析结果：mount=true 表示 nodeId===null 的整包挂载点，走独立分支。 */
@@ -1255,7 +1299,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   /** 移动：禁止移入自身子树；源树 delete + 目标树 insert，nodeId 原样保留。 */
   const fmMove = useCallback(
-    async (source: NodeRef, targetDir: NodeRef): Promise<FMOpResult> => {
+    async (
+      source: NodeRef,
+      targetDir: NodeRef,
+      archiveIndex?: ArchiveIndex | null,
+    ): Promise<FMOpResult> => {
       const mods = stateRef.current.localMods;
       // 【v58/T02】先在原始 ref 上做自环判定：两个合成 ref 走 archivePath 前缀比较；
       // 归一后目标换成真实 mod ref，合成自环信息会丢失，故这一步必须在归一之前。
@@ -1264,7 +1312,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       }
       // 合成目录作目标：选承载 mod 并补真实目录链；绝不改写 sourcePath。
       const writeTarget = isArchiveRef(targetDir)
-        ? resolveArchiveWriteTarget(buildArchiveIndex(mods), mods, targetDir)
+        ? resolveArchiveWriteTarget(archiveIndex ?? buildArchiveIndex(mods), mods, targetDir)
         : null;
       if (isArchiveRef(targetDir) && !writeTarget) {
         return { ok: false, reason: 'NOT_FOUND', message: '未找到目标文件夹' };
@@ -1272,38 +1320,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const resolvedTarget: NodeRef = writeTarget
         ? { modId: writeTarget.modId, nodeId: writeTarget.nodeId }
         : targetDir;
-      /**
-       * 纯合成空壳目标：在承载 mod 的 fileTree 上逐段补建真实目录链（不改 sourcePath）。
-       * 目录名用 uniqueName 规整，避免覆盖同名兄弟；返回新树与末段真实目录 id。
-       */
-      const ensureTargetDirs = (
-        tree: FSTreeNode[],
-        dirs: string[],
-        startParentId: string | null,
-      ): { tree: FSTreeNode[]; parentId: string | null } => {
-        let nextTree = tree;
-        let parentId = startParentId;
-        for (const name of dirs) {
-          const siblings = parentId === null
-            ? nextTree
-            : (fsTree.findNode(nextTree, parentId)?.children ?? []);
-          const existing = siblings.find((node) => node?.kind === 'dir' && node.name === name);
-          if (existing) {
-            parentId = existing.nodeId;
-            continue;
-          }
-          const dir: FSTreeNode = {
-            nodeId: fsTree.makeNodeId(),
-            name: uniqueName(siblings, name),
-            kind: 'dir',
-            children: [],
-            size: 0,
-          };
-          nextTree = fsTree.insertNode(nextTree, parentId, dir);
-          parentId = dir.nodeId;
-        }
-        return { tree: nextTree, parentId };
-      };
       // 归一后真实目标仍需再做一次常规子树判定（同 mod 内真实节点）。
       if (resolvedTarget !== targetDir && isInSubtree(source, resolvedTarget, mods)) {
         return { ok: false, reason: 'SELF_SUBTREE', message: '不能将文件夹移动到自身或其子目录中' };
@@ -1391,6 +1407,248 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       return { ok: true, count: 1 };
     },
     [commitFMMods, commitWholeModTransfer, pushToast],
+  );
+
+  /**
+   * 【v59/T02】批量移动单事务：根治「N 次 buildArchiveIndex + N 次 IDB 事务 + N 次 dispatch」。
+   *
+   * 纪律：
+   * 1) stateRef.current.localMods 只快照一次，working Map 是唯一工作副本；
+   * 2) 归档写入目标只解析一次（索引 0~1 次；传入时零构建），ensureDirs 只补建一次；
+   * 3) 每个源与 fmMove 同构（自环双判定 / delete / insert / uniqueName / stats），
+   *    单项失败记入 failed 且不中断其余项；
+   * 4) 末尾一次 saveMods + 一次 REPLACE_LOCAL_MODS；落库失败零 dispatch；
+   * 5) 不 push 成功 toast（页面按既有文案汇总），整包源沿用两阶段 deleteMod。
+   */
+  const fmMoveBatch = useCallback(
+    async (
+      sources: NodeRef[],
+      targetDir: NodeRef,
+      archiveIndex?: ArchiveIndex | null,
+    ): Promise<FMMoveBatchResult> => {
+      const mods = stateRef.current.localMods;
+      const safeSources: NodeRef[] = Array.isArray(sources)
+        ? sources.filter((ref): ref is NodeRef => ref !== null && ref !== undefined)
+        : [];
+      const succeeded: NodeRef[] = [];
+      const failed: MoveFailure[] = [];
+      const SELF_MESSAGE = '不能将文件夹移动到自身或其子目录中';
+      const SOURCE_MISSING = '未找到要移动的文件夹';
+      const TARGET_MISSING = '未找到目标文件夹';
+      const SAVE_FAILED_MESSAGE = '本地保存失败，刷新后可能丢失';
+      const fail = (ref: NodeRef, reason: MoveFailure['reason'], message: string): void => {
+        failed.push({ ref, reason, message });
+      };
+      const allFailed = (
+        reason: MoveFailure['reason'],
+        message: string,
+      ): FMMoveBatchResult => {
+        for (const ref of safeSources) {
+          fail(ref, reason, message);
+        }
+        return { ok: false, reason, message, succeeded, failed };
+      };
+
+      if (safeSources.length === 0) {
+        return { ok: false, reason: 'NOT_FOUND', message: SOURCE_MISSING, succeeded, failed };
+      }
+
+      // 归档索引只解析一次；传入索引时零构建（归档视图页面索引直接复用）。
+      const writeTarget = isArchiveRef(targetDir)
+        ? resolveArchiveWriteTarget(archiveIndex ?? buildArchiveIndex(mods), mods, targetDir)
+        : null;
+      if (isArchiveRef(targetDir) && !writeTarget) {
+        return allFailed('NOT_FOUND', TARGET_MISSING);
+      }
+      const resolvedTarget: NodeRef = writeTarget
+        ? { modId: writeTarget.modId, nodeId: writeTarget.nodeId }
+        : targetDir;
+
+      if (!mods.some((mod) => mod.id === resolvedTarget?.modId)) {
+        return allFailed('NOT_FOUND', TARGET_MISSING);
+      }
+
+      // 目标 mod 若本身是整包源，写进去也会被随后 deleteMod 抹掉：直接整体拒绝，数据完整性优先。
+      const wholeSourceIds = new Set<string>(
+        safeSources.filter((ref) => ref.nodeId === null).map((ref) => ref.modId),
+      );
+      if (wholeSourceIds.has(resolvedTarget.modId)) {
+        return allFailed('SELF_SUBTREE', SELF_MESSAGE);
+      }
+
+      const working = new Map<string, LocalMod>(mods.map((mod) => [mod.id, mod]));
+      const wholeModIds = new Set<string>();
+
+      // 合成目录链只补建一次：补到工作副本的承载 mod，后续所有源共用最终 parentId。
+      let targetParentId: string | null = resolvedTarget.nodeId;
+      if (writeTarget && writeTarget.ensureDirs.length > 0) {
+        const carrier = working.get(writeTarget.modId);
+        if (!carrier) {
+          return allFailed('NOT_FOUND', TARGET_MISSING);
+        }
+        const ensured = ensureTargetDirs(
+          Array.isArray(carrier.fileTree) ? carrier.fileTree : [],
+          writeTarget.ensureDirs,
+          resolvedTarget.nodeId,
+        );
+        targetParentId = ensured.parentId;
+        working.set(carrier.id, withUpdatedStats(carrier, ensured.tree));
+      }
+
+      const targetAfterEnsure = working.get(resolvedTarget.modId);
+      if (!targetAfterEnsure) {
+        return allFailed('NOT_FOUND', TARGET_MISSING);
+      }
+      if (targetParentId !== null) {
+        const parent = fsTree.findNode(targetAfterEnsure.fileTree, targetParentId);
+        if (!parent || parent.kind !== 'dir') {
+          return allFailed('NOT_FOUND', TARGET_MISSING);
+        }
+      }
+
+      for (const source of safeSources) {
+        // ① 原始 ref 自环判定：两个合成 ref 必须走 archivePath 前缀比较，归一后信息会丢。
+        if (isInSubtree(source, targetDir, mods)) {
+          fail(source, 'SELF_SUBTREE', SELF_MESSAGE);
+          continue;
+        }
+        // ② 归一后再判一次（同 mod 真实节点）。
+        if (resolvedTarget !== targetDir && isInSubtree(source, resolvedTarget, mods)) {
+          fail(source, 'SELF_SUBTREE', SELF_MESSAGE);
+          continue;
+        }
+        // ③ 整包源已覆盖该 mod：源 mod 随后会被两阶段 deleteMod 抹掉，按 v58 逐项移动
+        //    语义视为「源不存在」并跳过（NOT_FOUND + 原文案）。否则会继续从旧 working
+        //    快照取出整棵子树重复插入目标，随目标 mod 一并落库造成数据重复。
+        if (wholeModIds.has(source.modId)) {
+          fail(source, 'NOT_FOUND', SOURCE_MISSING);
+          continue;
+        }
+        const sourceMod = working.get(source.modId);
+        if (!sourceMod) {
+          fail(source, 'NOT_FOUND', SOURCE_MISSING);
+          continue;
+        }
+        const targetMod = working.get(resolvedTarget.modId);
+        if (!targetMod) {
+          fail(source, 'NOT_FOUND', TARGET_MISSING);
+          continue;
+        }
+
+        if (source.nodeId === null) {
+          // 整包源：以 mountPointName 包一层写入目标，随后两阶段删源（沿用 commitWholeModTransfer）。
+          const wrapper: FSTreeNode = {
+            nodeId: fsTree.makeNodeId(),
+            name: mountPointName(sourceMod),
+            kind: 'dir',
+            children: Array.isArray(sourceMod.fileTree) ? sourceMod.fileTree : [],
+            size: 0,
+          };
+          const targetTree = Array.isArray(targetMod.fileTree) ? targetMod.fileTree : [];
+          const siblings = targetParentId === null
+            ? targetTree
+            : (fsTree.findNode(targetTree, targetParentId)?.children ?? []);
+          const finalName = uniqueName(siblings, wrapper.name);
+          const moving = finalName === wrapper.name ? wrapper : { ...wrapper, name: finalName };
+          working.set(
+            targetMod.id,
+            withUpdatedStats(targetMod, fsTree.insertNode(targetTree, targetParentId, moving)),
+          );
+          wholeModIds.add(sourceMod.id);
+          succeeded.push(source);
+          continue;
+        }
+
+        const node = fsTree.findNode(
+          Array.isArray(sourceMod.fileTree) ? sourceMod.fileTree : [],
+          source.nodeId,
+        );
+        if (!node) {
+          fail(source, 'NOT_FOUND', SOURCE_MISSING);
+          continue;
+        }
+        const sameMod = targetMod.id === sourceMod.id;
+        const sourceTree = fsTree.deleteNode(
+          Array.isArray(sourceMod.fileTree) ? sourceMod.fileTree : [],
+          source.nodeId,
+        );
+        working.set(sourceMod.id, withUpdatedStats(sourceMod, sourceTree));
+
+        const currentTargetMod = working.get(targetMod.id);
+        if (!currentTargetMod) {
+          fail(source, 'NOT_FOUND', TARGET_MISSING);
+          continue;
+        }
+        const baseTree = sameMod
+          ? sourceTree
+          : (Array.isArray(currentTargetMod.fileTree) ? currentTargetMod.fileTree : []);
+        const siblings = targetParentId === null
+          ? baseTree
+          : (fsTree.findNode(baseTree, targetParentId)?.children ?? []);
+        const finalName = uniqueName(siblings, node.name);
+        const moving = finalName === node.name ? node : { ...node, name: finalName };
+        working.set(
+          targetMod.id,
+          withUpdatedStats(currentTargetMod, fsTree.insertNode(baseTree, targetParentId, moving)),
+        );
+        succeeded.push(source);
+      }
+
+      if (succeeded.length === 0) {
+        const first = failed[0];
+        return {
+          ok: false,
+          reason: first?.reason ?? 'NOT_FOUND',
+          message: first?.message ?? SOURCE_MISSING,
+          succeeded,
+          failed,
+        };
+      }
+
+      // 单事务落库：整包源 mod 不写入 changed（随后 deleteMod），失败时全部回退为 failed。
+      const changed = Array.from(working.values()).filter(
+        (mod) => !wholeModIds.has(mod.id)
+          && mods.some((original) => original.id === mod.id && original !== mod),
+      );
+      try {
+        await dbService.saveMods(changed);
+      } catch {
+        for (const ref of succeeded) {
+          fail(ref, 'SAVE_FAILED', SAVE_FAILED_MESSAGE);
+        }
+        succeeded.length = 0;
+        return {
+          ok: false,
+          reason: 'SAVE_FAILED',
+          message: SAVE_FAILED_MESSAGE,
+          succeeded,
+          failed,
+        };
+      }
+
+      dispatch({ type: 'REPLACE_LOCAL_MODS', mods: changed });
+      dispatch({ type: 'CLEAR_FM_SELECTION' });
+
+      const deletedIds: string[] = [];
+      for (const id of wholeModIds) {
+        try {
+          await dbService.deleteMod(id);
+          deletedIds.push(id);
+        } catch {
+          pushToast('源模组删除失败，原模组仍在，可稍后重试', 'info');
+        }
+      }
+      if (deletedIds.length > 0) {
+        const remaining = stateRef.current.selectedPackIds.filter((id) => !deletedIds.includes(id));
+        for (const id of deletedIds) {
+          dispatch({ type: 'REMOVE_LOCAL_MOD', id });
+        }
+        void dbService.saveMeta('selectedPackIds', persistableSelection(remaining)).catch(() => undefined);
+      }
+
+      return { ok: true, count: succeeded.length, succeeded, failed };
+    },
+    [pushToast],
   );
 
   /** 粘贴：copy 整棵子树重生成 nodeId；cut 保留 nodeId；源已失效逐项跳过并 toast。 */
@@ -2445,17 +2703,23 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     void hydrateLibrary();
   }, [hydrateLibrary]);
 
-  // 【新增 R65/Q1】启动一次性静默校验：空依赖，不把 validate/validateSilent 放依赖数组
+  // 【新增 R65/Q1 · v59/T05/P1】启动一次性静默校验：空依赖，不把 validate/validateSilent 放依赖数组。
+  // v59：延后到宏任务，首帧先让 hydrate + 当前层列表渲染完成，不与启动读库竞争主线程。
   useEffect(() => {
     if (autoValidatedOnceRef.current) {
-      return;
+      return undefined;
     }
     autoValidatedOnceRef.current = true;
     const key = stateRef.current.apiKey.trim();
     if (!key || stateRef.current.keyStatus !== 'unset') {
-      return;
+      return undefined;
     }
-    void validateSilent(key);
+    const timer = window.setTimeout(() => {
+      void validateSilent(key);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps —— 刻意空依赖
   }, []);
 
@@ -2525,6 +2789,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       fmCut,
       fmClearClipboard,
       fmMove,
+      fmMoveBatch,
       fmPaste,
       fmDeleteSelected,
       fmCompress,
@@ -2594,6 +2859,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       fmCut,
       fmClearClipboard,
       fmMove,
+      fmMoveBatch,
       fmPaste,
       fmDeleteSelected,
       fmCompress,

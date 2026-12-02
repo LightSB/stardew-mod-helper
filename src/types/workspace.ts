@@ -420,6 +420,31 @@ export type FMOpResult =
   | { ok: true; count: number }
   | { ok: false; reason: 'NOT_FOUND' | 'SELF_SUBTREE' | 'SAVE_FAILED'; message: string };
 
+/**
+ * 【v59/T02】批量移动的单项失败明细。
+ * reason 严格复用 FMOpResult 三值，不新增枚举；ref 为原始源 ref，便于页面逐条提示。
+ */
+export interface MoveFailure {
+  ref: NodeRef;
+  reason: 'NOT_FOUND' | 'SELF_SUBTREE' | 'SAVE_FAILED';
+  message: string;
+}
+
+/**
+ * 【v59/T02】批量移动事务结果。
+ * ok:true 表示至少一项成功（failed 可为非空）；ok:false 表示零成功（saveMods 失败时全部计入 failed）。
+ * 无论成败都携带 succeeded / failed，供页面按既有文案汇总。
+ */
+export type FMMoveBatchResult =
+  | { ok: true; count: number; succeeded: NodeRef[]; failed: MoveFailure[] }
+  | {
+      ok: false;
+      reason: 'NOT_FOUND' | 'SELF_SUBTREE' | 'SAVE_FAILED';
+      message: string;
+      succeeded: NodeRef[];
+      failed: MoveFailure[];
+    };
+
 export interface WorkspaceState {
   localMods: LocalMod[];
   selectedPackIds: string[];

@@ -1,159 +1,180 @@
 classDiagram
-    direction LR
-
-    class ValidateResponse {
-        +number user_id
-        +string key
-        +string name
-        +boolean is_premium
-        +boolean is_supporter
-    }
-    class Mod {
-        +number mod_id
-        +string name
-        +string summary
-        +string description
-        +NexusAuthor[] authors
-        +string picture_url
-    }
-    class NexusAuthor {
-        +number user_id
-        +string name
-    }
-    class ModFile {
-        +number file_id
-        +string file_name
-        +string version
-        +string category_name
-        +boolean is_primary
-        +number size_kb
-        +string uploaded_at
-    }
-    class DownloadLink {
-        +string URI
-    }
-    class Prerequisite {
-        +number modId
-        +string name
-        +string url
-        +string source
-    }
-    class DownloadItem {
-        +number modId
-        +ModFile file
-        +string kind
-    }
-    class DownloadPlan {
-        +string tier
-        +string action
-        +DownloadItem[] items
-        +Map filePageUrls
-        +string note
-    }
-    class ParsedMod {
-        +number modId
-        +Mod meta
-        +ModFile[] files
-        +ModFile mainFile
-        +ModFile[] chineseFiles
-        +Prerequisite[] prerequisites
-        +string plainSummary
-    }
-    class HistoryEntry {
-        +string id
-        +number modId
-        +number fileId
-        +string downloadedAt
-    }
-    class AppState {
-        +string apiKey
-        +string keyStatus
-        +string tier
-        +ParsedMod[] mods
-        +Map selectedFiles
-        +HistoryEntry[] history
-        +string theme
-        +string tab
+    %% ===== v59 新增：移动目标层级树 =====
+    class MoveCursor {
+        <<discriminated union>>
+        kind : root | mount | archive
+        path : FMPath | string
+        targetRef : NodeRef
     }
 
-    class APP_CONFIG {
-        +string gameDomain
-        +string apiBaseUrl
-        +string webBaseUrl
-        +Map storageKeys
-    }
-    class ApiPath {
-        +validate() string
-        +modInfo(modId) string
-        +files(modId) string
-        +downloadLink(modId, fileId) string
-        +filePage(modId, fileId) string
+    class MoveTargetEntry {
+        ref : NodeRef
+        navRef : NodeRef
+        name : string
+        count : number
+        isSynthetic : boolean
+        blocked : boolean
     }
 
-    class NexusApiClient {
-        +request(path, apiKey, signal) Promise
-        +validateKey(apiKey) Promise~KeyValidationResult~
-        +fetchModInfo(modId, apiKey) Promise~Mod~
-        +fetchFiles(modId, apiKey) Promise~ModFile[]~
-        +getDownloadLink(modId, fileId, apiKey) Promise~string~
-    }
-    class ModParser {
-        +parseModIds(input) number[]
-        +stripBBCode(bbcode) string
-        +isChineseFile(file) boolean
-        +findChineseFiles(files, desc) ModFile[]
-        +pickMainFile(files) ModFile
-        +detectPrerequisites(meta, text) Prerequisite[]
-        +buildParsedMod(id, meta, files) ParsedMod
-        +buildDownloadPlan(mod, fileId, includeZh, tier, manual) DownloadPlan
-    }
-    class DownloadService {
-        +executeDownloadPlan(plan, apiKey, onProgress) Promise~DownloadResult[]~
-    }
-    class DownloadUtils {
-        +triggerBrowserDownload(url, filename) void
-        +openFilePage(url) void
-        +copyText(text) Promise~boolean~
-    }
-    class AppStore {
-        -AppState state
-        +useApp() Store
-        +validate() Promise
-        +resolveMods(input) Promise
-        +selectFile(modId, fileId) void
-        +download(modId, manualAction) Promise
-    }
-    class PrerequisiteDB {
-        +KnownMod[] items
-    }
-    class ChineseKeywords {
-        +string[] keywords
-        +Map knownTranslations
+    class moveTargetTree {
+        <<module / pure functions>>
+        +listMoveRootEntries(mods : LocalMod[]) MoveTargetEntry[]
+        +listMoveChildren(mods : LocalMod[], cursor : MoveCursor, archiveIndex : ArchiveIndex) MoveTargetEntry[]
+        +cursorTarget(cursor : MoveCursor) NodeRef
+        +cursorNames(cursor : MoveCursor, mods : LocalMod[]) string[]
     }
 
-    Mod "1" *-- "0..*" NexusAuthor : authors
-    ParsedMod "1" *-- "1" Mod : meta
-    ParsedMod "1" *-- "0..*" ModFile : files
-    ParsedMod "1" *-- "0..*" Prerequisite : prerequisites
-    DownloadPlan "1" *-- "0..*" DownloadItem : items
-    DownloadItem "1" --> "1" ModFile : references
-    DownloadPlan "1" ..> "1" ParsedMod : built from
-    AppState "1" *-- "0..*" ParsedMod : mods
-    AppState "1" *-- "0..*" HistoryEntry : history
+    class MoveTargetTree {
+        <<React component>>
+        -cursor : MoveCursor
+        -archiveIndex : ArchiveIndex
+        -movingRef : boolean
+        -isMoving : boolean
+        +onOpen(entry : MoveTargetEntry) void
+        +onJump(index : number) void
+        +onConfirm() Promise~void~
+        +onCancel() void
+        +renderCurrentLevel() MoveTargetEntry[]
+    }
 
-    APP_CONFIG "1" --> "1" ApiPath : derives
-    NexusApiClient ..> APP_CONFIG : reads
-    NexusApiClient ..> Mod : returns
-    NexusApiClient ..> ModFile : returns
-    NexusApiClient ..> ValidateResponse : returns
-    NexusApiClient ..> DownloadLink : returns
-    ModParser ..> PrerequisiteDB : looks up
-    ModParser ..> ChineseKeywords : looks up
-    ModParser ..> ParsedMod : produces
-    ModParser ..> DownloadPlan : produces
-    DownloadService ..> DownloadPlan : executes
-    DownloadService ..> NexusApiClient : getDownloadLink
-    DownloadService ..> DownloadUtils : triggers
-    AppStore --> NexusApiClient : calls
-    AppStore --> ModParser : calls
-    AppStore --> DownloadService : calls
+    %% ===== 既有组件 =====
+    class FileManagerPage {
+        <<React component>>
+        -mods : LocalMod[]
+        -archiveIndex : ArchiveIndex
+        -moveSource : NodeRef
+        -moveBatchRefs : NodeRef[]
+        -movePickerOpen : boolean
+        -moveArchiveIndexRef : ArchiveIndex
+        +handleMoveSelected() void
+        +getMoveArchiveIndex() ArchiveIndex
+        +onMovePicked(target : NodeRef) Promise~void~
+    }
+
+    class Breadcrumb {
+        <<reused component>>
+        +path : FMPath
+        +names : string[]
+        +rootLabel : string
+        +onJump(index : number) void
+    }
+
+    class AppActions {
+        <<useAppState>>
+        +fmMove(source : NodeRef, targetDir : NodeRef, archiveIndex : ArchiveIndex) Promise~FMOpResult~
+        +fmMoveBatch(sources : NodeRef[], targetDir : NodeRef, archiveIndex : ArchiveIndex) Promise~FMMoveBatchResult~
+        +commitFMMods(changed : LocalMod[]) Promise~boolean~
+        +commitWholeModTransfer(savedMods : LocalMod[], sourceModIds : string[]) Promise~boolean~
+    }
+
+    %% ===== 既有纯工具 =====
+    class archiveTree {
+        <<module>>
+        +buildArchiveIndex(mods : LocalMod[]) ArchiveIndex
+        +listArchiveChildren(index : ArchiveIndex, segments : string[]) ArchiveNode[]
+        +resolveArchiveWriteTarget(index : ArchiveIndex, mods : LocalMod[], target : NodeRef) ArchiveWriteTarget
+        +archiveRef(path : string) NodeRef
+        +isArchiveRef(ref : NodeRef) boolean
+    }
+
+    class virtualFS {
+        <<module>>
+        +listVirtualChildren(path : FMPath, mods : LocalMod[]) VirtualNode[]
+        +pathDisplayNames(path : FMPath, mods : LocalMod[]) string[]
+        +isInSubtree(source : NodeRef, target : NodeRef, mods : LocalMod[]) boolean
+        +refToKey(ref : NodeRef) string
+        +parseRefKey(key : string) NodeRef
+    }
+
+    class fsTree {
+        <<module>>
+        +findNode(tree : FSTreeNode[], nodeId : string) FSTreeNode
+        +deleteNode(tree : FSTreeNode[], nodeId : string) FSTreeNode[]
+        +insertNode(tree : FSTreeNode[], parentId : string, node : FSTreeNode) FSTreeNode[]
+        +computeStats(tree : FSTreeNode[]) TreeStats
+    }
+
+    class systemEntry {
+        <<module>>
+        +isSystemEntry(name : string) boolean
+    }
+
+    class dbService {
+        <<module>>
+        +saveMods(mods : LocalMod[]) Promise~void~
+        +loadAllMods() Promise~LocalMod[]~
+        +deleteMod(id : string) Promise~void~
+    }
+
+    class workspaceReducer {
+        <<reducer>>
+        +REPLACE_LOCAL_MODS(mods : LocalMod[]) WorkspaceState
+        +CLEAR_FM_SELECTION() WorkspaceState
+        +REMOVE_LOCAL_MOD(id : string) WorkspaceState
+        +HYDRATE_LIBRARY(mods : LocalMod[]) WorkspaceState
+    }
+
+    %% ===== 数据类型 =====
+    class FMOpResult {
+        <<union>>
+        ok : boolean
+        count : number
+        reason : NOT_FOUND | SELF_SUBTREE | SAVE_FAILED
+        message : string
+    }
+
+    class FMMoveBatchResult {
+        <<union : new>>
+        ok : boolean
+        count : number
+        succeeded : NodeRef[]
+        failed : MoveFailure[]
+        reason : NOT_FOUND | SELF_SUBTREE | SAVE_FAILED
+        message : string
+    }
+
+    class MoveFailure {
+        ref : NodeRef
+        reason : string
+        message : string
+    }
+
+    class LocalMod {
+        id : string
+        name : string
+        sourcePath : string
+        fileTree : FSTreeNode[]
+        fileCount : number
+        totalSize : number
+    }
+
+    class ArchiveIndex {
+        roots : ArchiveNode[]
+        byPath : Map~string, ArchiveNode~
+        +filesByPrefix(path : string) FlatFileItem[]
+    }
+
+    %% ===== 关系 =====
+    FileManagerPage "1" --> "1" MoveTargetTree : renders on move
+    FileManagerPage "1" --> "1" Breadcrumb : reused in main list
+    FileManagerPage ..> AppActions : calls fmMove / fmMoveBatch
+    MoveTargetTree "1" --> "1" moveTargetTree : uses pure helpers
+    MoveTargetTree "1" --> "1" Breadcrumb : path display
+    MoveTargetTree ..> virtualFS : mount level + self-loop guard
+    MoveTargetTree ..> archiveTree : archive level + lazy index
+    moveTargetTree ..> virtualFS : listVirtualChildren / pathDisplayNames
+    moveTargetTree ..> archiveTree : listArchiveChildren / archiveRef
+    moveTargetTree ..> systemEntry : junk filtering
+    moveTargetTree "1" --> "1" MoveCursor : consumes
+    moveTargetTree "1" --> "*" MoveTargetEntry : produces
+    MoveTargetTree ..> FMMoveBatchResult : awaits on confirm
+    AppActions ..> archiveTree : resolveArchiveWriteTarget (once)
+    AppActions ..> fsTree : delete / insert / stats
+    AppActions ..> dbService : saveMods single transaction
+    AppActions ..> workspaceReducer : REPLACE_LOCAL_MODS once
+    AppActions ..> FMOpResult : returns
+    AppActions ..> FMMoveBatchResult : returns
+    FMMoveBatchResult "1" --> "*" MoveFailure : contains
+    dbService ..> LocalMod : persists
+    workspaceReducer ..> LocalMod : stores
+    FileManagerPage "1" --> "1" ArchiveIndex : page index reused by picker

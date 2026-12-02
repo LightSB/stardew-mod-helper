@@ -5,7 +5,7 @@
  * 数据层零改动：虚拟根树、8 个 FM action、saveMods、packTreeToZip 全部复用；
  * 点击分派与 7 项操作文案逐字保留；五套勾选严格隔离——FM 只写 fmSelectedNodeKeys。
  */
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useApp } from '../../hooks/useAppState';
 import useFMGesture from '../../hooks/useFMGesture';
 import useUnifiedSelection from '../../hooks/useUnifiedSelection';
@@ -71,7 +71,6 @@ import { collectOutdatedModIds } from '../../utils/outdatedMods';
 import { classifyDeleteTargets, type DeleteClassification } from '../../utils/fmDeleteTargets';
 import {
   listVirtualChildren,
-  mountPointName,
   parseRefKey,
   pathDisplayNames,
   refToKey,
@@ -92,6 +91,7 @@ import ImagePreviewDialog from './ImagePreviewDialog';
 import JsonEditDialog from './JsonEditDialog';
 import LibrarySearch from './LibrarySearch';
 import ManifestEditDialog from './ManifestEditDialog';
+import MoveTargetTree from './MoveTargetTree';
 import ParseIssuesPanel from './ParseIssuesPanel';
 import ProgressBar from './ProgressBar';
 
@@ -219,52 +219,11 @@ function archiveModRootPath(mod: LocalMod): FMPath {
   return parts.map((_, index) => archiveRef(parts.slice(0, index + 1).join('/')));
 }
 
-/** 可移动目标项：挂载点 + 真实各级目录 + 【v58/T03】归档目录（含合成目录）。 */
-interface MoveTarget {
-  ref: NodeRef;
-  label: string;
-}
-
 /**
- * 全部可移动目标，供移动目标选择器使用。
- * 【v58/T03/Q6】追加归档索引中 kind==='dir' 的目录目标：真实目录用真实 ref + archivePath 作 label，
- * 合成目录用 archiveRef(archivePath)。按 refToKey 全局去重，真实节点先入列故真实优先。
+ * 【v59/T03/P0-3】v58 的 MoveTarget / collectMoveTargets / moveTargets memo 已整体删除。
+ * 全库拍平在首屏遍历一次 fileTree、再渲染上千按钮，是「移动慢 + 启动慢」的共同放大器；
+ * 现由 MoveTargetTree + moveTargetTree.ts 按当前层惰性展开替代。
  */
-function collectMoveTargets(mods: LocalMod[], archiveIndex?: ArchiveIndex | null): MoveTarget[] {
-  const targets: MoveTarget[] = [];
-  const seen = new Set<string>();
-  const push = (ref: NodeRef, label: string): void => {
-    const key = refToKey(ref);
-    if (seen.has(key)) {
-      return;
-    }
-    seen.add(key);
-    targets.push({ ref, label });
-  };
-  for (const mod of mods) {
-    push({ modId: mod.id, nodeId: null }, mountPointName(mod));
-    const walk = (nodes: FSTreeNode[], prefix: string): void => {
-      for (const node of nodes) {
-        if (!node || node.kind !== 'dir') {
-          continue;
-        }
-        const label = prefix.length > 0 ? `${prefix}/${node.name}` : node.name;
-        push({ modId: mod.id, nodeId: node.nodeId }, label);
-        walk(Array.isArray(node.children) ? node.children : [], label);
-      }
-    };
-    walk(Array.isArray(mod.fileTree) ? mod.fileTree : [], '');
-  }
-  if (archiveIndex) {
-    archiveIndex.byPath.forEach((node) => {
-      if (node.kind !== 'dir' || node.archivePath.length === 0) {
-        return;
-      }
-      push(node.isSynthetic ? archiveRef(node.archivePath) : node.ref, node.archivePath);
-    });
-  }
-  return targets;
-}
 
 /**
  * 工作区唯一页面：浏览 / 搜索 / 操作共用一处任务栏与第五套勾选。
@@ -273,6 +232,9 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const { state, actions } = useApp();
   const { pushToast } = useToast();
   const mods: LocalMod[] = Array.isArray(state.localMods) ? state.localMods : [];
+  // 【v59/T05/P1】非紧急派生延后一帧：首帧只渲染当前层列表，folderTree / outdated / batch
+  // 在浏览器空闲帧补齐。archiveIndex 与 children 仍走紧急 mods（归档视图零回退）。
+  const deferredMods = useDeferredValue(mods);
   // 【v58/T05 序3】modById Map：selectedRefs / 搜索命中过滤从 O(n×m) 降为 O(1) 查表。
   const modById = useMemo(() => {
     const map = new Map<string, LocalMod>();
@@ -380,7 +342,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       ? currentArchiveNode.ref
       : archiveRef(currentArchivePath))
     : { modId: currentModId, nodeId: parentId };
-  const moveTargets = useMemo(() => collectMoveTargets(mods, archiveIndex), [mods, archiveIndex]);
 
   // 【v48/T01+T04】统一勾选门面：phase 不进 WorkspaceState；FM 只写 node 作用域。
   const selection = useUnifiedSelection();
@@ -414,6 +375,11 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   /** 【v55/T02/Q4】多选移动目标集合；非空时逐个移动并汇总，空时走单选 moveSource。 */
   const [moveBatchRefs, setMoveBatchRefs] = useState<NodeRef[]>([]);
   const [movePickerOpen, setMovePickerOpen] = useState(false);
+  /** 【v59/T03】惰性归档索引：按 mods 引用失效、关闭即清空；挂载点浏览路径永不构建。 */
+  const moveArchiveIndexRef = useRef<ArchiveIndex | null>(null);
+  const moveIndexModsRef = useRef<LocalMod[] | null>(null);
+  /** 【v59/T03/P0-4】提交期防重入：多点几次不会叠乘第二轮事务。 */
+  const moveSubmittingRef = useRef(false);
   const [folderCheckOpen, setFolderCheckOpen] = useState(false);
   // 【v52/T02】按 ID 勾选卡片与 showIds 局部态已移除；存储键常量保留兼容。
   // 【v52/T04】重复报告全屏页唯一真值（会话态，不持久化）。
@@ -460,7 +426,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
 
   /* ===== 既有功能入口所需派生数据（与 LocalModLibrary 同口径） ===== */
   const folderTreeUi = state.folderTreeUi ?? DEFAULT_FOLDER_TREE_UI;
-  const tree = useMemo(() => buildFolderTree(mods), [mods]);
+  const tree = useMemo(() => buildFolderTree(deferredMods), [deferredMods]);
   const checkedKeys = useMemo(() => new Set(folderTreeUi.checkedFolderKeys ?? []), [folderTreeUi.checkedFolderKeys]);
   const targetLocalIds = useMemo(() => resolveCheckModIds(tree, checkedKeys), [tree, checkedKeys]);
   const folderCheckedModIds = useMemo(() => resolveCheckedModIdSet(tree, checkedKeys), [tree, checkedKeys]);
@@ -474,7 +440,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     [tree.roots, sort],
   );
   const realModCount = useMemo(() => mods.filter(isRealMod).length, [mods]);
-  const outdatedCount = useMemo(() => collectOutdatedModIds(mods).length, [mods]);
+  const outdatedCount = useMemo(() => collectOutdatedModIds(deferredMods).length, [deferredMods]);
   const totalSizeBytes = useMemo(
     () => mods.reduce((sum, mod) => sum + (Number(mod.totalSize) || 0), 0),
     [mods],
@@ -484,9 +450,9 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const checkingDone = Math.min(checkingTotal, Math.max(0, checkingTotal - state.checkingIds.length));
   const batchMods = useMemo<LocalMod[]>(
     () => (batchScope === 'selected'
-      ? mods.filter((mod) => isRealMod(mod) && state.selectedPackIds.includes(mod.id))
-      : mods.filter(isRealMod)),
-    [batchScope, mods, state.selectedPackIds],
+      ? deferredMods.filter((mod) => isRealMod(mod) && state.selectedPackIds.includes(mod.id))
+      : deferredMods.filter(isRealMod)),
+    [batchScope, deferredMods, state.selectedPackIds],
   );
 
   const handleBatchSuffix = async (suffix: string): Promise<BatchSuffixSummary> => {
@@ -805,10 +771,91 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   };
 
   /**
-   * 【v55/T02/Q4 · v58/T02/Q6】多选移动：合成目录展开为子树真实 ref，真实节点/挂载点原样；
-   * 去重后打开一次目标选择器（目标含归档目录），选中后逐个移动并汇总成功数，失败项逐条 toast。
+   * 【v59/T03】归档索引惰性来源：归档视图直接复用页面 archiveIndex（零构建）；
+   * 否则首次进入归档根才 buildArchiveIndex 一次，按 mods 引用失效，关闭即清空。
+   */
+  const getMoveArchiveIndex = useCallback((): ArchiveIndex | null => {
+    if (archiveIndex) {
+      return archiveIndex;
+    }
+    if (moveIndexModsRef.current === mods && moveArchiveIndexRef.current) {
+      return moveArchiveIndexRef.current;
+    }
+    moveIndexModsRef.current = mods;
+    moveArchiveIndexRef.current = buildArchiveIndex(mods);
+    return moveArchiveIndexRef.current;
+  }, [archiveIndex, mods]);
+
+  /** 关闭即卸载选择器，并主动释放惰性索引引用（iOS 内存友好）。 */
+  const closeMovePicker = useCallback((): void => {
+    setMovePickerOpen(false);
+    setMoveSource(null);
+    setMoveBatchRefs([]);
+    moveArchiveIndexRef.current = null;
+    moveIndexModsRef.current = null;
+    moveSubmittingRef.current = false;
+  }, []);
+
+  /**
+   * 【v59/T03】单源仍走 fmMove（保留「已移动 ${finalName}」），多源走 fmMoveBatch（单事务）。
+   * 成功/失败文案逐字沿用 v58；只有归档目标才传惰性索引，挂载点目标绝不触发生成。
+   */
+  const onMovePicked = useCallback(async (
+    target: NodeRef,
+    index: ArchiveIndex | null,
+  ): Promise<void> => {
+    if (moveSubmittingRef.current) {
+      return;
+    }
+    moveSubmittingRef.current = true;
+    const sources: NodeRef[] = moveBatchRefs.length > 0
+      ? moveBatchRefs
+      : (moveSource ? [moveSource] : []);
+    if (sources.length === 0) {
+      closeMovePicker();
+      return;
+    }
+    // Q4：不设硬上限，>50 仅一次提示引导分批，绝不截断。
+    if (sources.length > 50) {
+      pushToast('本次移动项目较多，建议分批处理', 'info');
+    }
+    try {
+      if (sources.length === 1) {
+        const result = await actions.fmMove(sources[0], target, index);
+        if (result.ok) {
+          closeMovePicker();
+        } else {
+          pushToast(result.message, 'error');
+        }
+        return;
+      }
+      const result = await actions.fmMoveBatch(
+        sources,
+        target,
+        isArchiveRef(target) ? index : null,
+      );
+      if (result.ok) {
+        selection.clear('node');
+        pushToast(`已移动 ${result.succeeded.length} 项`, 'success');
+      } else {
+        for (const failure of result.failed) {
+          pushToast(failure.message, 'error');
+        }
+      }
+      closeMovePicker();
+    } finally {
+      moveSubmittingRef.current = false;
+    }
+  }, [moveBatchRefs, moveSource, actions, pushToast, selection, closeMovePicker]);
+
+  /**
+   * 【v55/T02/Q4 · v58/T02/Q6 · v59/T03】多选移动：合成目录展开为子树真实 ref，真实节点/挂载点原样；
+   * 去重后打开一次层级选择器；单选走 fmMove，多选走单事务 fmMoveBatch。
    */
   const handleMoveSelected = (): void => {
+    if (moveSubmittingRef.current || movePickerOpen) {
+      return;
+    }
     if (selectedRefs.length === 0) {
       pushToast('请先勾选要移动的文件夹', 'error');
       return;
@@ -829,7 +876,14 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       pushToast(PARTIAL_DELETE_SKIP_HINT, 'info');
       return;
     }
-    setMoveBatchRefs(expanded);
+    // 单源/多源分流：文案分别由 fmMove 与 onMovePicked 按既有口径产出。
+    if (expanded.length === 1) {
+      setMoveBatchRefs([]);
+      setMoveSource(expanded[0]);
+    } else {
+      setMoveBatchRefs(expanded);
+      setMoveSource(null);
+    }
     setMovePickerOpen(true);
   };
 
@@ -1248,69 +1302,17 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         </Portal>
       )}
 
-      {/* 移动目标选择器：单选（moveSource）或多选批量（moveBatchRefs） */}
+      {/* 【v59/T03/P0】层级移动目标选择器：只列当前层；单源 fmMove / 多源 fmMoveBatch；防重入 */}
       {movePickerOpen && (moveSource || moveBatchRefs.length > 0) && (
-        <Portal>
-          <div className="modal-mask" role="dialog" aria-modal="true" aria-label="移动目标">
-            <div className="app-card modal-scroll w-full max-w-md p-5">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-[var(--app-text)]">移动到文件夹</h3>
-                <button type="button" className="secondary-btn text-xs" onClick={() => setMovePickerOpen(false)}>取消</button>
-              </div>
-              <ul className="mt-3 space-y-1">
-                {moveTargets.map((target) => (
-                  <li key={`${target.ref.modId}::${target.ref.nodeId ?? '@root'}`}>
-                    <button
-                      type="button"
-                      className="tap-target w-full truncate rounded-lg px-2 py-2 text-left text-xs text-[var(--app-text)]"
-                      onClick={() => {
-                        // 【v55/T02/Q4】批量：逐个移动并汇总成功数，失败逐条 toast。
-                        if (moveBatchRefs.length > 0) {
-                          void (async () => {
-                            let succeeded = 0;
-                            let failed = 0;
-                            for (const ref of moveBatchRefs) {
-                              const result = await actions.fmMove(ref, target.ref);
-                              if (result.ok) {
-                                succeeded += 1;
-                              } else {
-                                failed += 1;
-                                pushToast(result.message, 'error');
-                              }
-                            }
-                            if (succeeded > 0) {
-                              selection.clear('node');
-                              pushToast(`已移动 ${succeeded} 项`, 'success');
-                            }
-                            if (succeeded > 0 || failed > 0) {
-                              setMovePickerOpen(false);
-                              setMoveBatchRefs([]);
-                            }
-                          })();
-                          return;
-                        }
-                        if (!moveSource) {
-                          return;
-                        }
-                        void actions.fmMove(moveSource, target.ref).then((result) => {
-                          if (result.ok) {
-                            setMovePickerOpen(false);
-                            setMoveSource(null);
-                          } else {
-                            pushToast(result.message, 'error');
-                          }
-                        });
-                      }}
-                      aria-label={`移动到 ${target.label}`}
-                    >
-                      {target.label}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        </Portal>
+        <MoveTargetTree
+          sources={moveBatchRefs.length > 0 ? moveBatchRefs : (moveSource ? [moveSource] : [])}
+          mods={mods}
+          defaultArchive={archiveView}
+          sort={sort}
+          getMoveArchiveIndex={getMoveArchiveIndex}
+          onConfirm={onMovePicked}
+          onCancel={closeMovePicker}
+        />
       )}
 
       {/* 文件夹勾选面板：检测范围口径与 LocalModLibrary 完全一致 */}

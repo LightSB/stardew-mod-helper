@@ -1,0 +1,94 @@
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant MP as main.tsx / useAppState
+    participant FP as FileManagerPage
+    participant MT as MoveTargetTree
+    participant UT as moveTargetTree (pure)
+    participant AC as archiveTree
+    participant VF as virtualFS
+    participant ST as useAppState actions
+    participant FS as fsTree
+    participant DB as dbService / IndexedDB
+    participant RD as workspaceReducer
+
+    Note over U,RD: ===== 启动路径（P0-3 / P1-1）=====
+    U->>MP: 打开 PWA（主屏）
+    MP->>DB: hydrateLibrary → loadAllMods (cursor 或 getAll)
+    DB-->>MP: LocalMod[]
+    MP->>RD: HYDRATE_LIBRARY（单次 dispatch）
+    RD-->>FP: state.localMods 更新
+    FP->>FP: modById / children(挂载点) / buildFolderTree
+    Note right of FP: 已删除 collectMoveTargets 全库遍历<br/>archiveIndex 仅 archiveView 构建<br/>validateSilent 延后 (P1)
+    FP-->>U: 首屏挂载点列表
+
+    Note over U,RD: ===== 打开移动目标选择器（层级、按需展开）=====
+    U->>FP: 勾选节点 → 底栏「移动」
+    FP->>VF: resolveArchiveNodeRefs(archiveIndex, refs)
+    VF-->>FP: expanded NodeRef[]（合成已展开为真实 ref）
+    FP->>MT: 渲染 Portal（sources=expanded, getMoveArchiveIndex）
+    MT->>UT: listMoveRootEntries(mods)
+    UT->>VF: listVirtualChildren([], mods) → 挂载点
+    UT-->>MT: [归档根, ...挂载点]（只当前层）
+    MT-->>U: 顶层列表（~10~50 行，非全库拍平）
+
+    U->>MT: 点「assets」进入
+    MT->>UT: listMoveChildren(mods, cursor=mount, archiveIndex)
+    UT->>VF: listVirtualChildren(path, mods) → 当前层子目录
+    UT->>VF: isInSubtree(each, sources) → blocked 标记
+    UT-->>MT: 当前层 MoveTargetEntry[]
+    MT-->>U: 子层列表 + 面包屑「全部文件 / 模组 / assets」
+
+    opt 用户进入「归档根」（惰性）
+        U->>MT: 点「归档根（合并视图）」
+        MT->>FP: getMoveArchiveIndex()
+        alt archiveView 已构建
+            FP-->>MT: 复用页面 archiveIndex（零构建）
+        else 首次需要
+            FP->>AC: buildArchiveIndex(mods)（仅此一次）
+            AC-->>FP: ArchiveIndex
+            FP-->>MT: ArchiveIndex
+        end
+        MT->>UT: listMoveChildren(mods, cursor=archive, index)
+        UT->>AC: listArchiveChildren(index, [path])
+        AC-->>UT: ArchiveNode[]（真实 ref / 合成 archiveRef）
+        UT-->>MT: 合成目录与真实目录分层显示
+    end
+
+    Note over U,RD: ===== 确认：单事务批量移动（根治 N 次重建/事务/dispatch）=====
+    U->>MT: 点「移动到当前文件夹」
+    MT->>MT: movingRef 锁 + isMoving 禁用（防多点重启）
+    MT->>UT: cursorTarget(cursor) → target NodeRef
+    UT-->>MT: target（挂载点 / 真实 ref / archiveRef）<br/>archive 游标携带最后进入项的真实 ref
+    MT->>VF: isInSubtree(any source, target, mods)
+    alt 命中自环
+        VF-->>MT: true
+        MT-->>U: 禁用确认 + 既有提示「不能将文件夹移动到自身或其子目录中」
+    else 合法
+        VF-->>MT: false
+        alt sources.length === 1
+            MT->>ST: fmMove(source, target, archiveIndex)
+            Note right of ST: 加可选第三参，跳过重复 buildArchiveIndex
+        else sources.length > 1
+            MT->>ST: fmMoveBatch(sources, target, archiveIndex only if isArchiveRef(target))
+            ST->>VF: isInSubtree（原始 ref 自环判定）
+            ST->>AC: resolveArchiveWriteTarget(index, mods, target)（仅一次）
+            AC-->>ST: ArchiveWriteTarget（承载 mod + ensureDirs）
+            loop 每个 source（内存工作副本 working Map）
+                ST->>FS: findNode / deleteNode / insertNode / computeStats
+                FS-->>ST: 变更后树（working mod）
+            end
+            ST->>DB: saveMods(changed)（单事务，一次结构化克隆）
+            DB-->>ST: ok / reject
+            alt 落库失败
+                ST-->>MT: {ok:false, reason:SAVE_FAILED}（零 dispatch，UI 保持旧态）
+            else 落库成功
+                ST->>RD: REPLACE_LOCAL_MODS(changed) + CLEAR_FM_SELECTION（各一次）
+                ST->>DB: 整包源则 deleteMod（两阶段）
+                ST-->>MT: {ok:true, count:N, succeeded, failed}
+            end
+        end
+        MT->>FP: onMovePicked(result)
+        FP-->>U: toast「已移动 N 项」/ 失败逐条 message（文案逐字不变）
+        MT->>MT: 关闭 Portal → 卸载 + 清空惰性 archiveIndex ref
+    end

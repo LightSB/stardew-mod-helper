@@ -105,10 +105,53 @@ export function saveMods(mods: LocalMod[]): Promise<void> {
   );
 }
 
-/** 读取全部本地模组（顺序按 addedAt 由调用方排序）。 */
-export async function loadAllMods(): Promise<LocalMod[]> {
-  const mods = await withStore<unknown[]>(STORE_MODS, 'readonly', (store) => store.getAll());
-  return (Array.isArray(mods) ? mods : []).map(normalizeLocalMod);
+/**
+ * 【v59/T04/P0】读取全部本地模组：openCursor 逐条 normalize。
+ *
+ * 与 getAll() 完全等价：同一只读事务、同一主键升序遍历顺序、同一 normalizeLocalMod 结果；
+ * 区别在于每条记录的 normalize 发生在独立 onsuccess tick，长任务被拆散，主线程不再长时间冻结。
+ * 仍然只返回一次完整数组，由 hydrateLibrary 单次 HYDRATE_LIBRARY dispatch，避免半库可见。
+ * 不读 Blob 字节、不改持久化格式、不丢数据。
+ */
+export function loadAllMods(): Promise<LocalMod[]> {
+  return openDB().then(
+    (db) => new Promise<LocalMod[]>((resolve, reject) => {
+      const mods: LocalMod[] = [];
+      let settled = false;
+      const finish = (action: () => void): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        action();
+      };
+      try {
+        const transaction = db.transaction(STORE_MODS, 'readonly');
+        const request = transaction.objectStore(STORE_MODS).openCursor();
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (cursor) {
+            // 每次 tick 只归一化一条；cursor.continue() 交给下一个事件循环。
+            mods.push(normalizeLocalMod(cursor.value));
+            cursor.continue();
+            return;
+          }
+          finish(() => resolve(mods));
+        };
+        request.onerror = () => {
+          finish(() => reject(request.error ?? new Error('本地数据库读取失败')));
+        };
+        transaction.onerror = () => {
+          finish(() => reject(transaction.error ?? new Error('本地数据库读取失败')));
+        };
+        transaction.onabort = () => {
+          finish(() => reject(transaction.error ?? new Error('本地数据库读取失败')));
+        };
+      } catch (error) {
+        finish(() => reject(error));
+      }
+    }),
+  );
 }
 
 /** 删除单个模组。 */

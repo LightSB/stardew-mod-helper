@@ -220,6 +220,12 @@ html[data-font='custom'] body {
   .fm-row:last-child { @apply border-b-0; }
   .fm-row:hover { background: var(--chip-main-bg); }
   .fm-row--selected { background: var(--chip-main-bg); }
+  /* 【v59/T03】移动层级选择器底部确认栏：仅样式，z-index 沿用 .modal-mask z-50 不变 */
+  .move-target-footer {
+    @apply sticky bottom-0 border-t pt-3;
+    border-color: var(--app-border);
+    background-color: var(--app-surface);
+  }
   /* 【v54/T01】长按禁系统文字弹窗：仅对文件行容器后代禁选 + 关 iOS touch callout。
      精确避开 .desc-scroll（说明区 user-select:text，v32:84-91 源码断言零改），不动 textarea:focus。 */
   .fm-node-list, .fm-node-list * {

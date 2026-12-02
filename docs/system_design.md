@@ -1,532 +1,395 @@
-# 星露谷模组管理 PWA — 系统设计与任务分解（v20）
+# 星露谷 N 网模组管理 PWA — v59 增量设计：移动体验根治 + 启动削峰
 
-> 架构师：高见远（Gao）
-> 依据：已确认 PRD（需求组 A 下载页批量打开 / B 更新检测联动 / C 咨询非开发项）
-> 技术栈：React 18 + TypeScript + Tailwind CSS + Context/useReducer + Vite + Vitest（iPhone Safari 为目标设备）
-> 性质：对既有代码库的增量改造，**无新增第三方依赖**
-
----
-
-## 0. 代码核实结论（行号已复核，作为设计依据）
-
-| # | 核实项 | 实际代码事实 | 对设计的影响 |
-|---|---|---|---|
-| 1 | `AppState.selectedPackIds` | `string[]`，`domain.ts:197`；存的是 `LocalMod.id`（UUID），不是 modId | 下载页数字 modId 不能直接混入，须编码为命名空间键 |
-| 2 | 勾选态持久化 | `useAppState.tsx:661,751,789,807,828,1011` 共 6 处 `saveMeta('selectedPackIds', ...)`；`hydrateLibrary:1370-1374` 恢复 | PRD 要求"不持久化"，必须建立持久化白名单过滤 |
-| 3 | `download` 校验 | `useAppState.tsx:564-568` fileId 校验位于 open/copy 共用路径上 | A1 需把 open/copy 提前分流 |
-| 4 | 链接生成 | `buildDownloadPlan`（`modParser.ts:271-312`）产出 `apiPath.filePage`（带 `file_id`）；`apiPath.modPage` 已在 `config/index.ts:100-101` 存在 | open/copy 须绕过 buildDownloadPlan，直接用 `apiPath.modPage` |
-| 5 | `openFilePage` | `utils/download.ts:54-62`，被拦截时 `window.location.href = url` | 批量打开**禁止复用**，否则跳走当前页打断浏览 |
-| 6 | `checkUpdates` | `useAppState.tsx:831-886`；toast 在 873-878；回调用 `stateRef.current.localMods` 读最新值 | B2 联动必须读 `stateRef.current`，不能读闭包 `state` |
-| 7 | `statusOrder` | `LocalModLibrary.tsx:20` + `:92`，`{outdated:0, latest:1}` | B1 保持不动 |
-| 8 | `resolveMods` | `useAppState.tsx:442-493`，签名 `resolveMods(input?: string)`，内部 `parseModIds(input ?? state.idsInput)` | B4 必须**显式传参**，不能依赖刚 dispatch 的 `idsInput` |
-| 9 | `LocalMod` 主 ID | `nexusModIds[0]`（`LocalModCard.tsx:32` 即 `primaryModId`） | B2/B3/B4 提取待更新 ID 统一取主 ID |
-| 10 | `copyText` | `utils/download.ts:65-96`，Clipboard API + `execCommand` 兜底 | iOS 可直接使用，作为批量打开降级路径 |
+> 架构师：高见远（Gao） · 基线：v58 / commit `312036a` · 状态：**仅设计，不含代码实现**
+> 本文所有行号基于 `312036a` 实际源码逐文件核对；主理人给出的线索已独立复核，**确认 3 条、纠正 2 条、补充 5 条新根因**。
+> 目标：解决「移动慢/工具内重启」「移动目标拍平不分层」「启动慢」三个真实体验问题。
 
 ---
 
-## Part A 系统设计
+## 0. 读码基线（TL;DR）
 
-### 1. 实现方案与框架选型
-
-#### 1.1 框架选型：全部沿用，零新增
-
-| 层 | 选型 | 决定 |
+| 主理人线索 | 复核结论 | 关键证据 |
 |---|---|---|
-| UI | React 18.3 + TypeScript 5.6 | 沿用，不引入组件库（现有 Tailwind + 自定义 `primary-btn/secondary-btn/chip` 已够用） |
-| 样式 | Tailwind CSS 3.4 | 沿用，新 UI 复用既有 class 与 `var(--app-*)` CSS 变量 |
-| 状态 | Context + `useReducer`（`useAppState.tsx` + `workspaceReducer.ts`） | 沿用；新 action 走既有 reducer 联合类型，不引入 Zustand/Redux |
-| 构建/测试 | Vite 5 + Vitest 2 + jsdom | 沿用，新纯函数与 action 均可单测 |
-| 外部链接 | `apiPath.modPage` + 原生 `window.open` + `copyText` | 不引入第三方库 |
+| `:383 collectMoveTargets` 全库拍平，`:233-266` 递归整库 + 归档目录 | ✅ **确认** | `FileManagerPage.tsx:233-267` 拼 `prefix/node.name` 全路径 label；`:1261-1309` 一个 `<ul>` 全量渲染 |
+| `fmMove:1267` 每次 `buildArchiveIndex(mods)` | ✅ **确认，但需限定** | `useAppState.tsx:1266-1268`；**仅 target 为 `archiveRef` 时触发**，非所有移动 |
+| `loadAllMods` `getAll()` 全量 Blob + `normalizeTreeNodes` 递归 | ⚠️ **部分纠正** | `dbService.ts:109-112` 确为一次性 `getAll()`；但 `getAll()` 是单次事务、Blob 通常不复制字节。**更重的 CPU 在 `normalizeTreeNodes`（`:48-84`）与首屏 `collectMoveTargets`（`:383`）对全库 fileTree 的遍历** |
+| 启动多全量派生 | ✅ **确认并扩展** | `FileManagerPage.tsx:277/294/326/383/463/477/485` 共 7+ 个 `useMemo` 在首屏同步算，其中 `collectMoveTargets` 与归档视图的 `buildArchiveIndex` 是全库 fileTree 级 |
+| 「重启」= OOM | ⚠️ **高度疑似，无法仅凭代码 100% 定性** | 证据链见 §1.1；给出验证方法，且 P0 方案对 OOM/非 OOM 同样有效 |
 
-#### 1.2 三个关键抽象
-
-**（A）统一勾选态：单一字段 + 命名空间隔离 + 持久化白名单**
-
-保留 PRD 决策"A2/A3/B2/B4 共用 `selectedPackIds`"，用键编码区分两类语义：
-
-```
-本地库打包项（既有）： UUID 原样，例如 "b3f2c1d4-..."
-下载页模组项（新增）： `mod:${modId}`，例如 "mod:12345"
-```
-
-- 新增纯函数模块 `selectionKeys.ts`：`modKey / isModKey / modIdFromKey / splitSelection`，是所有读写该字段的唯一入口。
-- 新增 3 个 reducer action：`TOGGLE_MOD_SELECT`、`SET_MOD_SELECT`、`CLEAR_MOD_SELECT`，**只操作 `mod:` 项，绝不触碰 UUID 项** → 打包功能零回归。
-- 新增持久化 helper `persistSelectedPackIds(ids)`：`ids.filter(id => !isModKey(id))` 后再 `saveMeta`，替换现有 6 处调用点；`hydrateLibrary` 恢复时同样过滤（兼容旧数据）。
-- 结果：下载页勾选态纯会话内存在、刷新即丢失（满足"不持久化"），且与本地库打包勾选互不干扰。
-
-**（B）modPage 链接单一生成点**
-
-一律 `apiPath.modPage(modId)`（`config/index.ts:100`），禁止在组件/工具里拼接字符串。顺带把 `modParser.ts:40-42` 的私有 `modPageUrl` 收敛到 `apiPath.modPage`（P2 收尾任务）。
-
-**（C）批量打开的 iOS 务实策略**
-
-iOS Safari 的现实：只有**用户手势同步调用栈内**的首个 `window.open` 可靠，后续（尤其异步）大多被拦截。设计不承诺 100% 打开，而是"首开 + 错峰 + 透明反馈 + 可靠降级"四件套：
-
-1. 同步首开：click handler 中在任何 `await` 之前直接打开第 1 个。
-2. 错峰其余：`setTimeout` 阶梯递增（默认 350ms）逐个尝试，桌面端可多开，iOS 上接受被拦截。
-3. 不跳当前页：**不使用** `openFilePage` 的 `location.href` 降级。
-4. 双反馈：toast 说明"已发起 N 个 + 可能被拦截 + 请允许弹窗"，同时常驻"复制全部模组链接（换行分隔）"按钮。
-5. 硬上限 10（配置化），超出截断并提示。
-
-#### 1.3 架构模式
-
-单向数据流不变：`组件 → actions(useAppState) → reducer(AppState) → 组件`。纯逻辑（键编解码、待更新 ID 提取、批量打开计划）下沉到 `src/utils/*` 便于单测；副作用（toast、window.open、copyText、dispatch）留在 action 层。
+**一句话结论**：三个问题不是三个 bug，而是**同一个架构缺陷的三种表现**——「全库全量结构 + 全库全量派生 + 每次操作重复全量」。根治 = 把「全量拍平」改成「按需层级」，把「逐项重复事务」改成「单事务批量」，把「首屏全库派生」改成「打开时才派生」。
 
 ---
 
-### 2. 文件列表及相对路径
+# Part A 系统设计
 
-| 文件 | 性质 | 职责 / 改动要点 | 需求 |
-|---|---|---|---|
-| `src/config/index.ts` | 修改 | `APP_CONFIG` 增 `batchOpen: { maxItems: 10, staggerMs: 350 }`，作为批量上限与错峰间隔唯一来源 | A3 |
-| `src/utils/selectionKeys.ts` | **新增** | `modKey / isModKey / modIdFromKey / splitSelection`，`selectedPackIds` 命名空间编解码唯一入口 | A2/A3/B2 |
-| `src/utils/outdatedMods.ts` | **新增** | `collectOutdatedModIds(localMods): number[]`，提取 outdated 主 `nexusModId`、去重过滤；B2/B3/B4 共用 | B2/B3/B4 |
-| `src/utils/batchOpen.ts` | **新增** | `buildBatchOpenPlan`（纯函数：上限截断 + 生成 links）、`runBatchOpen`（副作用：同步首开 + 错峰其余）、`BatchOpenResult` 类型 | A3 |
-| `src/hooks/workspaceReducer.ts` | 修改 | 新增 3 个 action 与 reducer 分支（只动 `mod:` 项）；新增 `persistableSelection` 过滤；`HYDRATE_LIBRARY` 过滤 `mod:` 项 | A2/A4/B2 |
-| `src/hooks/useAppState.tsx` | 修改 | ① 6 处 saveMeta 改走过滤 helper；② `download` open/copy 提前分流；③ `checkUpdates` 末尾联动自动勾选；④ 新增 5 个 action；⑤ provider 导出 | A1/A3/B2/B3/B4 |
-| `src/components/ModCard.tsx` | 修改 | 卡片顶部加勾选控件（checkbox，`checked = selectedPackIds.includes(modKey(mod.modId))`），调 `toggleModSelect` | A2 |
-| `src/components/BatchActionBar.tsx` | **新增** | 下载页操作条：已选 N 个 / 全选 / 取消全选 / 批量打开 N 网（已选 N 个）/ 复制全部模组链接；放在 ModIdInput 之后、ModCard 列表之前 | A3/A4 |
-| `src/App.tsx` | 修改 | 在 `ModIdInput` 之后插入 `<BatchActionBar />` | A2/A3 |
-| `src/components/DownloadActions.tsx` | 修改(P1) | 文案由"打开 N 网下载/复制链接"改为"打开 N 网主页/复制主页链接"；行为由 A1 的 action 保证 | A1 |
-| `src/components/workspace/OutdatedActions.tsx` | **新增** | 本地库按钮组："复制待更新 ID"、"去下载页"；含 B5 toast 反馈 | B3/B4/B5 |
-| `src/components/workspace/LocalModLibrary.tsx` | 修改 | 在操作区插入 `<OutdatedActions />`；`statusOrder` 保持不变（B1） | B2/B3/B4 |
-| `src/services/modParser.ts` | 修改(P2) | 私有 `modPageUrl` 改为调用 `apiPath.modPage`，统一链接生成 | 共享知识 |
-| `tests/v20-selection.test.ts` | **新增** | selectionKeys / outdatedMods / batchOpen 纯函数 + reducer 新分支单测 | 全部 |
-| `tests/v20-actions.test.tsx` | **新增** | `download` open/copy 分流、`checkUpdates` 联动、`goOutdatedToDownload` 的 action 层测试 | A1/B2/B4 |
-| `tests/v20-flow.test.tsx` | **新增** | 两条主链路的组件/集成测试（批量打开、更新→下载页） | A/B 全链路 |
+## 1. 三个问题各自根因（独立复核）
 
-> 说明：`src/types/domain.ts` **无需改动**——不新增 state 字段（复用 `selectedPackIds`），新类型随工具模块导出。
+### 1.1 问题1：点移动很慢、多点几次工具内重启
+
+#### 已确认的根因链（按对内存/CPU 的贡献排序）
+
+**① 批量移动 = N 次完整数据库事务 + N 次含 Blob 的结构化克隆（最大内存放大器）**
+
+`FileManagerPage.tsx:1268-1290` 的批量分支：
+
+```ts
+for (const ref of moveBatchRefs) {
+  const result = await actions.fmMove(ref, target.ref);   // 每个源一次
+  ...
+}
+```
+
+每次 `fmMove` 走到 `commitFMMods`（`useAppState.tsx:1197-1216`）→ `await dbService.saveMods(changed)`。
+`saveMods`（`dbService.ts:84-106`）在一个 `readwrite` 事务里 `store.put(mod)`；IndexedDB 的结构化克隆会**克隆整个 LocalMod 对象图，包括 fileTree 里每个节点的 `data: Blob`**。iOS WKWebView 对大 Blob 的克隆可能短暂持有额外 backing store。移动 N 项 = N 次克隆 + N 次事务提交，**内存峰值随 N 线性叠乘**。这是「点几次就重启」的最可疑直接来源。
+
+**② 每次 `fmMove` 都重建整库归档索引**
+
+`useAppState.tsx:1266-1268`：
+
+```ts
+const writeTarget = isArchiveRef(targetDir)
+  ? resolveArchiveWriteTarget(buildArchiveIndex(mods), mods, targetDir)
+  : null;
+```
+
+`buildArchiveIndex`（`archiveTree.ts:179-312`）遍历**所有 mod 的全部节点**，为每个文件建一个 `ArchiveNode` + 一个 `FlatFileItem`（`:248-252`，`blob: node.data` 仅引用、不读字节），还建 `byPath: Map` 与 `childMaps: WeakMap`。对 50 个 mod × 2000 文件即是 10 万级短命对象 × N 次 → GC 抖动 + 峰值。
+**限定条件**：只有归档目标（`__archive__`）触发。挂载点视图内的移动不触发；但归档视图下选择器把合成目录混进目标列表，所以**归档视图批量移动最容易复现**。
+
+**③ 每次 `fmMove` 的树操作与统计都是 O(整棵 mod 树)**
+
+`fsTree.findNode`（`:348-361`）、`deleteNode`（`:326-345`）、`insertNode`（`:276-297`，**递归 map 所有目录层级**）、`withUpdatedStats → computeStats`（`useAppState.tsx:289-292` + `fsTree.ts:378-393`）。批量 N 次 = N × 全树遍历/数组重建。
+
+**④ 每次 dispatch 触发整页全库派生重算（主理人未列出的放大器）**
+
+`commitFMMods` 每次 dispatch `REPLACE_LOCAL_MODS` + `CLEAR_FM_SELECTION`；reducer（`workspaceReducer.ts:515-530`）返回**新的 `localMods` 数组**。于是 `FileManagerPage` 里所有以 `mods` 为依赖的 `useMemo` 全部失效重算：
+
+`:277 modById`、`:294 deepHits`、`:326 archiveIndex`、`:353 children`、`:361 crumbNames`、`:383 moveTargets`、`:463 buildFolderTree`、`:472 rootNodes`、`:476 realModCount`、`:477 outdatedCount`、`:485 batchMods`、`:525 selectedRefs`。
+
+其中 `moveTargets = collectMoveTargets(mods, archiveIndex)` 与归档索引是**全库 fileTree 级**遍历。N 次移动 = N 次上述级联。
+
+**⑤ 选择器一次渲染上千个按钮**
+
+`moveTargets.map()`（`:1261-1309`）为每个目录生成一个 `<button>` + 闭包 + `aria-label`（含完整长路径字符串）。iOS WKWebView 上一次挂载上千节点的布局/绘制 + 字符串分配，本身就能造成明显卡顿与内存尖峰。
+
+**⑥ 无防重入（主理人未列出，可能是「多点几次」的直接触发器）**
+
+`onClick`（`:1266-1303`）与 `handleMoveSelected`（`:811-834`）都没有 `isMoving` 锁；异步 `fmMove` 进行中再次点击会**并发启动第二轮甚至第三轮批量循环**，事务与索引构建叠乘。用户描述「多点几次就自动重启」与此高度吻合。
+
+#### 「重启」是否 OOM：判定与验证
+
+- **判定**：表现是「工具内重启」而非白屏/报错——若是 JS 异常，React 会停在错误态或空白页；若是 PWA 被系统 jetsam 杀进程，则会从启动流程重新加载（闪烁启动态、状态从 IndexedDB 恢复），与用户描述一致。**结论：OOM/jetsam 是最合理解释，但需实机确认**。
+- **验证方法（交给主理人/测试）**：Safari 远程调试 → Memory Graph 看 `fmMove` 前后 JS Heap 与 Blob backing store；监听 `pagehide` / `visibilitychange` / `window.onunhandledrejection` 打点；复现时若 `localStorage`/IndexedDB 数据完好且页面从 `hydrateLibrary` 重放，即坐实 jetsam。
+- **设计立场**：不把方案押在「一定是 OOM」上。§3 的 P0 同时消除 CPU 长任务、事务次数、对象分配与 DOM 规模，**无论是否 OOM 都有效**。
+
+### 1.2 问题2：移动页面拍平、不符合常理
+
+✅ **线索完全确认**。`collectMoveTargets`（`FileManagerPage.tsx:233-267`）：
+
+- `walk()` 把每层目录拼成 `prefix/node.name` **完整路径字符串** label（`:251`）；
+- 归档索引再按 `node.archivePath` 全路径追加（`:258-265`）；
+- 用 `refToKey` 去重、真实节点先入列（`:236-243`）。
+
+于是用户在**一个 `<ul>` 里同时看到**挂载点名、`assets`、`assets/Horizontal doors`、`i18n`、合成目录全路径……没有层级、没有面包屑、没有「当前目录」的概念，也无法区分「挂载点 / 真实目录 / 归档合成目录」。
+
+用户要的 Filza 式交互是：**先看到顶层 → 点进去看子层 → 面包屑可回退 → 底部按钮「移动到当前文件夹」**。这个范式在本仓库已有现成实现可复用（`listVirtualChildren` + `Breadcrumb` + `fm-row` 行样式 + 归档视图的 `listArchiveChildren`），不需要引入新组件库。
+
+### 1.3 问题3：启动加载慢
+
+⚠️ **线索部分纠正**：`getAll()` 不是唯一/最大瓶颈，真正的首屏成本是「读全库 → 递归重建全树 → 再全库派生一遍」。
+
+1. `dbService.loadAllMods`（`:109-112`）：单个只读事务 `store.getAll()` 一次取回全部记录。IndexedDB 对 Blob 的结构化克隆通常**不复制字节**（只建 wrapper），但在 iOS 上成千上万个 wrapper + 单次超长任务是实打实的主线程阻塞。
+2. `normalizeLocalMod` → `normalizeTreeNodes`（`normalizeLocalMod.ts:48-84`）：为每个节点**新建对象 + 新建 children 数组**，O(总节点数) 分配。它不读 Blob 字节，但不能视为零成本。
+3. **首屏真正被浪费的一次全库遍历**：`FileManagerPage.tsx:383` `moveTargets = collectMoveTargets(mods, archiveIndex)` 在虚拟根（只该显示挂载点）时**仍然递归全库 fileTree**。这个值只在移动选择器打开时才需要，是纯粹的首屏浪费。
+4. `archiveIndex`（`:326-329`）：仅在 `archiveView` 时构建，挂载点视图不构建——**这一点现有代码已经做对，不能回退**。
+5. `buildFolderTree`（`:463`）、`collectOutdatedModIds`（`:477`）、`batchMods`（`:485`）：O(mod 数) 级别，成本远小于 fileTree 遍历，首屏保留问题不大。
+6. `validateSilent`（`useAppState.tsx:2448-2460`）启动即发网络校验，与 hydrate 竞争主线程/网络；非主因但可后置。
+
+**风险提示（必须写进设计）**：
+- 「游标分页」只改善**卡顿**，不减少**总数据量**；
+- 「首屏只加载元数据」需要**双存储 + 操作门控**，改动覆盖所有写路径，风险高，**本轮不做（列 P2）**；
+- 任何优化不得以丢数据/坏 Blob 为代价——见 §7 硬约束。
+
+### 1.4 技术选型与架构模式（沿用，零新增依赖）
+
+| 层 | 选择 | 决定 |
+|---|---|---|
+| UI | React 18.3 + TypeScript 5.6 + Tailwind 3.4 | 沿用，不引入组件库、不引入虚拟列表库 |
+| 状态 | Context + `useReducer`（`useAppState.tsx` / `workspaceReducer.ts`） | 沿用；新 `fmMoveBatch` 走既有 `AppActions` + 既有 `REPLACE_LOCAL_MODS` |
+| 纯逻辑 | `src/utils/*` | 新增 `moveTargetTree.ts` 承载层级枚举纯函数，便于单测 |
+| 模态 | 现有 `Portal` + `.modal-mask` + `.app-card` | z-index / iOS 15.4 兼容性零改 |
+| 测试 | Vitest 2 + jsdom + fake-indexeddb | 新增 3~4 个 v59 测试文件 |
+| 架构 | 单向数据流：`组件 → actions → reducer → 组件` | 不变；副作用（toast / IDB / dispatch）只在 action 层 |
 
 ---
 
-### 3. 数据结构与接口
+## 2. 移动目标选择器重新设计
 
-#### 3.1 状态字段（无新增字段，编码规范新增）
+### 2.1 交互规格（Filza 式逐级浏览）
 
-```ts
-// AppState 既有字段，语义扩展
-selectedPackIds: string[];
-//   UUID                 → 本地库打包勾选（既有，持久化）
-//   `mod:${number}`      → 下载页模组勾选（新增，纯内存不持久化）
-
-// 键编解码契约（src/utils/selectionKeys.ts）
-const MOD_KEY_PREFIX = 'mod:';
-modKey(modId: number): string;              // 'mod:12345'
-isModKey(key: string): boolean;
-modIdFromKey(key: string): number | null;   // 非法/越界 → null
-splitSelection(ids: string[]): { localIds: string[]; modIds: number[] };
+```
+┌─ 移动到文件夹 ──────────────────── [取消]
+│ 面包屑：全部文件 / [CP] Automatic Door / assets   ← Breadcrumb 复用，点任一级回退
+│
+│ 📁 归档根（合并视图）                    ›   ← 唯一的"合成视图"入口
+│ 📁 [CP] Automatic Door自动门              ›   ← 挂载点（nodeId=null）
+│ 📁 前置                                  ›
+│ 📁 assets                                ›
+│ ...                                          ← 只显示当前层，典型 10~50 行
+│
+│ [ 移动到当前文件夹：assets ]                 ← 底部固定，选中"当前目录本身"
+└─────────────────────────────────────────
 ```
 
-#### 3.2 新增 reducer actions（`workspaceReducer.ts`）
+1. **进入子目录**：点行 → cursor 下移一层；只重算当前层 children。
+2. **返回上级**：面包屑点击任一级；另有导航条左箭头（复用 `FMNavBar` 风格，可选）。
+3. **选中当前目录**：底部主按钮「移动到当前文件夹」→ 以 cursor 对应的 `NodeRef` 作为 target 提交。
+4. **面包屑/路径显示**：mount 用 `pathDisplayNames(path, mods)`；归档用 `archivePathDisplayNames(segments, mods)`。
+5. **自环防护**：进入与确认前用 `isInSubtree(source, candidateTarget, mods)`（多选时 any）判定；命中则行尾显示「不可移入」、底部按钮禁用并给出既有提示文案（不新增结果文案）。
+6. **防重入**：组件内 `movingRef` + `isMoving` state；提交后置灰全部按钮，结果回来后统一关闭，禁止二次提交。
+7. **关闭即卸载**：`setMovePickerOpen(false)` → Portal 子树卸载 → 惰性索引 ref 一并清空释放内存。
+
+### 2.2 数据源：从「全库拍平」改为「按需展开当前层级」
+
+新增纯函数模块 `src/utils/moveTargetTree.ts`：
 
 ```ts
-| { type: 'TOGGLE_MOD_SELECT'; modId: number }
-| { type: 'SET_MOD_SELECT'; modIds: number[]; selected: boolean }
-| { type: 'CLEAR_MOD_SELECT' }
-```
+type MoveCursor =
+  | { kind: 'root' }
+  | { kind: 'mount'; path: FMPath }        // path[0] 必为 nodeId=null 的挂载点
+  // archive 游标必须同时记住「导航路径」与「最后进入项的真实 ref」：
+  // 真实目录用 node.ref 写入（复用既有写入路径），合成目录用 archiveRef(path)。
+  | { kind: 'archive'; path: string; targetRef: NodeRef };  // path='' 时 targetRef=archiveRef('')
 
-语义约束：
-- `TOGGLE_MOD_SELECT`：仅增删 `modKey(modId)`，保留全部 UUID 项。
-- `SET_MOD_SELECT(selected=true)`：合并 `mod:` 项并 `Set` 去重；`false` 仅移除指定 `mod:` 项。
-- `CLEAR_MOD_SELECT`：`filter(id => !isModKey(id))`，**只清下载页勾选，不动本地库打包勾选**（对 PRD B2"先清空 selectedPackIds"的安全解释）。
-
-#### 3.3 新增 / 修改 AppActions（`useAppState.tsx`）
-
-```ts
-// A1 修改：open/copy 不再校验 fileId、不走 buildDownloadPlan，且跳过 key 校验（纯本地操作）
-download(modId: number, manualAction?: 'open' | 'copy'): Promise<void>;
-
-// A2/A4 新增：下载页勾选（只动 mod: 项，不持久化）
-toggleModSelect(modId: number): void;
-setModSelect(modIds: number[], selected: boolean): void;   // 全选/取消全选
-
-// A3 新增
-batchOpenSelected(): void;
-copySelectedModLinks(): Promise<void>;
-
-// B2 内部使用（不对外暴露亦可，导出便于测试）
-//   dispatch CLEAR_MOD_SELECT → dispatch SET_MOD_SELECT(outdatedIds, true)
-
-// B3/B4 新增
-copyOutdatedIds(): Promise<void>;
-goOutdatedToDownload(): Promise<void>;
-```
-
-#### 3.4 关键新类型（`src/utils/batchOpen.ts`）
-
-```ts
-interface BatchOpenResult {
-  total: number;         // 勾选总数
-  attempted: number;     // 实际尝试数（<= maxItems）
-  truncated: boolean;    // 是否因上限被截断
-  links: string[];       // 全部 apiPath.modPage 链接（供复制降级）
-  firstOpened: boolean;  // 同步首个是否返回非 null
-  blockedGuess: number;  // 返回 null 的窗口数（估计被拦截）
+interface MoveTargetEntry {
+  ref: NodeRef;          // 作为"移动目标/写入目标"的 ref
+  navRef: NodeRef;       // 作为"下钻导航"的 ref（归档层恒为 archiveRef）
+  name: string;
+  count: number;         // 直接子项数，展示 "N 项"
+  isSynthetic: boolean;  // 是否归档合成目录
+  blocked: boolean;      // 自环命中
 }
 
-buildBatchOpenPlan(modIds: number[], maxItems: number): BatchOpenResult;  // 纯函数
-runBatchOpen(links: string[], staggerMs: number): { firstOpened: boolean; blocked: number }; // 副作用
+listMoveRootEntries(mods): MoveTargetEntry[]        // [归档根] + 全部挂载点
+listMoveChildren(mods, cursor, archiveIndex?): MoveTargetEntry[]
+cursorTarget(cursor): NodeRef | null                // root → null（不可确认）；mount → {modId,nodeId}；archive → archiveRef(path) 或真实 ref
 ```
 
-#### 3.5 类图
+- **挂载点层**：`listVirtualChildren(path, mods)`，过滤 `kind==='dir'`，用 `decorateVirtualNodesForSort` + `compareVirtualNodesBySort` 排序（与主列表同口径）。**只读当前层，不递归**。
+- **归档层**：`listArchiveChildren(index, path ? [path] : [])`，过滤 `kind==='dir'`；真实节点取 `node.ref`，合成节点取 `archiveRef(node.archivePath)`（与现有 `collectMoveTargets:263` 口径一致）。
+- **惰性索引**：归档索引只在用户**首次进入「归档根」**时构建一次：
+  - 若当前页面已在归档视图（`FileManagerPage:326` 已有 `archiveIndex`），直接复用，**零构建**；
+  - 否则由页面提供 `getMoveArchiveIndex(): ArchiveIndex`，内部 `useRef` 缓存，按 `mods` 引用失效；关闭选择器时清空 ref。
+  - **挂载点浏览路径永远不构建 archiveIndex**——这是打开选择器不卡的关键。
 
-```mermaid
-classDiagram
-    direction LR
+### 2.3 三种场景覆盖
 
-    class AppState {
-        +string idsInput
-        +ParsedMod[] mods
-        +string tab
-        +string[] selectedPackIds
-        +LocalMod[] localMods
-        +UpdateStatus[] checkingIds
-    }
-    class ParsedMod {
-        +number modId
-        +Mod meta
-        +ModFile[] files
-        +ModFile mainFile
-    }
-    class LocalMod {
-        +string id
-        +number[] nexusModIds
-        +UpdateStatus updateStatus
-        +UpdateInfo updateInfo
-    }
-    class UpdateInfo {
-        +number modId
-        +string version
-        +number fileId
-    }
-    class BatchOpenResult {
-        +number total
-        +number attempted
-        +boolean truncated
-        +string[] links
-        +boolean firstOpened
-        +number blockedGuess
-    }
-    class AppActions {
-        +download(modId, manualAction) Promise
-        +toggleModSelect(modId) void
-        +setModSelect(modIds, selected) void
-        +batchOpenSelected() void
-        +copySelectedModLinks() Promise
-        +copyOutdatedIds() Promise
-        +goOutdatedToDownload() Promise
-        +checkUpdates(force) Promise
-        +resolveMods(input) Promise
-        +setIdsInput(value) void
-        +setTab(tab) void
-    }
-    class WorkspaceReducer {
-        +TOGGLE_MOD_SELECT(action) AppState
-        +SET_MOD_SELECT(action) AppState
-        +CLEAR_MOD_SELECT(action) AppState
-        +persistableSelection(ids) string[]
-    }
-    class SelectionKeys {
-        +modKey(modId) string
-        +isModKey(key) boolean
-        +modIdFromKey(key) number
-        +splitSelection(ids) SelectionSplit
-    }
-    class OutdatedMods {
-        +collectOutdatedModIds(localMods) number[]
-    }
-    class BatchOpen {
-        +buildBatchOpenPlan(modIds, maxItems) BatchOpenResult
-        +runBatchOpen(links, staggerMs) OpenOutcome
-    }
-    class ApiPath {
-        +modPage(modId) string
-        +filePage(modId, fileId) string
-    }
-    class DownloadUtils {
-        +openFilePage(url) void
-        +copyText(text) Promise
-    }
-    class BatchActionBar {
-        +onToggle(modId) void
-        +onSelectAll() void
-        +onBatchOpen() void
-        +onCopyAll() void
-    }
-    class ModCard {
-        +number modId
-        +onToggleSelect(modId) void
-    }
-    class OutdatedActions {
-        +onCopyIds() void
-        +onGoDownload() void
-    }
-    class LocalModLibrary {
-        +renderOutdatedActions() void
-    }
-
-    AppState "1" *-- "0..*" ParsedMod : mods
-    AppState "1" *-- "0..*" LocalMod : localMods
-    LocalMod "0..1" --> "0..1" UpdateInfo : updateInfo
-    AppState "1" --> "1" AppActions : driven by
-    AppActions ..> WorkspaceReducer : dispatch
-    AppActions ..> SelectionKeys : uses
-    AppActions ..> OutdatedMods : uses
-    AppActions ..> BatchOpen : uses
-    AppActions ..> ApiPath : modPage
-    AppActions ..> DownloadUtils : copyText
-    BatchOpen ..> ApiPath : builds links
-    BatchOpen ..> BatchOpenResult : produces
-    BatchActionBar ..> AppActions : calls
-    ModCard ..> AppActions : calls
-    OutdatedActions ..> AppActions : calls
-    LocalModLibrary "1" *-- "1" OutdatedActions : contains
-```
-
----
-
-### 4. 程序调用流程
-
-#### 4.1 链路 A：下载页批量打开
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor U as 用户(iPhone Safari)
-    participant MC as ModCard
-    participant BA as BatchActionBar
-    participant ST as AppStore(actions)
-    participant RD as workspaceReducer
-    participant BO as batchOpen 工具
-    participant BR as 浏览器 window
-
-    rect rgb(235, 245, 255)
-    Note over U,BR: 链路 A —— 下载页批量打开
-    U->>MC: 勾选模组卡片
-    MC->>ST: toggleModSelect(modId)
-    ST->>RD: dispatch TOGGLE_MOD_SELECT {modId}
-    RD->>RD: 增删 modKey(modId)，保留 UUID 项
-    RD-->>MC: state.selectedPackIds 更新
-    MC-->>U: checkbox 显示已选；顶部"已选 N 个"
-
-    U->>BA: 点击"批量打开 N 网（已选 N 个）"
-    BA->>ST: batchOpenSelected()
-    ST->>ST: splitSelection → modIds
-    ST->>BO: buildBatchOpenPlan(modIds, maxItems=10)
-    BO->>BO: 截断(最多10) + apiPath.modPage 生成 links
-    BO-->>ST: BatchOpenResult
-    ST->>BO: runBatchOpen(links, staggerMs=350)
-    BO->>BR: 同步 window.open(links[0]) 【手势栈内】
-    BR-->>BO: firstOpened (true/false)
-    loop links[1..attempted-1] 错峰
-        BO->>BR: setTimeout → window.open(link)
-        BR-->>BO: null 则 blockedGuess++
-    end
-    BO-->>ST: {firstOpened, blocked}
-    ST-->>BA: pushToast("已发起 N 个；若未打开请允许弹窗")
-    BA-->>U: 提示 + 常驻"复制全部模组链接"降级按钮
-
-    opt 用户选择降级
-        U->>BA: 点击"复制全部模组链接"
-        BA->>ST: copySelectedModLinks()
-        ST->>ST: join('\n') → copyText()
-        ST-->>U: toast"已复制 N 条主页链接"
-    end
-    end
-```
-
-> 关键约束：同步 `window.open(links[0])` 必须发生在 `batchOpenSelected` 的同步调用栈内，`buildBatchOpenPlan` 为纯函数不引入 await；`runBatchOpen` 内部首个 open 也不得先 `await`。
-
-#### 4.2 链路 B：检测更新 → 带到下载页自动识别
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor U as 用户
-    participant LL as LocalModLibrary
-    participant OA as OutdatedActions
-    participant ST as AppStore(actions)
-    participant US as updateService
-    participant RD as workspaceReducer
-    participant OM as outdatedMods 工具
-    participant AP as App 下载页
-
-    rect rgb(240, 255, 240)
-    Note over U,AP: 链路 B —— 检测更新 → 带到下载页自动识别
-    U->>LL: 点击"检测全部"
-    LL->>ST: checkUpdates(false)
-    ST->>US: detectAllUpdates(...) 逐项回调
-    loop 每个本地模组
-        US-->>ST: UpdateDetectionResult
-        ST->>RD: dispatch APPLY_UPDATE_RESULT
-        ST->>ST: 使用 stateRef.current.localMods 读最新
-    end
-    ST->>OM: collectOutdatedModIds(stateRef.current.localMods)
-    OM-->>ST: outdatedIds (主 nexusModId，去重)
-    ST->>RD: dispatch CLEAR_MOD_SELECT
-    ST->>RD: dispatch SET_MOD_SELECT {modIds: outdatedIds, selected: true}
-    ST-->>U: toast"检测完成：N 个有新版本，已自动勾选"
-
-    U->>OA: 点击"复制待更新 ID"
-    OA->>ST: copyOutdatedIds()
-    ST->>OM: collectOutdatedModIds(stateRef.current.localMods)
-    ST->>ST: ids.join('\n') → copyText()
-    ST-->>U: toast"已复制 N 个待更新 ID"
-
-    U->>OA: 点击"去下载页"
-    OA->>ST: goOutdatedToDownload()
-    ST->>OM: collectOutdatedModIds(stateRef.current.localMods)
-    alt 无待更新模组
-        ST-->>U: toast"没有待更新的模组"并停留
-    else 有待更新
-        ST->>ST: setIdsInput(ids.join('\n'))
-        ST->>ST: setTab('download')
-        ST->>ST: resolveMods(ids.join('\n')) 【显式传参】
-        ST->>ST: START_RESOLVE → Promise.allSettled → FINISH_RESOLVE
-        Note over ST,RD: 部分失败不阻塞；全部失败时 mods=[] 停留下载页并提示
-        ST-->>AP: 切到下载页，ModCard 列表渲染
-        AP->>AP: checkbox = selectedPackIds.includes(modKey(modId))
-        Note over AP: B2 已勾选的 mod: 项保留 → 可直接批量打开
-    end
-    end
-```
-
----
-
-### 5. 待明确事项（设计取舍，均已给出决定，不阻塞）
-
-| # | 事项 | 决定 | 理由 |
+| 场景 | 根 | 逐级下钻 | 提交的 target ref |
 |---|---|---|---|
-| D1 | PRD 说"复用 `selectedPackIds`"，但该字段存 UUID 且被持久化，与下载页数字 modId 及"不持久化"冲突 | **复用同一字段 + `mod:` 命名空间隔离 + 持久化白名单过滤**；新增 3 个只动 `mod:` 项的 reducer action | 严格遵守 PRD 字面决策，同时实现 ID 空间隔离、零回归打包、满足不持久化 |
-| D2 | B2"先清空 `selectedPackIds`"会误清本地库打包勾选 | **只清 `mod:` 项**（`CLEAR_MOD_SELECT`），不动 UUID 项 | 符合 PRD 意图（清空下载页勾选态），避免破坏既有打包功能 |
-| D3 | iOS 无法保证多个 `window.open` 全部成功 | **不承诺 100%**；同步首开 + 错峰其余 + 透明 toast + 常驻复制降级 | 务实；复制降级在 iOS 上 100% 可用 |
-| D4 | 批量打开是否复用 `openFilePage` 的拦截降级 | **不复用**，批量执行器只 `window.open`，失败仅计数 | 其 `location.href` 降级会跳走当前页，打断用户浏览 |
-| D5 | open/copy 是否校验 API Key | **不校验**，提前分流到 key 校验之前 | 打开公开网页/复制链接是纯本地操作；UI 层 `disabled` 已挡住无 key 场景 |
-| D6 | "待更新 ID"取 `nexusModIds` 中的哪一个 | **取 `nexusModIds[0]`**（主 ID），与 `LocalModCard` 的 `primaryModId` 一致 | 与 UI 展示和现有"查看新版本"行为一致 |
-| D7 | B4 全部失败时的处理 | **停留下载页**，由 `resolveMods` 既有 toast 提示"已加载 0 个模组，N 个失败" | 无需新增逻辑，既有行为已满足 |
-| D8 | B2 与既有"检测完成"toast 重复 | **合并为一条**：`检测完成：N 个有新版本，已自动勾选`（N>0）；N=0 保持原文案 | 避免 toast 刷屏（Toast 仅保留最近 3 条） |
-| D9 | A4 全选范围 | **当前已加载的 `state.mods`**（不含失败项） | 失败项没有可打开的 modPage，PRD 亦限定"当前已加载模组" |
-| D10 | 文档与图文件命名 | 主文档 `docs/system_design.md`；图按项目版本化惯例存 `*-v20.mermaid`，并在主文档内嵌完整 Mermaid | 既有 `class-diagram.mermaid`/`sequence-diagram.mermaid` 为 v1 历史文件，项目惯例是版本化新增，不覆盖 |
+| 挂载点视图目录 | 虚拟根 → 各 mod 挂载点 | `listVirtualChildren` 按 `FMPath` 逐级 | `{modId, nodeId}`（挂载点 `nodeId=null`） |
+| 归档视图合成/真实目录 | 「归档根」条目 | `listArchiveChildren` 按 archivePath 逐级 | 真实目录用 `node.ref`；合成目录用 `archiveRef(path)`；归档根用 `archiveRef('')` |
+| 跨 mod | 两个入口天然并列在同一根层 | 各自独立 cursor，互不串台 | target 与 source 不要求同 mod，`fmMoveBatch` 沿用既有跨包语义 |
 
----
+### 2.4 复用与新增组件
 
-## Part B 任务分解
-
-### 6. 依赖包
-
-**确认：无新增第三方依赖。**
-
-```
-- react ^18.3.1 / react-dom ^18.3.1 : 已安装，沿用
-- typescript ^5.6.3 / vite ^5.4.10  : 已安装，沿用
-- tailwindcss ^3.4.14               : 已安装，沿用
-- vitest ^2.1.9 / jsdom ^29.1.1     : 已安装，用于新增单测
-- 批量打开 / 复制链接 / 键编解码     : 全部使用浏览器原生 API + 现有 utils，无需新包
-```
-
----
-
-### 7. 任务列表（按依赖顺序）
-
-> 本任务为**既有项目改造**，无"新建脚手架"需求。T01 承担等价的"基础设施"职责：配置 + 状态契约 + 纯函数工具层，是后续所有任务的依赖根。
-
-#### T01 — 基础设施：配置、勾选键契约、待更新提取、批量计划、reducer 分支
-
-- **优先级**：P0
-- **依赖**：无
-- **源文件**：
-  - `src/config/index.ts`（改：新增 `batchOpen` 配置）
-  - `src/utils/selectionKeys.ts`（新增）
-  - `src/utils/outdatedMods.ts`（新增）
-  - `src/utils/batchOpen.ts`（新增）
-  - `src/hooks/workspaceReducer.ts`（改：3 个 action + reducer 分支 + `persistableSelection` + hydrate 过滤）
-- **验收**：`splitSelection` 能正确分离 UUID 与 `mod:` 项；`buildBatchOpenPlan` 上限截断与链接生成可单测；新增 reducer 分支不改动 UUID 项。
-
-#### T02 — 状态层：`download` 修复、持久化隔离、批量动作、更新联动
-
-- **优先级**：P0
-- **依赖**：T01
-- **源文件**：
-  - `src/hooks/useAppState.tsx`（改：6 处 saveMeta 过滤、`download` 分流、`checkUpdates` 联动、新增 5 个 action、provider 导出）
-  - `tests/v20-selection.test.ts`（新增：纯函数 + reducer 分支）
-  - `tests/v20-actions.test.tsx`（新增：open/copy 分流、checkUpdates 联动、goOutdatedToDownload）
-- **验收**：open/copy 在无 fileId、无 key 时仍直接打开/复制 `modPage`；下载分支仍校验 fileId；`checkUpdates` 后 `mod:` 项被清空并自动勾选 outdated；`goOutdatedToDownload` 显式传参与部分失败不阻塞。
-
-#### T03 — 下载页 UI：勾选控件与批量操作条
-
-- **优先级**：P0
-- **依赖**：T01、T02
-- **源文件**：
-  - `src/components/ModCard.tsx`（改：顶部勾选控件）
-  - `src/components/BatchActionBar.tsx`（新增）
-  - `src/App.tsx`（改：插入操作条）
-  - `src/components/DownloadActions.tsx`（改 P1：文案）
-- **验收**：勾选后顶部计数正确；全选/取消只影响已加载模组；批量打开上限 10 且复制降级按钮常驻；iPhone Safari 手势内首开生效。
-
-#### T04 — 本地库联动 UI：待更新 ID 与跳转
-
-- **优先级**：P0
-- **依赖**：T01、T02
-- **源文件**：
-  - `src/components/workspace/OutdatedActions.tsx`（新增）
-  - `src/components/workspace/LocalModLibrary.tsx`（改：插入按钮组，`statusOrder` 不动）
-  - `tests/v20-flow.test.tsx`（新增：更新→下载页链路集成测试）
-- **验收**：复制待更新 ID 为纯数字每行一个；无待更新时"去下载页"禁用/提示；跳转后下载页自动识别且勾选态保留；打包勾选不受影响。
-
-#### T05 — 收尾：链接生成统一与全量回归
-
-- **优先级**：P1
-- **依赖**：T03、T04
-- **源文件**：
-  - `src/services/modParser.ts`（改 P2：`modPageUrl` → `apiPath.modPage`）
-  - `tests/v20-flow.test.tsx`（补充端到端两条链路用例）
-  - `docs/system_design.md`（本设计文档，已产出）
-- **验收**：`npm run typecheck`、`npm test`、`npm run build` 全绿；无 `modPage` 字符串硬编码残留。
-
-#### 任务合并建议
-
-| 可合并 | 说明 |
+| 组件/工具 | 复用方式 |
 |---|---|
-| T01 + T02 | 同为状态层连续改动、文件不重叠，若由同一工程师一气呵成可省去 context 交接（合并后仍须保持两个任务的验收点） |
-| T03 + T04 | 同为 UI 层，文件完全不重叠，可并行或合并交付 |
-| T05 | 可拆散并入 T03/T04 的收尾检查，不建议单独占用一轮 |
+| `Breadcrumb`（`components/workspace/Breadcrumb.tsx:38-63`） | 直接传 `path/names/onJump` 的纯展示模式 |
+| `FMIcons.FolderIcon` / `ChevronIcon` | 行图标，与本地模组库视觉一致 |
+| `fm-row tree-row` / `fm-row-meta`（`index.css:192-222`） | 行样式，零新增 CSS（最多加一行 `.move-target-footer`） |
+| `listVirtualChildren` / `pathDisplayNames` / `isInSubtree` / `refToKey`（`virtualFS.ts`） | 挂载点层级与自环 |
+| `listArchiveChildren` / `archivePathDisplayNames` / `archiveRef` / `isArchiveRef`（`archiveTree.ts`） | 归档层级与合成 ref |
+| `Portal`（`components/ui/Portal.tsx`） | 模态挂载，沿用 `.modal-mask` z-50 |
+| **`MoveTargetTree.tsx`（新）** | 唯一新组件：cursor 状态、面包屑、当前层列表、底部确认、防重入 |
+| **`moveTargetTree.ts`（新）** | 纯函数：根层/子层枚举、cursor→target、排序与 blocked 标记 |
+
+**删除**：`MoveTarget` interface（`FileManagerPage.tsx:222-226`）、`collectMoveTargets`（`:228-267`）、`moveTargets` useMemo（`:383`）。
 
 ---
 
-### 8. 共享知识（跨文件约定，工程师必读）
+## 3. 性能根治方案（重点，可落地）
 
-1. **勾选态唯一入口**：任何读写 `selectedPackIds` 中下载页勾选的代码，必须通过 `selectionKeys.ts` 的 `modKey/isModKey/modIdFromKey`；禁止直接拼接 `'mod:' + id`。
-2. **持久化白名单**：所有 `saveMeta('selectedPackIds', ...)` 一律改走 `persistableSelection(ids)`（过滤 `mod:` 项）；`hydrateLibrary` 恢复时同样过滤，防止旧数据把下载页勾选带回来。
-3. **reducer 隔离**：`TOGGLE_MOD_SELECT / SET_MOD_SELECT / CLEAR_MOD_SELECT` 只操作 `mod:` 项，**绝不**增删 UUID 项——这是本地库打包功能零回归的底线。
-4. **链接生成**：N 网模组主页一律 `apiPath.modPage(modId)`；`apiPath.filePage` 仅用于文件直链场景；禁止硬编码域名或字符串拼接。
-5. **toast 文案规范**（保持与现有风格一致）：
-   - 批量打开：`已发起 N 个；若页面未打开，请允许弹窗或使用复制全部链接`（N>10 时追加"最多 10 个，已取前 10 个"）
-   - 复制主页链接：`已复制 N 条主页链接到剪贴板` / 失败 `复制失败，请重试`
-   - 复制待更新 ID：`已复制 N 个待更新 ID`
-   - 更新联动：`检测完成：N 个有新版本，已自动勾选`
-   - 全部失败：`没有待更新的模组` / 停留下载页
-6. **iOS 弹窗现实**：不承诺多个窗口全部打开；同步首开必须在用户手势调用栈内；批量执行器不得使用 `openFilePage`（会跳当前页）；复制降级必须常驻。
-7. **action 闭包陷阱**：`checkUpdates` 联动读 `stateRef.current.localMods`；`goOutdatedToDownload` 必须 `resolveMods(text)` 显式传参，不能依赖刚 dispatch 的 `state.idsInput`。
-8. **待更新 ID 口径统一**：B2/B3/B4 统一调用 `collectOutdatedModIds`，取 `nexusModIds[0]`、去重、过滤非法值；三处不得各写一套。
-9. **B1 不动**：`LocalModLibrary.tsx` 的 `statusOrder = {outdated:0, latest:1}` 保持不变。
-10. **测试**：新纯函数必须有单测（`tests/v20-*.test*`）；命名沿用项目 `v<N>-*.test.ts(x)` 惯例。
+### 3.1 P0 — 必须做（解决重启/卡顿/拍平）
+
+#### P0-1 新增 `fmMoveBatch`：单索引、单事务、单 dispatch
+
+**新 action 签名**（`AppActions`）：
+
+```ts
+fmMoveBatch(
+  sources: NodeRef[],
+  targetDir: NodeRef,
+  archiveIndex?: ArchiveIndex | null,
+): Promise<FMMoveBatchResult>;
+
+// FMMoveBatchResult（types/workspace.ts，与 FMOpResult 并列）
+type FMMoveBatchResult =
+  | { ok: true; count: number; succeeded: NodeRef[]; failed: MoveFailure[] }
+  | { ok: false; reason: 'NOT_FOUND' | 'SELF_SUBTREE' | 'SAVE_FAILED'; message: string;
+      succeeded: NodeRef[]; failed: MoveFailure[] };
+interface MoveFailure { ref: NodeRef; reason: ...; message: string }
+```
+
+**算法（严格保持现有语义）**：
+
+1. `const mods = stateRef.current.localMods` 快照一次；`working = new Map(mods.map(m => [m.id, m]))` 作为**唯一工作副本**。
+2. `archiveIndex` 只解析一次：`isArchiveRef(targetDir) ? (传入的 index ?? buildArchiveIndex(mods)) : null`；`resolveArchiveWriteTarget(index, mods, targetDir)` **调用一次**，得到 `resolvedTarget` + `ensureDirs`（确保目录链只补建一次）。
+3. 对 `sources` 逐个执行与 `fmMove:1260-1391` **完全同构**的逻辑，但读写都走 `working`：
+   - 原始 ref 上 `isInSubtree`（合成自环判断必须在归一前）；
+   - 归一后再判一次；
+   - `findNode / deleteNode / insertNode / uniqueName / withUpdatedStats`；
+   - 整包源（`nodeId===null`）收集到 `wholeModSources`，走两阶段（写目标成功后再 `deleteMod`），沿用 `commitWholeModTransfer` 口径。
+   - 单项失败**不中断**其余项，记入 `failed`；沿用既有 `result.message` 文案。
+4. 末尾一次性 `await dbService.saveMods(changed)`；成功才 `dispatch(REPLACE_LOCAL_MODS)` + `CLEAR_FM_SELECTION` + 整包 `REMOVE_LOCAL_MOD`；失败零 dispatch（天然回滚）。
+5. **不 push 成功 toast**（由页面按既有文案汇总），失败消息由页面逐条 toast，保持结果文案逐字不变。
+
+**兼容性硬要求**：`fmMove` **保持现有签名与行为不动**（`tests/fmActions.test.tsx:149-202` 冻结了 `saveMods` 调用次数=1、参数顺序 `['m1','m2']`、返回 `{ok:true,count:1}` 等）。P0 阶段 `fmMove` 可原样保留；`fmMoveBatch` 通过抽取共享纯函数 `planMoveOnWorking` 避免逻辑漂移（不做也无妨，重复但安全）。
+
+**页面接线**：`MoveTargetTree` 确认时——
+- `sources.length === 1` → 仍调 `actions.fmMove`（保留「已移动 ${finalName}」文案）；
+- `sources.length > 1` → 调 `actions.fmMoveBatch(sources, target.ref, isArchiveRef(target.ref) ? getMoveArchiveIndex() : null)`。**只有归档目标才惰性取索引**，挂载点目标绝不触发生成；成功 toast `已移动 ${succeeded} 项`（逐字沿用 `:1283`），失败逐条 toast `result.message`。
+
+**收益**：N 次 `buildArchiveIndex` → 0~1 次；N 次 IDB 事务 → 1 次；N 次 dispatch → 1 次；N 次全库派生 → 1 次。
+
+#### P0-2 层级选择器（见 §2）
+
+一次上千按钮 → 单层 ~10~50 行；打开时挂载点路径**零全库遍历**。
+
+#### P0-3 删除首屏无用的 `collectMoveTargets`
+
+`FileManagerPage.tsx:383` 与 `:222-267` 整体删除。归档索引继续只在 `archiveView` 构建（`:326-329` 已是正确实现，保持不动）。
+
+#### P0-4 防重入
+
+`MoveTargetTree` 内 `movingRef.current` 锁 + `isMoving` 禁用态；页面 `handleMoveSelected` 打开选择器前若上一轮未结束则直接 return（一般已由选择器卸载保证）。
+
+#### P0-5 `fmMove` 可选第三参（顺带）
+
+`fmMove(source, targetDir, archiveIndex?)`：传入时跳过 `buildArchiveIndex`。单源路径由页面传入选择器的惰性索引，做到**单次移动也零重建**。第三参可选，旧调用零影响。
+
+### 3.2 P1 — 可选（按主理人排期决定）
+
+| 项 | 做法 | 收益 | 风险/评估 |
+|---|---|---|---|
+| P1-1 启动游标化 | `dbService.loadAllMods` 由 `getAll()` 改 `openCursor()`，在每次 `onsuccess` 里 `normalizeLocalMod(cursor.value)` 后 `cursor.continue()`，最后一次 dispatch | 把一个长任务拆成 N 个事件循环 tick，**主线程不再长时间无响应**；总耗时不降 | 低。`fake-indexeddb` 支持游标；数据格式零改；**必须保留一次 `HYDRATE_LIBRARY` dispatch**，不做渐进式局部 hydrate（避免操作看到半库） |
+| P1-2 `normalizeLocalMod` 快路径 | dbService 写入时打 `__normalized` 版本戳；读时已打戳且结构合法则跳过 `normalizeTreeNodes` | 省 O(总节点) 对象分配 | 中。改变持久化字段、需覆盖所有写路径；**默认本轮不做**，仅当 P1-1 后 profiling 仍显示 normalize 占主导再上 |
+| P1-3 首屏非紧急派生后置 | `useDeferredValue(mods)` 用于 `tree`/`outdatedCount`/`batchMods`；`validateSilent` 由启动 effect 改 `setTimeout(...,0)` | 首帧更早 | 低。计数可能晚一帧，**不改文案/语义** |
+| P1-4 单层行数上限 | 单层 >200 行时截断并提示「当前文件夹项目较多，请缩小层级」 | 防极端目录 GC | 低。不改数据、只改展示 |
+| P1-5 复用页面已算索引 | 归档视图下 picker 直接吃 `FileManagerPage:326` 的 `archiveIndex` | 归档视图打开 picker 零构建 | 低，已包含在 P0-2 |
+
+### 3.3 P2 — 仅记录，本轮不做
+
+- **元数据 sidecar**：`meta` store 存轻量库索引，首屏先渲染元数据、后台拉全量并门控操作。收益大但改动覆盖所有写路径，且必须防止"未水合完就操作"导致数据不一致。
+- **Blob 句柄化**：fileTree 只存 blob key、字节独立存储。是内存最优解，但破坏 `saveMods` 单事务原子性与 pack/export 路径，需独立评审。
+- **虚拟列表库**（react-window 等）：新增依赖 + iOS 滚动兼容风险；单层按需展开后已无必要。
 
 ---
 
-### 9. 任务依赖图
+## 4. iOS 内存 / 渲染注意
+
+1. **大 Blob**：新代码禁止 `blob.arrayBuffer()` / `FileReader` / `JSON.stringify(mods)`；`buildArchiveIndex` 的 `flatFiles` 只持有引用（现有语义，保持）。
+2. **零新增依赖**：不引入虚拟列表库；单层渲染把 DOM 规模从「全库目录数」降到「当前层子项数」。
+3. **memo 与稳定回调**：`MoveTargetTree` 的行抽成 `memo` 子组件；`onOpen/onSelect` 用 `useCallback`；`listMoveChildren` 用 `useMemo([mods, cursor, archiveIndex])`——**避免每次点击重算整棵**。
+4. **模态生命周期**：沿用 `Portal` + `.modal-mask`（z-50），关闭即卸载；惰性 archiveIndex ref 在关闭时置 null，主动释放。
+5. **iOS 15.4 兼容**：禁止 `<dialog>` / Popover API / `:has()`；只用现有 class 与 CSS 变量。
+6. **z-index 不变**：不动 `index.css:198-204` 的层级规范；新模态沿用 `.modal-mask` z-50，不加更高层级。
+7. **点击抑制**：行按钮 `tap-target` 维持 ≥44px；防重入期间 `pointer-events` 不因 disabled 静默吞点击（沿用 `DISABLED_HINTS` 精神，给出可见提示）。
+8. **异步收尾**：`fmMoveBatch` 完成前组件可能被卸载（用户点取消）；提交后统一关闭，不在 unmount 后 setState。
+9. **层级过滤**：复用 `isSystemEntry`（`systemEntry.ts`，只过滤 `__MACOSX` / `._*` / `.DS_Store`），**不得新增过滤规则，`Thumbs.db` 必须保留**。
+
+---
+
+## 附录 A：数据结构与接口（classDiagram）
+
+见 `docs/class-diagram-v59.mermaid`（同时写入 `docs/class-diagram.mermaid`）。
+
+## 附录 B：程序调用流程（sequenceDiagram）
+
+见 `docs/sequence-diagram-v59.mermaid`（同时写入 `docs/sequence-diagram.mermaid`）。
+
+---
+
+# Part B 任务分解
+
+## 5. 文件清单（相对路径）
+
+### 新增
+
+| 文件 | 职责 |
+|---|---|
+| `src/utils/moveTargetTree.ts` | `MoveCursor` / `MoveTargetEntry` / `listMoveRootEntries` / `listMoveChildren` / `cursorTarget` 纯函数；只列当前层 |
+| `src/components/workspace/MoveTargetTree.tsx` | 层级选择器 UI：面包屑、当前层列表、底部确认、自环禁用、防重入 |
+| `tests/v59-move-contract.test.ts` | 层级纯函数：根层/子层/归档层/cursor→target/自环/过滤 |
+| `tests/v59-fm-move-batch.test.tsx` | 批量单事务：saveMods 1 次、dispatch 1 次、索引 0~1 次、部分失败语义 |
+| `tests/v59-move-tree.test.tsx` | UI：只渲染当前层、进入/回退、选中当前目录、防重入、无拍平长列表 |
+| `tests/v59-startup-perf.test.tsx` | 启动：首屏不构建全量 targets；游标 hydrate 单次 dispatch（P1） |
+
+### 修改
+
+| 文件 | 改动点 |
+|---|---|
+| `src/components/workspace/FileManagerPage.tsx` | 删 `MoveTarget`/`collectMoveTargets`/`moveTargets`；替换 `:1251-1314` 选择器为 `<MoveTargetTree>`；新增 `getMoveArchiveIndex`（惰性 ref，按 mods 失效、关闭清空）；单源/多源分流；防重入 |
+| `src/hooks/useAppState.tsx` | `AppActions` 加 `fmMoveBatch`；实现单工作副本 + 单事务 + 单 dispatch；`fmMove` 加可选第三参 `archiveIndex`（P0-5）；P1 时 `validateSilent` 后置 |
+| `src/types/workspace.ts` | 新增 `FMMoveBatchResult` / `MoveFailure`；`FMOpResult` 三值 reason 不变 |
+| `src/services/dbService.ts` | **P1**：`loadAllMods` 游标化；持久化格式零改 |
+| `src/utils/normalizeLocalMod.ts` | **P1 可选**：已归一化快路径（默认不做，见 §3.2） |
+| `src/index.css` | 原则上零改；如需底部确认栏，仅新增一条 `.move-target-footer`（不改任何 z-index） |
+
+### 删除
+
+**无文件删除**（`collectMoveTargets` 是 `FileManagerPage.tsx` 内的函数，按行删除即可）。
+
+## 6. 有序任务列表（按依赖排序）
+
+**依赖包（零新增）**：React 18.3 / TypeScript 5.6 / Tailwind 3.4 / Vite 5 / Vitest 2 / fake-indexeddb 6 —— 全部已在 `package.json`，`vite.config.ts` / `tsconfig.json` / `vitest.config.ts` 不改。本仓库为既有项目增量改造，**T01 承担"基础设施"角色**：确认零新增依赖与零入口改动，先落地共享契约与测试护栏。
+
+| ID | 任务名 | 源文件 | 依赖 | 优先级 |
+|---|---|---|---|---|
+| **T01** | 基础设施：共享契约 + 测试护栏 | `src/utils/moveTargetTree.ts`（新）、`src/types/workspace.ts`、`tests/v59-move-contract.test.ts`（新）、`tests/v59-fm-move-batch.test.tsx`（骨架）、`package.json`/`vitest.config.ts`（确认零改） | 无 | **P0** |
+| **T02** | 批量移动单事务（根治 N 次重建/事务/dispatch） | `src/hooks/useAppState.tsx`、`src/types/workspace.ts`、`tests/v59-fm-move-batch.test.tsx` | T01 | **P0** |
+| **T03** | 层级移动目标树 + 页面接线（删拍平） | `src/components/workspace/MoveTargetTree.tsx`（新）、`src/components/workspace/FileManagerPage.tsx`、`src/index.css`、`tests/v59-move-tree.test.tsx`（新） | T01, T02 | **P0** |
+| **T04** | 启动加载削峰（游标化 + 快路径评估） | `src/services/dbService.ts`、`src/utils/normalizeLocalMod.ts`、`tests/v59-startup-perf.test.tsx`（新） | T01 | P1 |
+| **T05** | 首屏派生延后与防重入回归 | `src/hooks/useAppState.tsx`（`validateSilent` 后置、`fmMove` 第三参）、`src/components/workspace/FileManagerPage.tsx`（`useDeferredValue`）、`tests/v59-perf-regression.test.tsx`（新） | T02, T03, T04 | P1 |
+
+> **P0 完成即可发布验证三个用户问题**；T04/T05 按主理人排期决定是否同批上线。每次改动都要重新发布上线（主理人负责）。
+
+## 7. 共享约定（不可破坏的硬约束）
+
+1. **发布**：每次改动重新发布上线，主理人负责。
+2. **结构**：不设页；保留两 Tab；不改勾选语义、检测范围、结果文案。
+3. **层级过滤**：只过滤 `__MACOSX` / `._*` / `.DS_Store`（`isSystemEntry` 唯一来源），**保留 `Thumbs.db`**；新树不得新增过滤。
+4. **勾选**：五套勾选兼容；FM 只写第五套 `fmSelectedNodeKeys`；`refToKey`（`virtualFS.ts:25-29`）是 key 唯一来源，禁止另写编码。
+5. **哨兵**：`nodeId=null` = 挂载点；`modId='__archive__'` = 合成；`@root` 仅是 refToKey 的 key 串（`parseRefKey` 已对 `__archive__` 特判，不得回退）。
+6. **v58 能力**：合成目录可删可移**不能回退**；自环防护（`isInSubtree` 合成前缀判定）、删后自愈**不能回退**。
+7. **写入语义**：**绝不改写 `sourcePath`**（`resolveArchiveWriteTarget` 的纪律）；合成目标经承载 mod + `ensureDirs` 补建真实目录链。
+8. **数据完整性**：`dbService.saveMods` 单事务原子写；失败零 dispatch；不读 Blob 字节、不 `JSON.stringify` 模组；Blob 只传引用。
+9. **文案**：`已移动 ${finalName}`（单选）、`已移动 ${succeeded} 项`（多选）、失败用 `result.message`、`部分项目已失效被跳过` —— 逐字保留。
+10. **兼容**：`fmMove` 签名/`FMOpResult` 三值 reason（`NOT_FOUND`/`SELF_SUBTREE`/`SAVE_FAILED`）不变；`tests/fmActions.test.tsx:149-202` 必须全绿。
+11. **iOS / z-index**：沿用 `.modal-mask` z-50；禁 `<dialog>` / Popover / `:has()`；`index.css:198-204` 层级规范不动。
+12. **排序**：新列表与主列表同口径（`decorateVirtualNodesForSort` + `compareVirtualNodesBySort`），避免"看起来不一样"。
+
+## 8. 待明确事项（需主理人拍板）
+
+| # | 问题 | 架构师建议 |
+|---|---|---|
+| Q1 | 层级树的根是「模组挂载点」还是「归档根」？ | **两者并列**在根层（归档根作为第一项）；默认入口跟随当前 view（`archiveView` 先展开归档根，否则先看到挂载点）。若只能选一个，建议挂载点（覆盖大多数场景），归档根保留为可点入口 |
+| Q2 | 归档视图里"真实目录"行点进去，走归档投影还是对应 mod 的真实 fileTree？ | **走归档投影**（保持 v57 语义）；确认时用 `node.ref` 真实 ref 提交，复用既有写入路径 |
+| Q3 | 是否允许选中「归档根」（`archiveRef('')`）作为移动目标？ | v58 `resolveArchiveWriteTarget` 已支持 root 分支，建议**能力保留**；UI 可加二次确认，但不得回退 v58 可移能力 |
+| Q4 | 批量移动是否需要硬上限？ | 建议不设硬限；若单次 >50 个源给一次提示（引导分次），但不强制截断 |
+| Q5 | P1-1 游标化是否本轮一起做？ | 若主理人要求"本轮必须显著改善启动慢"，把 T04 提 P0；否则 P0-3（删全量 targets）已能去掉首屏一次全库遍历 |
+| Q6 | 是否接受 P2 的「元数据 sidecar / Blob 句柄化」？ | 涉及全部写路径与 pack/export，风险高，**建议单独评审、不在 v59 做** |
+| Q7 | 「重启」是否需要先实机取证再改？ | 建议**边改边取证**：P0 改动同时消除了 OOM 的主要放大器，取证不影响修复方向 |
+
+## 附录 C：任务依赖图
+
+见 `docs/sequence-diagram-v59.mermaid` 末尾与 `docs/class-diagram-v59.mermaid`（任务图也在 `docs/system_design-v59.md` 保留一份 Mermaid）：
 
 ```mermaid
 graph LR
-    T01["T01 基础设施<br/>配置/键契约/工具/reducer"] --> T02["T02 状态层<br/>download修复/批量/联动"]
-    T02 --> T03["T03 下载页 UI<br/>勾选/批量操作条"]
-    T02 --> T04["T04 本地库联动<br/>待更新ID/跳转"]
-    T03 --> T05["T05 收尾<br/>链接统一/全量回归"]
-    T04 --> T05
-
-    classDef p0 fill:#fee2e2,stroke:#ef4444,color:#7f1d1d;
-    classDef p1 fill:#dbeafe,stroke:#3b82f6,color:#1e3a8a;
-    class T01,T02,T03,T04 p0;
-    class T05 p1;
+  T01[T01 契约+护栏 P0] --> T02[T02 批量单事务 P0]
+  T01 --> T03[T03 层级选择器 P0]
+  T02 --> T03
+  T01 --> T04[T04 启动削峰 P1]
+  T02 --> T05[T05 后置与回归 P1]
+  T03 --> T05
+  T04 --> T05
 ```
-
-> 并行提示：T03 与 T04 在 T02 完成后文件互不重叠，可并行实施；T01 与 T02 若同一人承接可合并（见第 7 节合并建议）。
