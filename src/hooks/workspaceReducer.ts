@@ -56,6 +56,8 @@ export type WorkspaceAction =
   | { type: 'CLEAR_DEDUPE_LOG' }
   | { type: 'SET_EXPLORER'; explorer: ExplorerState }
   | { type: 'HYDRATE_LIBRARY'; mods: LocalMod[]; meta: LibraryHydrateMeta }
+  /** 【v61 修复】读取失败：保留现有数据不清空，仅标记失败态供 UI 提示重试。 */
+  | { type: 'SET_LIBRARY_LOAD_FAILED'; failed: boolean }
   | { type: 'SET_UPLOAD_PROGRESS'; progress: ProgressInfo | null }
   | { type: 'SET_PACK_PROGRESS'; progress: ProgressInfo | null }
   /** 【v20/A2】下载页勾选：只动 `mod:` 项，UUID 打包勾选原样保留。 */
@@ -92,6 +94,8 @@ export function createWorkspaceInitialState(): WorkspaceState {
     uploadProgress: null,
     packProgress: null,
     libraryHydrated: false,
+    // 【v61 修复】libraryLoadFailed 为可选字段，初始不设置（undefined 等价于 false），
+    // 严守 v4/v15/v23 初始态「精确 12 键」既有断言不变；失败时由 reducer 写入。
     // 【v15/R1】会话内存字段，普通可枚举属性，初值 0；绝不持久化。
     libraryScrollY: 0,
     librarySearchScrollY: 0,
@@ -449,6 +453,7 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
         uploadProgress: null,
         packProgress: null,
         libraryHydrated: true,
+        libraryLoadFailed: false,
         libraryScrollY: 0,
         librarySearchScrollY: 0,
         // 【v16/R2】水合即重置；失败清单永不来自持久化。
@@ -461,6 +466,10 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
         fmSelectedNodeKeys: [],
       };
     }
+
+    case 'SET_LIBRARY_LOAD_FAILED':
+      // 【v61 修复】只切标记，绝不动 localMods：读取失败时用户已存数据一律保留。
+      return { ...state, libraryHydrated: true, libraryLoadFailed: action.failed };
 
     case 'SET_UPLOAD_PROGRESS':
       return { ...state, uploadProgress: action.progress };

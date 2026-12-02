@@ -115,7 +115,34 @@ export function saveMods(mods: LocalMod[]): Promise<void> {
  * 【v61/T01】逐条实体化迁移：单条失败保留原 normalize 结果（不丢数据、不坏 Blob），
  * 不写库、不阻断整库，下次启动自动重试；幂等标记由纯函数保证。
  * 不读 Blob 字节、不改持久化格式。
+ *
+ * 【v61 紧急修复 / P0 读取链路】
+ * - normalizeLocalMod 曾在 onsuccess 回调里裸调用：单条历史脏数据抛错会冒泡出事件回调，
+ *   导致整个只读事务 abort → loadAllMods reject → hydrateLibrary 把整库误判成空库。
+ *   现在单条 normalize 也有 try/catch 兜底，任何异常都保留一条"最小可用"记录，
+ *   绝不让某一条脏数据连累整库、也绝不丢条目（数据零丢失最高优先级）。
+ * - 迁移失败保留 normalize 结果，不写库，下次启动自动重试。
  */
+function fallbackNormalizedForRead(raw: unknown): LocalMod {
+  // 极端脏数据：以完整骨架为底，原样保留身份与 fileTree 引用（Blob 引用不丢），
+  // 标记 degraded= true 供上层识别；绝不因一条坏记录丢数据或 abort 事务。
+  const fallback = normalizeLocalMod(null);
+  if (raw !== null && typeof raw === 'object') {
+    const record = raw as Record<string, unknown>;
+    if (typeof record.id === 'string') {
+      fallback.id = record.id;
+    }
+    if (typeof record.name === 'string') {
+      fallback.name = record.name;
+    }
+    if (Array.isArray(record.fileTree)) {
+      fallback.fileTree = record.fileTree as LocalMod['fileTree'];
+    }
+  }
+  fallback.degraded = true;
+  return fallback;
+}
+
 export function loadAllMods(): Promise<LocalMod[]> {
   return openDB().then(
     (db) => new Promise<LocalMod[]>((resolve, reject) => {
@@ -135,15 +162,27 @@ export function loadAllMods(): Promise<LocalMod[]> {
           const cursor = request.result;
           if (cursor) {
             // 每次 tick 只归一化一条；cursor.continue() 交给下一个事件循环。
-            const normalized = normalizeLocalMod(cursor.value);
-            let migrated = normalized;
+            // 整段处理包在 try/catch 内：任何同步异常都不得冒泡出事件回调而 abort 事务。
             try {
-              migrated = materializeSourcePath(normalized);
+              let normalized: LocalMod;
+              try {
+                normalized = normalizeLocalMod(cursor.value);
+              } catch {
+                // 单条脏数据归一化失败：保留最小可用记录，绝不 abort 整库事务。
+                normalized = fallbackNormalizedForRead(cursor.value);
+              }
+              let migrated = normalized;
+              try {
+                migrated = materializeSourcePath(normalized);
+              } catch {
+                // 【v61/T01】单条迁移失败：保留原数据，本次不落库，下次启动重试。
+                migrated = normalized;
+              }
+              mods.push(migrated);
             } catch {
-              // 【v61/T01】单条迁移失败：保留原数据，本次不落库，下次启动重试。
-              migrated = normalized;
+              // 兜底中的兜底：即使迁移包装异常也必须保留这条数据，绝不丢条目。
+              mods.push(fallbackNormalizedForRead(cursor.value));
             }
-            mods.push(migrated);
             cursor.continue();
             return;
           }

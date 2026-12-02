@@ -2512,19 +2512,36 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, [pushToast]);
 
   const hydrateLibrary = useCallback(async (): Promise<void> => {
-    try {
-      // 【v61/T01】迁移统一收口在 dbService.loadAllMods（读取层），hydrate 只做单次 dispatch，
-      // 不在 action 层二次改写数据，避免半库可见与重复处理。
-      const [mods, selectedPackIds] = await Promise.all([
-        dbService.loadAllMods(),
-        dbService.loadMeta<string[]>('selectedPackIds'),
-      ]);
-      dispatch({ type: 'HYDRATE_LIBRARY', mods, meta: { selectedPackIds: persistableSelection(selectedPackIds) } });
-    } catch {
-      // 隐私模式 / 配额失败：不白屏、不弹错误遮罩，仍可继续上传新模组。
-      dispatch({ type: 'HYDRATE_LIBRARY', mods: [], meta: {} });
-      pushToast('本地库读取失败，本次会话仍可继续上传模组', 'info');
+    // 【v61 紧急修复 / P0 数据零丢失】
+    // 1) mods 与 meta 分别隔离读取：selectedPackIds 读取失败绝不能连累已成功读出的模组。
+    // 2) 任一读取失败时，绝不 dispatch 空库 —— 那会把"读取失败"误呈现成"本地库还是空的"，
+    //    也是对已存数据的事实清空。仅标记失败态，保留现有 state.localMods 原样。
+    // 3) 失败态可由用户点「重试」再次调用本函数；成功即自动清除失败标记。
+    const [modsResult, metaResult] = await Promise.all([
+      dbService.loadAllMods().then(
+        (mods) => ({ ok: true as const, mods }),
+        (error: unknown) => ({ ok: false as const, error }),
+      ),
+      dbService.loadMeta<string[]>('selectedPackIds').then(
+        (ids) => ({ ok: true as const, ids }),
+        (error: unknown) => ({ ok: false as const, error }),
+      ),
+    ]);
+
+    if (!modsResult.ok) {
+      // 模组读取失败：保留现有数据（不 dispatch HYDRATE_LIBRARY），仅标记失败态供重试。
+      dispatch({ type: 'SET_LIBRARY_LOAD_FAILED', failed: true });
+      pushToast('本地库读取失败，已保存的模组未被删除，可点重试或刷新', 'info');
+      return;
     }
+
+    // mods 读取成功即视为本次水合成功；meta 失败时勾选退化为 []，不影响模组展示。
+    const selectedPackIds = metaResult.ok ? metaResult.ids : undefined;
+    dispatch({
+      type: 'HYDRATE_LIBRARY',
+      mods: modsResult.mods,
+      meta: { selectedPackIds: persistableSelection(selectedPackIds) },
+    });
   }, [pushToast]);
 
   // 启动恢复：只调用一次；失败已在 hydrateLibrary 内部吞掉。

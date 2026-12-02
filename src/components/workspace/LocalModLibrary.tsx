@@ -141,6 +141,23 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
             </p>
           </div>
 
+          {state.libraryLoadFailed === true && (
+            <div
+              role="alert"
+              className="mt-3 rounded-xl px-3 py-2 text-[11px] leading-relaxed text-[var(--app-text)]"
+              style={{ backgroundColor: 'var(--app-surface)' }}
+            >
+              本地库读取失败，已保存的模组未被删除。请点击下方「重试加载」。
+              <button
+                type="button"
+                className="secondary-btn ml-2 h-8 px-3 text-[11px]"
+                onClick={() => void actions.hydrateLibrary()}
+              >
+                重试加载
+              </button>
+            </div>
+          )}
+
           {overSoftLimit && (
             <div
               role="status"
@@ -214,8 +231,10 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
               {state.localMods.length === 0 ? (
                 <div className="mt-3">
                   <EmptyState
-                    title="本地模组库还是空的"
-                    description="上传 Mods 文件夹打包的 zip 开始管理。模组文件已保存在本机浏览器（IndexedDB），刷新后仍在。"
+                    title={state.libraryLoadFailed === true ? '本地库暂时无法读取' : '本地模组库还是空的'}
+                    description={state.libraryLoadFailed === true
+                      ? '已保存的模组仍在设备上，未被删除。请点上方「重试加载」，或刷新页面后重试。'
+                      : '上传 Mods 文件夹打包的 zip 开始管理。模组文件已保存在本机浏览器（IndexedDB），刷新后仍在。'}
                     illustration={false}
                   />
                 </div>

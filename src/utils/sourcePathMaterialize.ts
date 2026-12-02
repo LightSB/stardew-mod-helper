@@ -7,9 +7,17 @@
  * 3) 幂等：已标记或结构上已有完整父链则跳过；
  * 4) 失败可回退：任何校验不通过抛错，调用方保留原 mod，不落库，下次启动重试；
  * 5) 只动结构，不过滤任何条目（系统垃圾过滤口径在导入层，与此无关）。
+ *
+ * 【v61 紧急修复 / P0 读取链路】
+ * - 旧哨兵 nodeId=null 经 normalizeLocalMod 变成 ''，旧版 containsNodeId('') 恒 false
+ *   导致「实体化校验失败」抛错 → 该条永远无法打幂等标记 → 每次启动重复全量遍历。
+ *   本版对空/非法 nodeId 跳过可达性校验（这些节点仍原样留在树中，数据零丢失）。
+ * - 校验从旧版「每个根节点一次全树 DFS findNode」O(节点数 × 根数) 改为
+ *   一次迭代式遍历同时收集 nodeId / Blob 集合 O(节点数)；wrapSegments 复用原数组引用，
+ *   父链包覆后原节点必然可达。消除 iOS WKWebView 上大库启动冻结的主因。
+ * - 遍历改为显式栈，避免异常深树触发 RangeError 冒泡 abort 游标事务。
  */
 import type { FSTreeNode, LocalMod } from '../types/workspace';
-import { containsNodeId } from './fsTree';
 
 /** 散文件桶 token：拆段时丢弃，等价于空前缀。 */
 const ROOT_TOKEN = '__root__';
@@ -101,29 +109,50 @@ export function wrapSegments(segments: string[], inner: FSTreeNode[], idBase = '
   return children;
 }
 
-/** 收集整棵树中的 Blob 引用（按引用身份去重；不读取内容）。 */
-function collectBlobRefs(tree: FSTreeNode[]): Set<Blob> {
-  const refs = new Set<Blob>();
-  const walk = (nodes: FSTreeNode[]): void => {
-    for (const node of Array.isArray(nodes) ? nodes : []) {
-      if (!node || typeof node !== 'object') {
-        continue;
-      }
-      if (node.data !== undefined && node.data !== null && typeof node.data === 'object') {
-        refs.add(node.data);
-      }
-      if (node.kind === 'dir') {
-        walk(Array.isArray(node.children) ? node.children : []);
+/** 一次迭代式遍历的事实摘要：nodeId 集合 + Blob 引用集合 + 节点数。 */
+interface TreeFacts {
+  nodeIds: Set<string>;
+  blobs: Set<object>;
+  count: number;
+}
+
+/**
+ * 迭代式收集整棵树事实（不递归、不读 Blob 字节、按引用身份去重、WeakSet 防环）。
+ * 替代旧版 collectBlobRefs + 每个 root 一次 containsNodeId 全树 DFS 的 O(N×根数) 复杂度。
+ */
+function collectTreeFacts(tree: FSTreeNode[]): TreeFacts {
+  const nodeIds = new Set<string>();
+  const blobs = new Set<object>();
+  const visited = new WeakSet<object>();
+  let count = 0;
+  const stack: FSTreeNode[] = Array.isArray(tree) ? [...tree] : [];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object' || visited.has(node)) {
+      continue;
+    }
+    visited.add(node);
+    count += 1;
+    if (typeof node.nodeId === 'string') {
+      nodeIds.add(node.nodeId);
+    }
+    if (node.data !== undefined && node.data !== null && typeof node.data === 'object') {
+      blobs.add(node.data as object);
+    }
+    if (node.kind === 'dir' && Array.isArray(node.children)) {
+      for (let index = 0; index < node.children.length; index += 1) {
+        stack.push(node.children[index]);
       }
     }
-  };
-  walk(tree);
-  return refs;
+  }
+  return { nodeIds, blobs, count };
 }
 
 /**
  * 单模组实体化。成功返回新 LocalMod；任何校验失败抛错，调用方必须保留原对象。
  * 入参 fileTree 的每个根节点都必须在结果中按 nodeId 可达，且 Blob 引用集合完全一致。
+ * 【修复】nodeId 为空/非字符串的旧哨兵根节点跳过可达性校验：它们原样留在 children 中，
+ * 不构成数据丢失；不应让整条记录永远迁移失败、永远重复全量遍历。
  */
 export function materializeSourcePath(mod: LocalMod): LocalMod {
   if (mod === null || mod === undefined || typeof mod !== 'object') {
@@ -141,16 +170,25 @@ export function materializeSourcePath(mod: LocalMod): LocalMod {
     return { ...mod, sourcePathMaterialized: true };
   }
 
-  const beforeBlobs = collectBlobRefs(originalTree);
+  const before = collectTreeFacts(originalTree);
   const wrapped = wrapSegments(segments, originalTree, `v61:${mod.id}`);
+  const after = collectTreeFacts(wrapped);
 
+  // 父链只是包覆，原节点全部复用引用：节点数只增加父链 dir 数。
+  if (after.count !== before.count + segments.length) {
+    throw new Error('实体化校验失败：原节点不可达，已保留原数据');
+  }
+  // 旧哨兵 nodeId=null→'' 或非字符串：跳过校验（节点仍原样保留，零丢失）。
   for (const root of originalTree) {
-    if (!containsNodeId(wrapped, root?.nodeId)) {
+    const nodeId = root?.nodeId;
+    if (typeof nodeId === 'string' && nodeId.length > 0 && !after.nodeIds.has(nodeId)) {
       throw new Error('实体化校验失败：原节点不可达，已保留原数据');
     }
   }
-  const afterBlobs = collectBlobRefs(wrapped);
-  if (afterBlobs.size !== beforeBlobs.size || Array.from(beforeBlobs).some((blob) => !afterBlobs.has(blob))) {
+  if (
+    after.blobs.size !== before.blobs.size
+    || Array.from(before.blobs).some((blob) => !after.blobs.has(blob))
+  ) {
     throw new Error('实体化校验失败：Blob 引用不一致，已保留原数据');
   }
 
