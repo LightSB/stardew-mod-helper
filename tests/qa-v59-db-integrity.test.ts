@@ -8,7 +8,6 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
 import { clearAll, loadAllMods, openDB, saveMods } from '../src/services/dbService';
 import { normalizeLocalMod } from '../src/utils/normalizeLocalMod';
-import { materializeSourcePath } from '../src/utils/sourcePathMaterialize';
 
 function node(nodeId: string, name: string, payload: string): FSTreeNode {
   return {
@@ -50,7 +49,8 @@ async function goldenGetAllNormalized(): Promise<LocalMod[]> {
   const db = await openDB();
   return new Promise<LocalMod[]>((resolve, reject) => {
     const request = db.transaction('mods', 'readonly').objectStore('mods').getAll();
-    request.onsuccess = () => resolve((request.result as unknown[]).map((raw) => materializeSourcePath(normalizeLocalMod(raw))));
+    // 【v62根治】读取期零迁移：黄金对照只做 normalize，不再 materialize。
+    request.onsuccess = () => resolve((request.result as unknown[]).map((raw) => normalizeLocalMod(raw)));
     request.onerror = () => reject(request.error ?? new Error('golden getAll failed'));
   });
 }
@@ -71,8 +71,8 @@ describe('QA-v59 openCursor 与 getAll+normalize 等价', () => {
     expect(actual.map((mod) => mod.id)).toEqual([...actual.map((mod) => mod.id)].sort());
     expect(actual).toEqual(expected);
     expect(actual[0].sourcePath).toBe('QA/M0/');
-    expect(await (actual[0].fileTree[0].children[0].children[0].children[0].data as Blob).text()).toBe('bytes-0-二进制');
-    expect(await (actual[49].fileTree[0].children[0].children[0].children[0].data as Blob).text()).toBe('bytes-49-二进制');
+    expect(await (actual[0].fileTree[0].children[0].data as Blob).text()).toBe('bytes-0-二进制');
+    expect(await (actual[49].fileTree[0].children[0].data as Blob).text()).toBe('bytes-49-二进制');
   });
 
   it('坏记录混入：坏记录自身归一化兜底且不影响前后好记录', async () => {
@@ -127,9 +127,9 @@ describe('QA-v59 openCursor 与 getAll+normalize 等价', () => {
     raw.fileTree[0].children[0].size = big.length;
     await saveMods([raw]);
     const loaded = await loadAllMods();
-    const blob = loaded[0].fileTree[0].children[0].children[0].children[0].data as Blob;
+    const blob = loaded[0].fileTree[0].children[0].data as Blob;
     expect(blob.size).toBe(big.length);
     expect(await blob.text()).toBe(big);
-    expect(loaded[0].fileTree[0].children[0].children[0].children[0].size).toBe(big.length);
+    expect(loaded[0].fileTree[0].children[0].size).toBe(big.length);
   });
 });

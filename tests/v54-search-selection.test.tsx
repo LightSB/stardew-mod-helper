@@ -231,6 +231,22 @@ describe('v54/T04 · 搜索态全选写第一套 + toast', () => {
   });
 });
 
+describe('v62根治/T05 · 搜索收紧后命中集与全选语义一致', () => {
+  it('只存在于 sourcePath 的分类名不再命中卡片，全选不卷入无关模组', async () => {
+    const hidden = { ...makeMod('m5', 'Epsilon', [2405]), sourcePath: '隐藏分类/Epsilon/' };
+    mocks.state.localMods = [
+      makeMod('m1', 'Alpha', [2400]),
+      hidden,
+    ];
+    mocks.state.librarySearch = { query: '隐藏分类' };
+    await render();
+    expect(document.body.textContent).not.toContain('Epsilon');
+    await enterMultiSelect();
+    await click(allByLabel('全选')[0]);
+    expect(mocks.actions.setPackSelect).not.toHaveBeenCalled();
+  });
+});
+
 describe('v54/T04 · 任意层级搜索可见 + Q3 命中导航清 query', () => {
   it('browsing=true 下输入关键词仍渲染搜索树，不渲染文件列表', async () => {
     mocks.state.fmNav = {

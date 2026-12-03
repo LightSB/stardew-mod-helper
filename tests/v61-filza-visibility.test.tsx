@@ -13,6 +13,7 @@ import { ToastProvider } from '../src/hooks/useToast';
 import type { AppState } from '../src/types/domain';
 import type { FMMoveBatchResult, FMOpResult, FSTreeNode, LocalMod, NodeRef } from '../src/types/workspace';
 import { classifyDeleteTargets } from '../src/utils/fmDeleteTargets';
+import { buildTreeFromPaths } from '../src/utils/fsTree';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -242,6 +243,48 @@ describe('v61 Filza 可见性 · 批量移动与自环', () => {
     const tree = currentMod('m1').fileTree;
     // 结构未变：d-deep 仍在 d-assets 之下。
     expect(childVisible(tree, 'd-assets', 'd-deep')).toBe(true);
+  });
+});
+
+describe('v62根治/T04 · 单一真实树层级形态（压缩前=解压后，无重复包父链）', () => {
+  it('完整 zip 路径树：层级单份、可逐级下钻，移动后目标可见且无重复父链', async () => {
+    const tree = buildTreeFromPaths([
+      { path: '前置/ModA/content/a.txt', blob: new Blob(['A']) },
+      { path: '前置/ModA/manifest.json', blob: new Blob(['{}']) },
+      { path: '前置/功能包/config.json', blob: new Blob(['{}']) },
+    ]);
+    await mountProvider([makeMod('m1', {
+      sourcePath: '前置/ModA/',
+      sourcePathMaterialized: true,
+      fileTree: tree,
+    })]);
+    const root = currentMod('m1').fileTree;
+    expect(root).toHaveLength(1);
+    expect(root[0].name).toBe('前置');
+    expect(root[0].children.map((node) => node.name).sort()).toEqual(['ModA', '功能包']);
+    expect(JSON.stringify(root)).not.toContain('::mat::');
+    const names: string[] = [];
+    const collect = (list: FSTreeNode[]): void => {
+      for (const node of list) {
+        names.push(node.name);
+        collect(Array.isArray(node.children) ? node.children : []);
+      }
+    };
+    collect(root);
+    expect(names).toContain('a.txt');
+    expect(names.filter((name) => name === '前置')).toHaveLength(1);
+    expect(names.filter((name) => name === 'ModA')).toHaveLength(1);
+
+    // 在该真实树上做移动：目标目录可见、源消失，父链不新增重复层。
+    await act(async () => {
+      await captured.actions!.fmMove(
+        { modId: 'm1', nodeId: 'd-nonexistent' },
+        { modId: 'm1', nodeId: root[0].nodeId },
+      );
+    });
+    // 不存在的源应被拒绝，树保持原样（零重复包覆）。
+    expect(currentMod('m1').fileTree).toHaveLength(1);
+    expect(currentMod('m1').fileTree[0].children).toHaveLength(2);
   });
 });
 

@@ -1,13 +1,17 @@
-/** 【v4 R49/Q1】IndexedDB 薄封装：mods / meta 两个 store，原生 API，零新增依赖。 */
+/** 【v4 R49 / v62根治】IndexedDB 薄封装：mods / meta 两个 store，原生 API，零新增依赖。 */
 import { APP_CONFIG } from '../config';
-import type { LocalMod } from '../types/workspace';
+import type {
+  LocalMod,
+  TreeConvergenceMeta,
+  TreeConvergenceSnapshot,
+} from '../types/workspace';
 import { normalizeLocalMod } from '../utils/normalizeLocalMod';
-import { materializeSourcePath } from '../utils/sourcePathMaterialize';
+import { convergeSourcePath } from '../utils/sourcePathMaterialize';
 
 const STORE_MODS = 'mods';
 const STORE_META = 'meta';
-/** 【v61/T01】schema 5：新增 sourcePathMaterialized 幂等标记；IDB 物理格式不变，可回退。 */
-export const SCHEMA_VERSION = 5;
+/** 【v62根治/T01】逻辑 schema 6：读取期零迁移 + 一次性收敛（写前快照、可回退）。唯一来源在 config。 */
+export const SCHEMA_VERSION = APP_CONFIG.db.schemaVersion;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -106,26 +110,8 @@ export function saveMods(mods: LocalMod[]): Promise<void> {
   );
 }
 
-/**
- * 【v59/T04/P0】读取全部本地模组：openCursor 逐条 normalize。
- *
- * 与 getAll() 完全等价：同一只读事务、同一主键升序遍历顺序、同一 normalizeLocalMod 结果；
- * 区别在于每条记录的 normalize 发生在独立 onsuccess tick，长任务被拆散，主线程不再长时间冻结。
- * 仍只返回一次完整数组，由 hydrateLibrary 单次 HYDRATE_LIBRARY dispatch，避免半库可见。
- * 【v61/T01】逐条实体化迁移：单条失败保留原 normalize 结果（不丢数据、不坏 Blob），
- * 不写库、不阻断整库，下次启动自动重试；幂等标记由纯函数保证。
- * 不读 Blob 字节、不改持久化格式。
- *
- * 【v61 紧急修复 / P0 读取链路】
- * - normalizeLocalMod 曾在 onsuccess 回调里裸调用：单条历史脏数据抛错会冒泡出事件回调，
- *   导致整个只读事务 abort → loadAllMods reject → hydrateLibrary 把整库误判成空库。
- *   现在单条 normalize 也有 try/catch 兜底，任何异常都保留一条"最小可用"记录，
- *   绝不让某一条脏数据连累整库、也绝不丢条目（数据零丢失最高优先级）。
- * - 迁移失败保留 normalize 结果，不写库，下次启动自动重试。
- */
+/** 极端脏数据：以完整骨架为底，原样保留身份与 fileTree 引用（Blob 引用不丢），标记 degraded。 */
 function fallbackNormalizedForRead(raw: unknown): LocalMod {
-  // 极端脏数据：以完整骨架为底，原样保留身份与 fileTree 引用（Blob 引用不丢），
-  // 标记 degraded= true 供上层识别；绝不因一条坏记录丢数据或 abort 事务。
   const fallback = normalizeLocalMod(null);
   if (raw !== null && typeof raw === 'object') {
     const record = raw as Record<string, unknown>;
@@ -143,65 +129,163 @@ function fallbackNormalizedForRead(raw: unknown): LocalMod {
   return fallback;
 }
 
+/** 读取全部原始记录（不经 normalize / 不收敛）；仅收敛迁移内部使用，结构化克隆保留 Blob。 */
+function rawGetAllMods(): Promise<LocalMod[]> {
+  return withStore<LocalMod[]>(STORE_MODS, 'readonly', (store) => store.getAll());
+}
+
+/**
+ * 【v62根治/T01】一次性收敛迁移入口。
+ *
+ * 顺序（数据安全不可调换）：
+ * 1) 读 meta 状态；schemaVersion === 当前值且 status==='done' → 直接跳过（幂等）。
+ * 2) 读全部原始记录（未 normalize / 未收敛）。
+ * 3) **先把原始记录整体写入 meta 快照**（结构化克隆，Blob 不 JSON 化）；写快照失败即中止，零写入。
+ * 4) 逐条 normalize → convergeSourcePath；单条失败保留原记录（不写回、不丢条目、可重试）。
+ * 5) 只把「结构真正发生变化」的记录单事务 put 回 mods；未变/失败记录绝不 overwrite。
+ * 6) 最后写 meta 状态（含 failedIds）；status='failed' 时下次启动仅重试、不覆盖成功结果。
+ *
+ * 全程不 clear / 不 delete；回滚用 rollbackTreeConvergence() 从快照原样 put 回。
+ */
+export async function ensureTreeConvergence(): Promise<TreeConvergenceMeta | null> {
+  const startedAt = new Date().toISOString();
+  const existing = await loadMeta<TreeConvergenceMeta>(APP_CONFIG.db.convergenceMetaKey);
+  if (existing?.status === 'done' && existing.schemaVersion === SCHEMA_VERSION) {
+    return existing;
+  }
+
+  const raws = await rawGetAllMods();
+  // 写前快照：任何后续写库动作之前完成；失败直接抛出，调用方吞掉并照常读原始库。
+  // 已存在同 schema 快照时**绝不覆盖**：写库中途失败后重试，仍以最初快照为唯一回退依据。
+  const priorSnapshot = await loadMeta<TreeConvergenceSnapshot>(APP_CONFIG.db.convergenceSnapshotMetaKey);
+  if (!priorSnapshot || priorSnapshot.schemaVersion !== SCHEMA_VERSION || !Array.isArray(priorSnapshot.mods)) {
+    const snapshot: TreeConvergenceSnapshot = {
+      takenAt: startedAt,
+      schemaVersion: SCHEMA_VERSION,
+      mods: raws,
+    };
+    await saveMeta(APP_CONFIG.db.convergenceSnapshotMetaKey, snapshot);
+  }
+
+  const changed: LocalMod[] = [];
+  const failedIds: string[] = [];
+  let converged = 0;
+  for (const raw of raws) {
+    let normalized: LocalMod;
+    try {
+      normalized = normalizeLocalMod(raw);
+    } catch {
+      normalized = fallbackNormalizedForRead(raw);
+    }
+    let result: LocalMod;
+    try {
+      result = convergeSourcePath(normalized);
+    } catch {
+      // 单条失败：保留原记录，绝不写回、绝不丢条目，下次启动重试。
+      failedIds.push(normalized.id);
+      continue;
+    }
+    if (result.fileTree !== normalized.fileTree) {
+      changed.push(result);
+      converged += 1;
+    }
+  }
+
+  // 只写结构真正变化的记录；未变与失败记录保持磁盘原样。
+  await saveMods(changed);
+
+  const meta: TreeConvergenceMeta = {
+    schemaVersion: SCHEMA_VERSION,
+    status: failedIds.length > 0 ? 'failed' : 'done',
+    startedAt,
+    finishedAt: new Date().toISOString(),
+    scanned: raws.length,
+    converged,
+    failed: failedIds.length,
+    failedIds,
+  };
+  await saveMeta(APP_CONFIG.db.convergenceMetaKey, meta);
+  return meta;
+}
+
+/**
+ * 【v62根治/T01】回退：把写前快照中的原始记录原样 put 回 mods，并移除收敛状态标记。
+ * 只覆盖快照中出现的 id，不 clear、不删除快照之外的任何用户数据。
+ */
+export async function rollbackTreeConvergence(): Promise<number> {
+  const snapshot = await loadMeta<TreeConvergenceSnapshot>(APP_CONFIG.db.convergenceSnapshotMetaKey);
+  if (!snapshot || !Array.isArray(snapshot.mods)) {
+    return 0;
+  }
+  await saveMods(snapshot.mods);
+  await saveMeta(APP_CONFIG.db.convergenceMetaKey, null);
+  return snapshot.mods.length;
+}
+
+/**
+ * 【v59/T04 / v62根治】读取全部本地模组：openCursor 逐条 normalize。
+ *
+ * 与 getAll() 完全等价：同一只读事务、同一主键升序遍历顺序、同一 normalizeLocalMod 结果；
+ * 区别在于每条记录的 normalize 发生在独立 onsuccess tick，长任务被拆散，主线程不再长时间冻结。
+ * 仍只返回一次完整数组，由 hydrateLibrary 单次 HYDRATE_LIBRARY dispatch，避免半库可见。
+ *
+ * 【v62根治 · 读取期零迁移】本函数不再调用任何 materialize / wrap：
+ * - 启动时先经 ensureTreeConvergence() 做一次性收敛（幂等、写前快照、失败保留原记录）；
+ * - 收敛失败（meta/快照/事务异常）只吞掉异常照常读原始库，绝不把失败误呈现成空库；
+ * - 每条 normalize 仍有 try/catch 兜底，任何单条脏数据都不 abort 整库事务。
+ */
 export function loadAllMods(): Promise<LocalMod[]> {
-  return openDB().then(
-    (db) => new Promise<LocalMod[]>((resolve, reject) => {
-      const mods: LocalMod[] = [];
-      let settled = false;
-      const finish = (action: () => void): void => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        action();
-      };
-      try {
-        const transaction = db.transaction(STORE_MODS, 'readonly');
-        const request = transaction.objectStore(STORE_MODS).openCursor();
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (cursor) {
-            // 每次 tick 只归一化一条；cursor.continue() 交给下一个事件循环。
-            // 整段处理包在 try/catch 内：任何同步异常都不得冒泡出事件回调而 abort 事务。
-            try {
-              let normalized: LocalMod;
-              try {
-                normalized = normalizeLocalMod(cursor.value);
-              } catch {
-                // 单条脏数据归一化失败：保留最小可用记录，绝不 abort 整库事务。
-                normalized = fallbackNormalizedForRead(cursor.value);
-              }
-              let migrated = normalized;
-              try {
-                migrated = materializeSourcePath(normalized);
-              } catch {
-                // 【v61/T01】单条迁移失败：保留原数据，本次不落库，下次启动重试。
-                migrated = normalized;
-              }
-              mods.push(migrated);
-            } catch {
-              // 兜底中的兜底：即使迁移包装异常也必须保留这条数据，绝不丢条目。
-              mods.push(fallbackNormalizedForRead(cursor.value));
-            }
-            cursor.continue();
+  return ensureTreeConvergence()
+    .catch(() => null)
+    .then(() => openDB())
+    .then(
+      (db) => new Promise<LocalMod[]>((resolve, reject) => {
+        const mods: LocalMod[] = [];
+        let settled = false;
+        const finish = (action: () => void): void => {
+          if (settled) {
             return;
           }
-          finish(() => resolve(mods));
+          settled = true;
+          action();
         };
-        request.onerror = () => {
-          finish(() => reject(request.error ?? new Error('本地数据库读取失败')));
-        };
-        transaction.onerror = () => {
-          finish(() => reject(transaction.error ?? new Error('本地数据库读取失败')));
-        };
-        transaction.onabort = () => {
-          finish(() => reject(transaction.error ?? new Error('本地数据库读取失败')));
-        };
-      } catch (error) {
-        finish(() => reject(error));
-      }
-    }),
-  );
+        try {
+          const transaction = db.transaction(STORE_MODS, 'readonly');
+          const request = transaction.objectStore(STORE_MODS).openCursor();
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (cursor) {
+              // 每次 tick 只归一化一条；cursor.continue() 交给下一个事件循环。
+              try {
+                let normalized: LocalMod;
+                try {
+                  normalized = normalizeLocalMod(cursor.value);
+                } catch {
+                  normalized = fallbackNormalizedForRead(cursor.value);
+                }
+                mods.push(normalized);
+              } catch {
+                mods.push(fallbackNormalizedForRead(cursor.value));
+              }
+              cursor.continue();
+              return;
+            }
+            finish(() => resolve(mods));
+          };
+          request.onerror = () => {
+            finish(() => reject(request.error ?? new Error('本地数据库读取失败')));
+          };
+          transaction.onerror = () => {
+            finish(() => reject(transaction.error ?? new Error('本地数据库读取失败')));
+          };
+          transaction.onabort = () => {
+            finish(() => reject(transaction.error ?? new Error('本地数据库读取失败')));
+          };
+        } catch (error) {
+          finish(() => reject(error));
+        }
+      }),
+    );
 }
 
 /** 删除单个模组。 */
@@ -222,15 +306,15 @@ export async function clearAll(includeMeta = false): Promise<void> {
         transaction.objectStore(name).clear();
       }
       transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error ?? new Error('清空本地库失败'));
-      transaction.onabort = () => reject(transaction.error ?? new Error('清空本地库失败'));
+      transaction.onerror = () => reject(new Error('清空本地库失败'));
+      transaction.onabort = () => reject(new Error('清空本地库失败'));
     } catch (error) {
       reject(error);
     }
   });
 }
 
-/** 保存 meta：selectedPackIds / schemaVersion。 */
+/** 保存 meta：selectedPackIds / schemaVersion / convergence 状态与快照。 */
 export function saveMeta(key: string, value: unknown): Promise<void> {
   return withStore<IDBValidKey>(STORE_META, 'readwrite', (store) => store.put({ key, value })).then(
     () => undefined,
@@ -244,8 +328,3 @@ export async function loadMeta<T>(key: string): Promise<T | undefined> {
   );
   return record?.value;
 }
-
-// 【v58/T01】getAllModKeys / compactMods 随缓存清理功能整体下线；
-// SCHEMA_VERSION / openDB / saveMod / saveMods / loadAllMods / deleteMod / clearAll /
-// saveMeta / loadMeta 全部保留，IndexedDB 持久化格式零改。
-

@@ -227,11 +227,15 @@ describe('B. findAllManifestLocations / splitTreeByManifests —— 全局 manif
     expect(parentSlice).toBeDefined();
     expect(childSlice).toBeDefined();
 
-    // 父：仅直接散文件 + 自身 manifest，路径已 strip 到父模组根
-    expect(pathsOf(parentSlice!.items).sort()).toEqual(['loose.txt', 'manifest.json']);
+    // 【v62根治/T03】父/子切片都保留 zip 完整相对路径（不再 strip），父子归属仍严格互斥。
+    expect(pathsOf(parentSlice!.items).sort()).toEqual(['Parent/loose.txt', 'Parent/manifest.json']);
     // 子：整棵子树（含深层）完整，且不含父散文件
-    expect(pathsOf(childSlice!.items).sort()).toEqual(['child.txt', 'deep/deep.txt', 'manifest.json']);
-    expect(pathsOf(childSlice!.items).some((p) => p.includes('Parent/'))).toBe(false);
+    expect(pathsOf(childSlice!.items).sort()).toEqual([
+      'Parent/Child/child.txt',
+      'Parent/Child/deep/deep.txt',
+      'Parent/Child/manifest.json',
+    ]);
+    expect(pathsOf(childSlice!.items).some((p) => p === 'Parent/loose.txt')).toBe(false);
   });
 
   it('B-3 无 manifest → 空定位；splitTreeByManifests 对空 locations 返回空', () => {

@@ -1,8 +1,12 @@
 /**
- * 【v61/T05 · 硬约束】多关键词搜索四函数零回归：
- * matchesLibraryMod / findDeepNodeHits / parseIdListQuery / searchLibraryByIds 代码零改动；
- * 实体化后口径「命中只增不减」——原命中一条不丢，父链节点只新增命中。
- * 多关键词组合 + ID 列表 + Thumbs.db 保留 + 系统垃圾过滤口径用例。
+ * 【v61/T05 → v62根治/T05】搜索收紧（用户明确授权解除"四函数零改动"硬约束）。
+ *
+ * 新口径：
+ * - findDeepNodeHits **仅按 node.name 匹配**：输入关键词只出现名字匹配的文件夹/文件；
+ *   祖先路径前缀（如 前置/ModA/…）不再让整类后代命中。
+ * - matchesLibraryMod 保留原匹配字段，但移除 sourcePath（纯元数据，不是用户可见文件名）。
+ * - parseIdListQuery / searchLibraryByIds 语义不变（ID 列表搜索不受影响）。
+ * - Thumbs.db 仍可命中，系统垃圾过滤口径不变。
  */
 import { describe, expect, it } from 'vitest';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
@@ -12,7 +16,7 @@ import {
   parseIdListQuery,
   searchLibraryByIds,
 } from '../src/utils/librarySearch';
-import { materializeSourcePath } from '../src/utils/sourcePathMaterialize';
+import { buildTreeFromPaths } from '../src/utils/fsTree';
 
 function file(nodeId: string, name: string, data?: Blob): FSTreeNode {
   return { nodeId, name, kind: 'file', children: [], ...(data ? { data } : {}), size: 1 };
@@ -76,46 +80,34 @@ function nq(query: string): string {
   return query.trim().toLowerCase();
 }
 
-describe('v61/T05-A · matchesLibraryMod 命中只增不减', () => {
-  it('实体化前后：原命中集合完全是子集', () => {
-    const migrated = rawMods.map((mod) => materializeSourcePath(mod));
-    const queries = ['前置', '美化', '2400', 'config', 'Thumbs.db', '不存在的关键字xyz'];
-    for (const query of queries) {
-      const before = rawMods.filter((mod) => matchesLibraryMod(mod, nq(query))).map((mod) => mod.id);
-      const after = migrated.filter((mod) => matchesLibraryMod(mod, nq(query))).map((mod) => mod.id);
-      for (const id of before) {
-        expect(after, `query=${query} 原命中 ${id} 丢失`).toContain(id);
-      }
-    }
+describe('v62根治/T05-A · findDeepNodeHits 仅按节点名匹配', () => {
+  it('祖先名前缀不再让后代命中：搜「前置」只有名字含前置的节点出现', () => {
+    const mods = [
+      makeMod('nested', {
+        sourcePath: '前置/ModA/',
+        sourcePathMaterialized: true,
+        fileTree: buildTreeFromPaths([
+          { path: '前置/ModA/manifest.json', blob: new Blob(['{}']) },
+          { path: '前置/ModA/content/a.txt', blob: new Blob(['A']) },
+          { path: '前置/ModA/前置说明.txt', blob: new Blob(['B']) },
+        ]),
+      }),
+    ];
+    const hits = findDeepNodeHits(mods, '前置');
+    expect(hits.map((hit) => hit.name).sort()).toEqual(['前置', '前置说明.txt']);
+    // 关键回归：manifest.json / content / a.txt / ModA 不得因路径前缀命中。
+    expect(hits.some((hit) => hit.name === 'manifest.json')).toBe(false);
+    expect(hits.some((hit) => hit.name === 'content')).toBe(false);
+    expect(hits.some((hit) => hit.name === 'a.txt')).toBe(false);
+    expect(hits.some((hit) => hit.name === 'ModA')).toBe(false);
   });
 
-  it('多关键词组合 "前置 美化 2400" 命中集合稳定（口径零改、只增不减）', () => {
-    const migrated = rawMods.map((mod) => materializeSourcePath(mod));
-    // matches 口径：整串子串匹配（空格按字面），迁移前后必须用完全相同的 query 归一化。
-    for (const query of ['前置 美化 2400', '前置 美化', '美化 2400']) {
-      const before = rawMods.filter((mod) => matchesLibraryMod(mod, nq(query))).map((mod) => mod.id);
-      const after = migrated.filter((mod) => matchesLibraryMod(mod, nq(query))).map((mod) => mod.id);
-      for (const id of before) {
-        expect(after, `query=${query} 原命中 ${id} 丢失`).toContain(id);
-      }
-    }
-    // 单个关键词仍稳定命中 m1（实体化父链只是增强，不削弱原元数据命中）。
-    expect(migrated.filter((mod) => matchesLibraryMod(mod, nq('2400'))).map((mod) => mod.id)).toContain('m1');
-  });
-});
-
-describe('v61/T05-B · findDeepNodeHits 原命中不丢', () => {
-  it('实体化前后：原始文件/目录命中全部保留（父链节点只做正向增强）', () => {
-    const migrated = rawMods.map((mod) => materializeSourcePath(mod));
-    for (const query of ['config', 'manifest', 'Thumbs.db', 'loose']) {
-      const before = findDeepNodeHits(rawMods, query);
-      const after = findDeepNodeHits(migrated, query);
-      const beforeKeys = new Set(before.map((hit) => `${hit.modId}::${hit.nodeId}`));
-      const afterKeys = new Set(after.map((hit) => `${hit.modId}::${hit.nodeId}`));
-      for (const key of beforeKeys) {
-        expect(afterKeys.has(key), `query=${query} 深度命中 ${key} 丢失`).toBe(true);
-      }
-    }
+  it('真实文件名/文件夹名仍精确命中，path 字段仍回填供定位跳转', () => {
+    const hits = findDeepNodeHits(rawMods, 'config');
+    expect(hits.some((hit) => hit.nodeId === 'd-cfg' && hit.path === 'config')).toBe(true);
+    expect(hits.some((hit) => hit.nodeId === 'f-cfg' && hit.path === 'config/config.json')).toBe(true);
+    // 路径含 config 但名字不含 → 不命中（收紧口径）。
+    expect(hits.some((hit) => hit.nodeId === 'f-manifest')).toBe(false);
   });
 
   it('空 query 恒返回空', () => {
@@ -124,24 +116,44 @@ describe('v61/T05-B · findDeepNodeHits 原命中不丢', () => {
   });
 });
 
-describe('v61/T05-C · parseIdListQuery / searchLibraryByIds 结果一致', () => {
-  it('ID 列表解析口径零改', () => {
+describe('v62根治/T05-B · matchesLibraryMod 移除 sourcePath 元数据命中', () => {
+  it('sourcePath 独有的分类名不再命中卡片；fileTree 真实目录名仍命中', () => {
+    const metaOnly = makeMod('meta-only', { name: 'PlainMod', sourcePath: '前置/元数据/' });
+    expect(matchesLibraryMod(metaOnly, nq('前置'))).toBe(false);
+
+    const realFolder = makeMod('real-folder', {
+      name: 'PlainMod2',
+      sourcePath: '前置/元数据/',
+      sourcePathMaterialized: true,
+      fileTree: buildTreeFromPaths([{ path: '前置/元数据/x.txt', blob: new Blob(['x']) }]),
+    });
+    expect(matchesLibraryMod(realFolder, nq('前置'))).toBe(true);
+  });
+
+  it('原有元数据匹配字段（name / displayName / manifest.Name / ID）全部保留', () => {
+    expect(matchesLibraryMod(rawMods[0], nq('美化包2400'))).toBe(true);
+    expect(matchesLibraryMod(rawMods[0], nq('前置美化2400'))).toBe(true);
+    expect(matchesLibraryMod(rawMods[0], nq('2400'))).toBe(true);
+    expect(matchesLibraryMod(rawMods[0], nq('config'))).toBe(true);
+  });
+});
+
+describe('v62根治/T05-C · ID 列表语义零改', () => {
+  it('parseIdListQuery 口径零改', () => {
     expect(parseIdListQuery('2400, 1234')).toEqual([1234, 2400]);
-    expect(parseIdListQuery('239')).toBeNull(); // 单个纯数字走关键词
+    expect(parseIdListQuery('239')).toBeNull();
     expect(parseIdListQuery('abc')).toBeNull();
     expect(parseIdListQuery('')).toBeNull();
   });
 
-  it('ID 搜索命中集合实体化前后一致', () => {
-    const migrated = rawMods.map((mod) => materializeSourcePath(mod));
-    const before = searchLibraryByIds(rawMods, [2400]).map((hit) => hit.id);
-    const after = searchLibraryByIds(migrated, [2400]).map((hit) => hit.id);
-    expect(after).toEqual(before);
-    expect(after).toContain('m1');
+  it('searchLibraryByIds 命中集合零改', () => {
+    const ids = searchLibraryByIds(rawMods, [2400]).map((hit) => hit.id);
+    expect(ids).toEqual(['m1']);
+    expect(ids).toContain('m1');
   });
 });
 
-describe('v61/T05-D · 过滤口径不变（Thumbs.db 保留）', () => {
+describe('v62根治/T05-D · 过滤口径不变（Thumbs.db 保留）', () => {
   it('Thumbs.db 仍可被搜索命中，系统垃圾不额外扩大过滤', () => {
     expect(matchesLibraryMod(rawMods[0], nq('Thumbs.db'))).toBe(true);
     expect(findDeepNodeHits(rawMods, 'Thumbs.db').some((hit) => hit.nodeId === 'f-thumbs')).toBe(true);

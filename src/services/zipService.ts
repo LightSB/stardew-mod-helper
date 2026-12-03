@@ -34,7 +34,6 @@ import {
 } from '../utils/manifestJsonc';
 import { buildTreeFromPaths, computeStats, guessMime, readBlobText } from '../utils/fsTree';
 import { isSystemEntry } from '../utils/systemEntry';
-import { materializeSourcePath } from '../utils/sourcePathMaterialize';
 import { extractNexusModIds } from './updateService';
 
 // v18：判定源下沉到 utils/manifestJsonc 后保持旧导入路径兼容。
@@ -68,18 +67,6 @@ function createLocalId(): string {
     return crypto.randomUUID();
   }
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
-/**
- * 【v61/T02】导入阶段实体化的失败兜底：单条失败保留原 mod（数据不丢），
- * 与读取层迁移同口径；buildModFromLocation 已在内部实体化，这里对普通文件夹桶补一道。
- */
-function materializeImportedMod(mod: LocalMod): LocalMod {
-  try {
-    return materializeSourcePath(mod);
-  } catch {
-    return mod;
-  }
 }
 
 /** v18：字段解析口径已迁入 utils/manifestJsonc，本文件仅保留别名供内部调用。 */
@@ -187,9 +174,12 @@ export function findAllManifestLocations(items: FlatFileItem[]): ManifestLocatio
 }
 
 /**
- * 【新增 R70/Q11】父子归属：按 folderPath 深度升序处理；对每个模组 F，认领位于 F.folderPath
+ * 【v62根治/T03】父子归属：按 folderPath 深度升序处理；对每个模组 F，认领位于 F.folderPath
  * 之内（含直接散文件）且不属于任何严格更深 manifest 文件夹的条目；G 子树整棵从 F 剔除。
- * 返回的 items 路径已 strip 到模组根。
+ *
+ * 【关键变更】返回的 items 路径**保留 zip 完整相对路径，不再 strip 到模组根**。
+ * fileTree 由 buildTreeFromPaths(items) 直接建成压缩包里的原始目录层级——压缩前啥样、解压后啥样；
+ * 读取期与导入期都不再叠加 sourcePath 父链（根治重复包父链）。
  */
 export function splitTreeByManifests(
   items: FlatFileItem[],
@@ -200,7 +190,6 @@ export function splitTreeByManifests(
     const excludedFolders = locations
       .filter((other) => other !== location && isStrictDescendant(other.folderPath, location.folderPath))
       .map((other) => other.folderPath);
-    const prefix = location.folderPath.length > 0 ? `${location.folderPath}/` : '';
     const claimed: FlatFileItem[] = [];
     for (const item of all) {
       const path = normalizeEntryName(item.path);
@@ -212,10 +201,7 @@ export function splitTreeByManifests(
       if (excludedFolders.some((excluded) => isWithin(excluded, folder))) {
         continue;
       }
-      claimed.push({
-        ...item,
-        path: prefix.length > 0 && path.startsWith(prefix) ? path.slice(prefix.length) : path,
-      });
+      claimed.push({ ...item, path });
     }
     return { location, items: claimed };
   });
@@ -231,11 +217,13 @@ export async function buildModFromLocation(
   items: FlatFileItem[],
   source: ModSource,
 ): Promise<LocalMod> {
+  // 【v62根治/T03】items 的 path 已是 zip 完整相对路径（splitTreeByManifests 不再 strip），
+  // 因此 manifest 用完整路径定位；relativeManifest 仅为 manifestFoundPath 展示/去重兼容而保留。
   const relativeManifest = location.folderPath.length > 0
     ? location.manifestPath.slice(location.folderPath.length + 1)
     : location.manifestPath;
   let manifestItem = items.find(
-    (item) => normalizeEntryName(item.path) === relativeManifest,
+    (item) => normalizeEntryName(item.path) === location.manifestPath,
   );
   if (!manifestItem) {
     manifestItem = items.find((item) =>
@@ -261,13 +249,15 @@ export async function buildModFromLocation(
     manifest = result.manifest;
     manifestCache.set(manifestItem.blob, manifest);
   }
+  // 【v62根治/T03】单一物化点：buildTreeFromPaths 以 zip 完整相对路径建树，
+  // 得到的就是压缩包里的原始目录层级；不包 sourcePath、不叠 ::mat::、不重复包父链。
   const fileTree = buildTreeFromPaths(items);
   const stats = computeStats(fileTree);
   const updateKeys = manifest.UpdateKeys;
   const addedAt = new Date().toISOString();
   const id = createLocalId();
   const rootFolder = location.rootFolder;
-  return materializeSourcePath({
+  return {
     id,
     name: manifest.Name || rootFolder || location.folderPath || '未命名模组',
     author: manifest.Author,
@@ -295,7 +285,9 @@ export async function buildModFromLocation(
     // 【v44】真实模组同样写增量字段，便于搜索与日志统一读取；isPlainFolder 保持缺省 false。
     displayName: manifest.Name || rootFolder || '未命名模组',
     sourcePath: location.folderPath.length > 0 ? `${location.folderPath}/` : '__root__/',
-  });
+    // 新导入的 fileTree 已是完整 zip 路径的单一真实树：打稳定契约标记，读取/收敛期零迁移。
+    sourcePathMaterialized: true,
+  };
 }
 
 /**
@@ -423,12 +415,12 @@ export async function parseModsZip(
       for (let index = 0; index < slices.length; index += 1) {
         const slice = slices[index];
         const location = slice.location;
-        const prefix = location.folderPath.length > 0 ? `${location.folderPath}/` : '';
         const items: FlatFileItem[] = [];
         // ③-a 只解压本组认领的条目；manifest 复用预读 Blob（缓存命中、只 parse 一次）。
         // 解压异常冒泡到最外层 catch → 整包「无法解压」，与旧「全量解压」口径一致。
+        // 【v62根治/T03】slice.items.path 已是 zip 完整相对路径，不再二次拼 prefix。
         for (const skeletonItem of slice.items) {
-          const originalPath = `${prefix}${skeletonItem.path}`;
+          const originalPath = normalizeEntryName(skeletonItem.path);
           claimed.add(originalPath);
           const entry = entryByName.get(originalPath);
           if (!entry) {
@@ -436,7 +428,7 @@ export async function parseModsZip(
           }
           const prefetchedBlob = manifestBlobByPath.get(originalPath);
           const blob: Blob = prefetchedBlob ?? (await readBlob(entry));
-          items.push({ path: skeletonItem.path, blob, mime: guessMime(skeletonItem.path) });
+          items.push({ path: originalPath, blob, mime: guessMime(originalPath) });
           unzipCount += 1;
           if (unzipCount % 20 === 0) {
             onProgress?.({ phase: 'unzip', current: unzipCount, total: totalEntries, message: '正在解压' });
@@ -553,8 +545,7 @@ export async function parseModsZip(
       reason: error instanceof ZipBudgetError ? ZIP_BUDGET_REASON : '无法解压：文件可能已加密或损坏',
     });
   }
-  // 【v61/T02】所有导入产出（含普通文件夹桶）统一实体化；单条失败保留原数据。
-  outcome.mods = outcome.mods.map(materializeImportedMod);
+  // 【v62根治/T03】导入产出不再二次实体化：建树时已是完整 zip 路径的单一真实树。
   return outcome;
 }
 

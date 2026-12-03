@@ -113,6 +113,31 @@ afterEach(async () => {
   document.body.innerHTML = '';
 });
 
+describe('v62根治/T04 · DOM 级层级形态（无重复包父链）', () => {
+  it('完整 zip 路径树在 DOM 中逐级显示一次，不出现 ModA/ModA 重复层', async () => {
+    const { buildTreeFromPaths } = await import('../src/utils/fsTree');
+    const tree = buildTreeFromPaths([
+      { path: '前置/ModA/content/a.txt', blob: new Blob(['A']) },
+      { path: '前置/ModA/manifest.json', blob: new Blob(['{}']) },
+    ]);
+    await mount([makeMod('m1', {
+      rootFolder: 'ModA',
+      sourcePath: '前置/ModA/',
+      sourcePathMaterialized: true,
+      fileTree: tree,
+    })]);
+
+    await click(byLabel('进入文件夹 ModA'));
+    expect(byLabel('进入文件夹 前置')).not.toBeUndefined();
+    await click(byLabel('进入文件夹 前置'));
+    expect(byLabel('进入文件夹 ModA')).not.toBeUndefined();
+    await click(byLabel('进入文件夹 ModA'));
+    expect(byLabel('进入文件夹 content')).not.toBeUndefined();
+    // 不应出现第三层同名 ModA（重复包父链）。
+    expect(byLabel('进入文件夹 ModA')).toBeUndefined();
+  });
+});
+
 describe('v61 QA · DOM 级移动后可见（真实交互链，非纯函数遍历）', () => {
   it('单文件夹：进入模组→勾选→移动→逐级选目标→确认→进入目标目录→DOM 可见，源消失', async () => {
     await mount([makeMod('m1', {

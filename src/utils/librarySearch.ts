@@ -103,9 +103,10 @@ export function collectFileTreeStrings(nodes: FSTreeNode[]): string[] {
 export function matchesLibraryMod(mod: LocalMod, normalizedQuery: string): boolean {
   return matches(normalizedQuery, [
     mod.name,
-    // 【v44】displayName / sourcePath 纳入普通文件夹匹配；manifest 空值保持空串保护。
+    // 【v44】displayName 纳入普通文件夹匹配；manifest 空值保持空串保护。
     mod.displayName ?? '',
-    mod.sourcePath ?? '',
+    // 【v62根治/T05】sourcePath 是纯元数据、不是用户可见文件名，移除其命中口径。
+    // 用户压缩前就存在的分类目录仍以 fileTree 节点名/路径参与匹配，不会被误伤。
     mod.manifest?.Name ?? '',
     mod.author,
     mod.uniqueId,
@@ -303,10 +304,12 @@ export function searchLibrary(mods: LocalMod[], state: LibrarySearchState): Libr
 }
 
 /**
- * 【v45 · v58/T05 序2】文件名 / 文件夹名深度命中：仅用于定位跳转，不带勾选框、不改 selectedPackIds。
- * 【v58】改为单次 DFS：原实现先 collectFileTreeStrings 全树建数组 + .some 预筛，命中后再 walk
- * 第二次全树遍历；搜索框每次按键都跑两遍。现在遍历中同时判定 name/path 命中并 push，
- * 已命中子树仍继续收集后代（原逻辑不变），结果顺序与逐字文案完全一致。
+ * 【v45 · v58/T05 序2 → v62根治/T05】文件名 / 文件夹名深度命中：仅用于定位跳转，不带勾选框、不改 selectedPackIds。
+ * 【v58】单次 DFS：遍历中同时判定命中并 push，已命中子树仍继续收集后代，结果顺序稳定。
+ * 【v62根治/T05 · 用户明确授权收紧】判定口径从 `name.includes(q) || path.includes(q)` 改为
+ * **仅 node.name.includes(q)**：路径前缀（如 前置/ModA/…）不再让所有后代因祖先名命中而
+ * 出现在结果里——"输入关键词只出现跟关键词匹配的文件夹或文件"。
+ * path 字段仍原样回填供命中后精确定位跳转，不参与判定。
  */
 export function findDeepNodeHits(mods: LocalMod[], q: string): DeepNodeHit[] {
   const query = typeof q === 'string' ? q.trim().toLowerCase() : '';
@@ -323,7 +326,8 @@ export function findDeepNodeHits(mods: LocalMod[], q: string): DeepNodeHit[] {
         continue;
       }
       const path = prefix.length > 0 ? `${prefix}/${node.name}` : node.name;
-      if (node.name.toLowerCase().includes(query) || path.toLowerCase().includes(query)) {
+      // 【v62根治/T05】只按节点自身名字匹配；祖先路径前缀不再产生无关命中。
+      if (node.name.toLowerCase().includes(query)) {
         hits.push({ modId, nodeId: node.nodeId, name: node.name, path });
       }
       if (node.kind === 'dir' && Array.isArray(node.children)) {

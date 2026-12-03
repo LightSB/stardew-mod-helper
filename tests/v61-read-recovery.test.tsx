@@ -124,4 +124,19 @@ describe('v61 修复 E · hydrate 失败降级（数据零丢失最高优先级�
     expect(captured.state?.selectedPackIds).toEqual(['a']);
     expect(captured.state?.libraryLoadFailed).toBe(false);
   });
+
+  it('收敛后的单一真实树原样水合：hydrate 不再二次包父链、不改 fileTree', async () => {
+    const realTree = [{
+      nodeId: 'd-real', name: '前置', kind: 'dir' as const,
+      children: [{ nodeId: 'f', name: 'x.txt', kind: 'file' as const, children: [], size: 1 }],
+      size: 0,
+    }];
+    const mod = { ...makeMod('converged'), sourcePath: '前置/', sourcePathMaterialized: true, fileTree: realTree };
+    mocks.loadAllMods.mockResolvedValue([mod]);
+    await mountProvider();
+    expect(captured.state?.libraryLoadFailed).toBe(false);
+    expect(captured.state?.localMods[0].fileTree).toBe(realTree);
+    expect(captured.state?.localMods[0].fileTree[0].name).toBe('前置');
+    expect(captured.state?.localMods[0].fileTree[0].children[0].children).toHaveLength(0);
+  });
 });

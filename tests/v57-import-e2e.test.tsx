@@ -52,7 +52,7 @@ vi.mock('../src/hooks/useToast', async (importOriginal) => {
 import { AppStoreProvider, useApp, type AppActions } from '../src/hooks/useAppState';
 import type { AppState } from '../src/types/domain';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
-import { materializeSourcePath } from '../src/utils/sourcePathMaterialize';
+import { buildTreeFromPaths } from '../src/utils/fsTree';
 
 interface Captured {
   actions: AppActions | null;
@@ -153,7 +153,7 @@ describe('v61/BugFix · 端到端：导入后文件列表可见（单一真实�
     'Mods/MyMod/content/a.txt': 'A',
   };
 
-  it('空库导入带 sourcePath 的 zip：提示完成，挂载点可见且 sourcePath 已实体化为真实父链', async () => {
+  it('空库导入带分类目录的 zip：提示完成，fileTree 就是 zip 原始层级（按完整相对路径建树）', async () => {
     await mount([]);
     await importZip(await zipFile(MYMOD_ZIP));
     expect(captured.state!.localMods).toHaveLength(1);
@@ -161,7 +161,11 @@ describe('v61/BugFix · 端到端：导入后文件列表可见（单一真实�
     const mod = captured.state!.localMods[0];
     expect(mod.sourcePath).toBe('Mods/MyMod/');
     expect(mod.sourcePathMaterialized).toBe(true);
-    expect(mod.fileTree[0].name).toBe('Mods'); // 实体化父链成为真实根节点
+    // 【v62根治/T03】单一真实树：Mods → MyMod → content，无 ::mat:: 包覆、无重复父链。
+    expect(mod.fileTree[0].name).toBe('Mods');
+    expect(mod.fileTree[0].children[0].name).toBe('MyMod');
+    expect(mod.fileTree[0].children[0].children.some((node) => node.name === 'content')).toBe(true);
+    expect(JSON.stringify(mod.fileTree)).not.toContain('::mat::');
     // 挂载点视图：显示 rootFolder（MyMod）。
     present('文件夹行 MyMod');
   });
@@ -211,16 +215,18 @@ describe('v61/BugFix · 端到端：导入后文件列表可见（单一真实�
     present('文件行 a.txt');
   });
 
-  it('真实路径导航：逐级下钻实体化父链正常解析到真实文件', async () => {
-    const mod = materializeSourcePath(makeMod('with-source', {
+  it('真实路径导航：逐级下钻完整 zip 路径树正常解析到真实文件', async () => {
+    // 【v62根治/T03】新导入不再 wrap：直接以 zip 完整相对路径建树。
+    const mod = makeMod('with-source', {
       name: 'MyMod',
       rootFolder: 'MyMod',
       sourcePath: 'Mods/MyMod/',
-      fileTree: [
-        file('f-manifest', 'manifest.json'),
-        dir('d-real', 'RealFolder', [file('f-real', 'real.txt')]),
-      ],
-    }));
+      sourcePathMaterialized: true,
+      fileTree: buildTreeFromPaths([
+        { path: 'Mods/MyMod/manifest.json', blob: new Blob(['{}']) },
+        { path: 'Mods/MyMod/RealFolder/real.txt', blob: new Blob(['real']) },
+      ]),
+    });
     await mount([mod]);
     await click(present('进入文件夹 MyMod'));
     present('文件夹行 Mods');

@@ -161,11 +161,49 @@ export interface LocalMod {
    * 【v61】保留为纯元数据（搜索/去重/老代码兜底），**不得**再作为视图或写入地址来源。 */
   sourcePath?: string;
   /**
-   * 【v61/T01】sourcePath 父链已实体化为真实 FSTreeNode 的幂等标记。
-   * 缺省/false=老数据（读取层迁移）；true=fileTree 已含真实父链，跳过迁移。
-   * 持久化格式不变；清掉该标记即可回退，数据无损。
+   * 【v61/T01 → v62根治】树形态契约标记。
+   * true = fileTree 已是「按 zip 完整相对路径建树」的单一真实树（无冗余 ::mat:: 包覆），
+   *        读取期零迁移、收敛迁移跳过；新导入一律写入 true。
+   * 缺省/false = 历史数据，由一次性收敛迁移判定并收敛（不丢任何真实分类目录）。
+   * 持久化格式不变（可选布尔），清掉该标记即可回退，数据无损。
    */
   sourcePathMaterialized?: boolean;
+}
+
+/**
+ * 【v62根治/T01】收敛迁移的元数据结构，写入 meta store（键见 APP_CONFIG.db.convergenceMetaKey）。
+ * 状态与快照分离：状态永远最后写，快照永远最先写；任何一步失败都保留原数据可重试。
+ */
+export interface TreeConvergenceMeta {
+  /** 该状态对应的逻辑 schema；与 APP_CONFIG.db.schemaVersion 不一致时强制重跑 */
+  schemaVersion: number;
+  /** done 仅在所有记录处理完成（含单条失败保留）后写入 */
+  status: 'done' | 'failed';
+  /** 首次开始时间 ISO 8601 */
+  startedAt: string;
+  /** 完成时间 ISO 8601；status=failed 时亦写，便于审计 */
+  finishedAt: string;
+  /** 扫描记录条数 */
+  scanned: number;
+  /** 结构实际发生收敛的记录条数 */
+  converged: number;
+  /** 单条失败保留原样的记录条数（不阻断整库、下次启动重试） */
+  failed: number;
+  /** 失败记录 id 列表，供下次启动精确重试；全部成功时为 [] */
+  failedIds: string[];
+}
+
+/**
+ * 【v62根治/T01】收敛前的原始记录快照（写入 meta store，键见 convergenceSnapshotMetaKey）。
+ * 用 IndexedDB 原生结构化克隆保存（Blob 不 JSON 序列化），回滚时按 id 原样 put 回 mods。
+ */
+export interface TreeConvergenceSnapshot {
+  /** 快照写入时间 ISO 8601 */
+  takenAt: string;
+  /** 快照时的逻辑 schema */
+  schemaVersion: number;
+  /** 原始记录（未 normalize、未收敛、Blob 引用未改） */
+  mods: LocalMod[];
 }
 
 /**

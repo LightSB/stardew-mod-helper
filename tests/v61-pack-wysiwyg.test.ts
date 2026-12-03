@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
 import { packTreeToZip } from '../src/services/zipService';
-import { materializeSourcePath } from '../src/utils/sourcePathMaterialize';
+import { buildTreeFromPaths } from '../src/utils/fsTree';
 
 function file(nodeId: string, name: string, text = name): FSTreeNode {
   return { nodeId, name, kind: 'file', children: [], data: new Blob([text]), size: text.length, mime: 'text/plain' };
@@ -46,18 +46,40 @@ async function zipNames(blob: Blob): Promise<string[]> {
 }
 
 describe('v61/T02-A · wysiwyg 产物 = 真实树路径', () => {
-  it('单一实体化模组：zip 路径含真实父链，不叠加 sourcePath 前缀', async () => {
-    const mod = materializeSourcePath(makeMod('m1', {
+  it('单一完整路径模组：zip 路径 = 原始 zip 层级，不叠加 sourcePath 前缀', async () => {
+    // 【v62根治/T03】新导入直接按 zip 完整相对路径建树，无 ::mat:: 父链。
+    const mod = makeMod('m1', {
       rootFolder: 'MyMod',
       sourcePath: 'Mods/MyMod/',
-      fileTree: [file('f-manifest', 'manifest.json', '{}'), dir('d-content', 'content', [file('f-a', 'a.txt', 'A')])],
-    }));
+      sourcePathMaterialized: true,
+      fileTree: buildTreeFromPaths([
+        { path: 'Mods/MyMod/manifest.json', blob: new Blob(['{}']) },
+        { path: 'Mods/MyMod/content/a.txt', blob: new Blob(['A']) },
+      ]),
+    });
     const blob = await packTreeToZip([mod], undefined, undefined, undefined, undefined, true);
-    // 真实树顶层是实体化的「Mods」父链，所见即所得，无额外 rootFolder 包裹。
+    // 真实树顶层就是压缩包里的「Mods」，所见即所得，无额外 rootFolder 包裹。
     expect(await zipNames(blob)).toEqual([
       'Mods/MyMod/content/a.txt',
       'Mods/MyMod/manifest.json',
     ]);
+  });
+
+  it('导入→打包往返：wysiwyg 产物路径与上传 zip 完全一致（压缩前=解压后）', async () => {
+    const original = [
+      '前置/ModA/content/a.txt',
+      '前置/ModA/manifest.json',
+      '前置/功能包/配置.json',
+    ];
+    const mod = makeMod('roundtrip', {
+      rootFolder: 'ModA',
+      sourcePath: '前置/ModA/',
+      sourcePathMaterialized: true,
+      fileTree: buildTreeFromPaths(original.map((path) => ({ path, blob: new Blob([path]) }))),
+    });
+    // 跨模组去重不影响单模组往返；这里只验证路径集合逐字相等。
+    const blob = await packTreeToZip([mod], undefined, undefined, undefined, undefined, true);
+    expect(await zipNames(blob)).toEqual([...original].sort());
   });
 
   it('未实体化的真实子目录：以 fileTree 顶层为 zip 顶层', async () => {

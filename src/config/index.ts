@@ -80,8 +80,20 @@ export const APP_CONFIG = {
   librarySoftLimitBytes: 500 * 1024 * 1024,
   /** 【新增 R53】库清单文件名前缀 → stardew-mod-library-YYYY-MM-DD.{md|json|csv} */
   libraryExportFileNamePrefix: 'stardew-mod-library',
-  /** 【新增 R49】IndexedDB 库约定 */
-  db: { name: 'stardew-mod-helper', version: 1 },
+  /**
+   * 【新增 R49 / v62根治】IndexedDB 库约定。
+   * - name/version：物理库名与 IDB 版本号，保持不变（旧版本仍可读）。
+   * - schemaVersion：逻辑 schema，v61=5（读取期实体化），v62根治=6（读取期零迁移 + 一次性收敛）；
+   *   唯一来源在此，dbService.SCHEMA_VERSION 从此处派生。
+   * - convergenceMetaKey：收敛迁移状态写入 meta store 的键（含写前快照引用）。
+   */
+  db: {
+    name: 'stardew-mod-helper',
+    version: 1,
+    schemaVersion: 6,
+    convergenceMetaKey: 'treeConvergence',
+    convergenceSnapshotMetaKey: 'treeConvergenceSnapshot',
+  },
   /** 不变 */
   storageKeys: {
     apiKey: 'sdmh.apiKey',

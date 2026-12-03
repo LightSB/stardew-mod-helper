@@ -181,7 +181,8 @@ export function normalizeLocalMod(raw: unknown): LocalMod {
       normalized.sourcePath = sourcePath;
     }
   }
-  // 【v61/T01】幂等标记只在显式 true 时透传；缺字段/非法值保持 undefined（读取层再迁移）。
+  // 【v62根治/T01】树形态标记只在显式 true 时透传；缺字段/非法值保持 undefined。
+  // 读取期零迁移：缺失不再触发 materialize，仅由一次性收敛迁移按签名判定处理。
   if (record.sourcePathMaterialized === true) {
     normalized.sourcePathMaterialized = true;
   }

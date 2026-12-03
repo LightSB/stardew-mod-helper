@@ -174,14 +174,17 @@ describe('v45 · insertNode / cloneSubtree', () => {
 });
 
 describe('v45 · findDeepNodeHits（仅定位不勾选）', () => {
-  it('按文件名 / 文件夹名 / 相对路径深度命中，空 query 返回空', () => {
+  it('按文件名 / 文件夹名命中；路径前缀不再命中；空 query 返回空', () => {
     const mods = [makeMod('m1', {
       fileTree: [dir('d1', 'Textures', [file('f1', 'wood.png'), file('f2', 'note.txt')])],
     })];
     expect(findDeepNodeHits(mods, '')).toEqual([]);
     expect(findDeepNodeHits(mods, 'WOOD').map((hit) => hit.nodeId)).toEqual(['f1']);
     expect(findDeepNodeHits(mods, 'textures')[0]).toMatchObject({ nodeId: 'd1', path: 'Textures' });
-    expect(findDeepNodeHits(mods, 'textures/wood')[0].path).toBe('Textures/wood.png');
+    // 【v62根治/T05】收紧：'textures/wood' 不是任何节点的名字，不再产生命中。
+    expect(findDeepNodeHits(mods, 'textures/wood')).toEqual([]);
+    // path 字段仍完整回填，供命中后精确定位跳转。
+    expect(findDeepNodeHits(mods, 'wood')[0].path).toBe('Textures/wood.png');
   });
 });
 

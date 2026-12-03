@@ -75,6 +75,11 @@ export class ZipEntryBudget {
   }
 }
 
+/** 归一化 zip 条目路径：去 './' 与前导 '/'（与 zipService.normalizeEntryName 同口径）。 */
+function normalizeEntryPath(name: string): string {
+  return typeof name === 'string' ? name.replace(/^\.\//, '').replace(/^\/+/, '') : '';
+}
+
 /** 取路径末级文件夹名；根键返回空串。 */
 function folderLeaf(folderPath: string): string {
   if (folderPath === ROOT_FOLDER_KEY) {
@@ -184,7 +189,6 @@ export async function buildPlainFolderMod(
 ): Promise<LocalMod | null> {
   const leaf = folderLeaf(folderPath);
   const displayName = folderPath === ROOT_FOLDER_KEY ? zipName : (leaf || zipName);
-  const prefix = folderPath === ROOT_FOLDER_KEY ? '' : `${folderPath}/`;
   const items: FlatFileItem[] = [];
 
   for (const entry of Array.isArray(entries) ? entries : []) {
@@ -192,9 +196,9 @@ export async function buildPlainFolderMod(
       options.onSkip?.(entry, ENTRY_SKIP_REASON);
       continue;
     }
-    const relative = typeof entry?.name === 'string' && entry.name.startsWith(prefix)
-      ? entry.name.slice(prefix.length)
-      : entry.name;
+    // 【v62根治/T03】与 manifest 模组同口径：保留 zip 完整相对路径建树，不再 strip 桶前缀。
+    // __root__/ 桶本身没有父链，条目路径即原始相对路径，天然不包父链。
+    const relative = normalizeEntryPath(entry?.name);
 
     let blob: Blob;
     try {
@@ -258,6 +262,8 @@ export async function buildPlainFolderMod(
     isPlainFolder: true,
     displayName,
     sourcePath: folderPath === ROOT_FOLDER_KEY ? ROOT_FOLDER_KEY : `${folderPath}/`,
+    // 【v62根治/T03】fileTree 已按 zip 完整相对路径建树，读取/收敛期零迁移。
+    sourcePathMaterialized: true,
   };
 }
 

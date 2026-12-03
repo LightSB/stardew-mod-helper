@@ -165,6 +165,18 @@ describe('v52 · UI 减项', () => {
   });
 });
 
+describe('v62根治/T05 · sourcePath 纯元数据不产生可见命中', () => {
+  it('输入只存在于 sourcePath 的分类名：卡片不出现，清空仍安全', async () => {
+    mocks.state.localMods = [{ ...makeMod('m1', 'Alpha', [2400]), sourcePath: '隐藏分类/Alpha/' }];
+    mocks.state.librarySearch = { query: '隐藏分类' };
+    await render();
+    expect(document.body.textContent).not.toContain('Alpha');
+    await click(byLabel('清空搜索'));
+    expect(mocks.state.librarySearch.query).toBe('');
+    expect(document.body.textContent).toContain('Alpha');
+  });
+});
+
 describe('v52 · 顶部清空联动', () => {
   it('③ 清空文本与打包勾选同清，其余四套逐项不变', async () => {
     mocks.state.librarySearch = { query: '2400' };
