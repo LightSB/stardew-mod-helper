@@ -291,6 +291,8 @@ export async function detectAllUpdates(
   options: DetectAllOptions = {},
 ): Promise<Record<string, UpdateDetectionResult>> {
   void options.scopeCount;
+  // 【v64/T05】唯一真实树实体不参与逐模组检测；索引记录 id/文案/TTL 口径零变化。
+  const scope = (Array.isArray(mods) ? mods : []).filter((mod) => mod?.role !== 'fs-root');
   const limiter = options.limiter ?? new AdaptiveLimiter();
   const providers = new Map<number, SnapshotProvider>();
   const providerFor = (gameId: number): SnapshotProvider => {
@@ -303,10 +305,10 @@ export async function detectAllUpdates(
   };
   const results: Record<string, UpdateDetectionResult> = {};
   let cursor = 0;
-  const size = Math.min(APP_CONFIG.update.concurrency, mods.length);
+  const size = Math.min(APP_CONFIG.update.concurrency, scope.length);
   const workers = Array.from({ length: size }, async () => {
-    while (cursor < mods.length) {
-      const mod = mods[cursor++];
+    while (cursor < scope.length) {
+      const mod = scope[cursor++];
       const cached =
         mod.lastCheckedAt !== null &&
         Date.now() - Date.parse(mod.lastCheckedAt) < APP_CONFIG.update.cacheTtlMs &&

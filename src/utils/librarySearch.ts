@@ -1,10 +1,20 @@
 /** 【v4 R48/Q8 / v15 R2】模组库本地搜索：本地模组模糊匹配，纯函数、零网络。 */
-import { APP_CONFIG } from '../config';
+import { APP_CONFIG, FS_ROOT_ID } from '../config';
 import { parseModIds } from '../services/modParser';
 import type { DeepNodeHit, FSTreeNode, LibrarySearchState, LocalMod } from '../types/workspace';
 import { isPlainFolderEntry } from '../types/workspace';
 import { formatModFullPath } from './format';
+import { findNode } from './fsTree';
 import { matchModsByInputIds } from './idSelect';
+
+/**
+ * 与 virtualFS.getFsRoot 判定同源，但在此处内联，避免 virtualFS → librarySearch → virtualFS
+ * 形成循环依赖；FsRoot 判定保持稳定：role='fs-root' 或固定 id 均视为唯一真实树。
+ */
+function findFsRoot(mods: LocalMod[]): LocalMod | null {
+  const list = Array.isArray(mods) ? mods : [];
+  return list.find((mod) => mod && (mod.role === 'fs-root' || mod.id === FS_ROOT_ID)) ?? null;
+}
 
 export interface LibraryHit {
   /** 本地 mod.id */
@@ -96,24 +106,58 @@ export function collectFileTreeStrings(nodes: FSTreeNode[]): string[] {
 }
 
 /**
- * 【v16/R1】本地模组匹配口径的唯一来源：元数据 ∪ fileTree 节点名/路径，
- * 大小写不敏感子串（复用私有 matches 与 collectFileTreeStrings，禁止另写一套）。
- * normalizedQuery 由 searchLibrary 统一 trim + lowercase 后传入；空串恒 true。
+ * 【v64/T05】只收集节点名、绝不收集路径串：与 findDeepNodeHits 同源，
+ * 避免祖先前缀（前置/…）让无关卡片误命中。大小写归一交由 matches 完成。
  */
-export function matchesLibraryMod(mod: LocalMod, normalizedQuery: string): boolean {
+export function collectNodeNames(nodes: FSTreeNode[]): string[] {
+  const result: string[] = [];
+  const walk = (list: FSTreeNode[] | undefined): void => {
+    for (const node of Array.isArray(list) ? list : []) {
+      if (!node || typeof node.name !== 'string' || node.name.length === 0) {
+        continue;
+      }
+      result.push(node.name);
+      if (node.kind === 'dir') {
+        walk(node.children);
+      }
+    }
+  };
+  walk(nodes);
+  return result;
+}
+
+/**
+ * 【v16/R1 → v64/T05】本地模组匹配口径的唯一来源：元数据 ∪ 真实树节点名。
+ * FsRoot 模式下索引记录 fileTree 恒空，文件名从 FsRoot 中按 treeRootId 取其子树；
+ * 旧库无 FsRoot 时逐字保留 collectFileTreeStrings 口径（含路径串），零退化。
+ */
+export function matchesLibraryMod(
+  mod: LocalMod,
+  normalizedQuery: string,
+  fsRoot: LocalMod | null = null,
+): boolean {
+  if (mod?.role === 'fs-root') {
+    return false;
+  }
+  const rootTree = Array.isArray(fsRoot?.fileTree) ? fsRoot!.fileTree : [];
+  const subtree = fsRoot && typeof mod?.treeRootId === 'string'
+    ? findNode(rootTree, mod.treeRootId)
+    : null;
+  const treeStrings = fsRoot
+    ? collectNodeNames(subtree ? [subtree] : [])
+    : collectFileTreeStrings(mod?.fileTree ?? []);
   return matches(normalizedQuery, [
     mod.name,
     // 【v44】displayName 纳入普通文件夹匹配；manifest 空值保持空串保护。
     mod.displayName ?? '',
     // 【v62根治/T05】sourcePath 是纯元数据、不是用户可见文件名，移除其命中口径。
-    // 用户压缩前就存在的分类目录仍以 fileTree 节点名/路径参与匹配，不会被误伤。
     mod.manifest?.Name ?? '',
     mod.author,
     mod.uniqueId,
     mod.rootFolder,
     mod.updateKeys,
     mod.nexusModIds,
-    ...collectFileTreeStrings(mod.fileTree),
+    ...treeStrings,
   ]);
 }
 
@@ -264,10 +308,12 @@ export function groupLibraryHits(hits: LibraryHit[], mods: LocalMod[]): LibraryF
  */
 export function searchLibrary(mods: LocalMod[], state: LibrarySearchState): LibraryHit[] {
   const query = typeof state?.query === 'string' ? state.query.trim().toLowerCase() : '';
-  const localMods = Array.isArray(mods) ? mods : [];
+  // 【v64/T05】唯一真实树实体不是卡片，绝不进搜索结果。
+  const localMods = (Array.isArray(mods) ? mods : []).filter((mod) => mod?.role !== 'fs-root');
+  const fsRoot = findFsRoot(mods);
 
   const hits: LibraryHit[] = localMods
-    .filter((mod) => matchesLibraryMod(mod, query))
+    .filter((mod) => matchesLibraryMod(mod, query, fsRoot))
     .map(localModToHit);
 
   // 【v16/R1/Q1】父名退化：仅在非空 query 下发生，且不覆盖已正常命中的组。
@@ -326,7 +372,7 @@ export function findDeepNodeHits(mods: LocalMod[], q: string): DeepNodeHit[] {
         continue;
       }
       const path = prefix.length > 0 ? `${prefix}/${node.name}` : node.name;
-      // 【v62根治/T05】只按节点自身名字匹配；祖先路径前缀不再产生无关命中。
+      // 【v62根治/T05】只按节点自身名字匹配；祖先路径前缀不再产生无关命中。口径逐字保留。
       if (node.name.toLowerCase().includes(query)) {
         hits.push({ modId, nodeId: node.nodeId, name: node.name, path });
       }
@@ -335,8 +381,14 @@ export function findDeepNodeHits(mods: LocalMod[], q: string): DeepNodeHit[] {
       }
     }
   };
+  const fsRoot = findFsRoot(mods);
+  if (fsRoot) {
+    // 【v64/T05】只遍历唯一真实树：单份结果、path 以真实分类目录开头、可直接精确定位。
+    walk(Array.isArray(fsRoot.fileTree) ? fsRoot.fileTree : [], '', fsRoot.id);
+    return hits;
+  }
   for (const mod of Array.isArray(mods) ? mods : []) {
-    if (!mod || typeof mod.id !== 'string') {
+    if (!mod || typeof mod.id !== 'string' || mod.role === 'fs-root') {
       continue;
     }
     walk(Array.isArray(mod.fileTree) ? mod.fileTree : [], '', mod.id);

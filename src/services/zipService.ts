@@ -34,6 +34,12 @@ import {
 } from '../utils/manifestJsonc';
 import { buildTreeFromPaths, computeStats, guessMime, readBlobText } from '../utils/fsTree';
 import { isSystemEntry } from '../utils/systemEntry';
+import {
+  buildFsRoot,
+  buildIndexRecord,
+  makeImportKey,
+  mergeByPath,
+} from '../utils/unifiedTreeMigration';
 import { extractNexusModIds } from './updateService';
 
 // v18：判定源下沉到 utils/manifestJsonc 后保持旧导入路径兼容。
@@ -310,6 +316,8 @@ export async function parseModsZip(
 ): Promise<ModParseOutcome> {
   const outcome: ModParseOutcome = {
     mods: [],
+    fsRoot: null,
+    indexMods: [],
     skipped: [],
     duplicateNames: [],
     recognizedFolders: [],
@@ -320,9 +328,17 @@ export async function parseModsZip(
 
   try {
     // 【v40】唯一 zip I/O 出口：native 后端惰性读中央目录，预算超限在解压前拦截。
-    await withZipReader(file, async (zip) => {
+    await       withZipReader(file, async (zip) => {
       // withZipReader 返回回调时中央目录已枚举完毕，reading 进度一次置满（文案不变）。
       onProgress?.({ phase: 'reading', current: file.size, total: file.size, message: '读取完成' });
+
+      // 【v64/T02】唯一真实树：逐桶把「zip 完整相对路径树」归并进同一棵 FsRoot，
+      // 原解析视图（outcome.mods）仍逐字产出，落库一律用 fsRoot + indexMods。
+      const importKey = makeImportKey();
+      let fsTree: FSTreeNode[] = [];
+      const absorb = (tree: FSTreeNode[]): void => {
+        fsTree = mergeByPath(fsTree, [Array.isArray(tree) ? tree : []]).tree;
+      };
 
       // ① 只消费元数据句柄，不解压任何文件内容；建立「归一化路径 → handle」映射供后续按组解压。
       const entryByName = new Map<string, ZipEntryHandle>();
@@ -371,11 +387,19 @@ export async function parseModsZip(
           });
           if (plain) {
             outcome.mods.push(plain);
+            absorb(plain.fileTree);
+            const indexed = buildIndexRecord(plain, fsTree, importKey);
+            if (indexed) {
+              outcome.indexMods!.push(indexed);
+            }
           }
           // 【P1】真实字节预算一旦耗尽，后续桶只会重复「解压→抛错→记日志」，立即止损。
           if (budgetExhausted) {
             break;
           }
+        }
+        if (fsTree.length > 0) {
+          outcome.fsRoot = buildFsRoot(fsTree, importKey);
         }
         onProgress?.({ phase: 'unzip', current: entryByName.size, total: entryByName.size, message: '解压完成' });
         return;
@@ -439,7 +463,21 @@ export async function parseModsZip(
         onProgress?.({ phase: 'unzip', current: unzipCount, total: totalEntries, message: '正在解压' });
         // ③-b 逐模组组装；失败隔离到 skipped（保留 issueDetail / 中文 reason）。
         try {
-          outcome.mods.push(await buildModFromLocation(location, items, mode));
+          const parsed = await buildModFromLocation(location, items, mode);
+          outcome.mods.push(parsed);
+          // 【v64/T02】归并进唯一真实树，再产指向该树的索引记录（fileTree 恒空）。
+          absorb(parsed.fileTree);
+          const indexed = buildIndexRecord(parsed, fsTree, importKey);
+          if (indexed) {
+            outcome.indexMods!.push(indexed);
+          } else {
+            outcome.skipped.push({
+              name: location.rootFolder || file.name,
+              reason: '无法定位模组在统一文件树中的目录',
+              folderPath: location.folderPath,
+              path: location.manifestPath,
+            });
+          }
         } catch (error) {
           // 【v16/R2-a】仅单 slice 失败有 location：补文件夹路径与失败文件路径；整包级失败仍留空。
           // 【v18/R2-a/d】instanceof 取结构化 detail + 中文 reason；禁止直取原生 error.message。
@@ -493,11 +531,19 @@ export async function parseModsZip(
         });
         if (plain) {
           outcome.mods.push(plain);
+          absorb(plain.fileTree);
+          const indexed = buildIndexRecord(plain, fsTree, importKey);
+          if (indexed) {
+            outcome.indexMods!.push(indexed);
+          }
         }
         // 【P1】真实字节预算一旦耗尽，后续桶只会重复「解压→抛错→记日志」，立即止损。
         if (budgetExhausted) {
           break;
         }
+      }
+      if (fsTree.length > 0) {
+        outcome.fsRoot = buildFsRoot(fsTree, importKey);
       }
       onProgress?.({ phase: 'unzip', current: totalEntries, total: totalEntries, message: '解压完成' });
 

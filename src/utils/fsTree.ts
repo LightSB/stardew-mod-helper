@@ -344,6 +344,64 @@ export function deleteNode(tree: FSTreeNode[], nodeId: string): FSTreeNode[] {
   return changed ? next : tree;
 }
 
+/**
+ * 按 nodeId 反查从树根到该节点的完整路径（'/' 分隔，含自身）；找不到返回 ''。
+ * 【v64/T05】索引记录的目录展示由此在 FsRoot 树上现算，移动后自动跟随。
+ */
+export function findPathByNodeId(tree: FSTreeNode[], nodeId: string): string {
+  if (typeof nodeId !== 'string' || nodeId.length === 0) {
+    return '';
+  }
+  const walk = (nodes: FSTreeNode[], prefix: string): string => {
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      if (!node) {
+        continue;
+      }
+      const path = prefix.length > 0 ? `${prefix}/${node.name}` : node.name;
+      if (node.nodeId === nodeId) {
+        return path;
+      }
+      if (node.kind === 'dir') {
+        const found = walk(node.children, path);
+        if (found.length > 0) {
+          return found;
+        }
+      }
+    }
+    return '';
+  };
+  return walk(tree, '');
+}
+
+/**
+ * 按 nodeId 反查从树根到该节点的 nodeId 路径（含自身）；找不到返回 []。
+ * 【v64/T04】索引记录从库卡片进入真实树浏览时使用。
+ */
+export function findNodeIdPath(tree: FSTreeNode[], nodeId: string): string[] {
+  if (typeof nodeId !== 'string' || nodeId.length === 0) {
+    return [];
+  }
+  const walk = (nodes: FSTreeNode[], trail: string[]): string[] => {
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      if (!node) {
+        continue;
+      }
+      const next = [...trail, node.nodeId];
+      if (node.nodeId === nodeId) {
+        return next;
+      }
+      if (node.kind === 'dir') {
+        const found = walk(node.children, next);
+        if (found.length > 0) {
+          return found;
+        }
+      }
+    }
+    return [];
+  };
+  return walk(tree, []);
+}
+
 /** 按 nodeId 查找（深度优先）。 */
 export function findNode(tree: FSTreeNode[], nodeId: string): FSTreeNode | null {
   for (const node of tree) {

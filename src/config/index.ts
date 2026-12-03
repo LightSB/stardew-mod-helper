@@ -2,6 +2,9 @@
  * 全局配置：game domain 的唯一配置点（D5）。
  * 所有 API 路径必须由 apiPath 派生，禁止在别处硬编码域名或 URL。
  */
+
+/** 【v64/T01】唯一真实树实体的固定 id；UUID 形态，避免与用户随机 id 冲突。 */
+export const FS_ROOT_ID = '7f3c1a90-5d24-4e8b-9a61-f5d0c2e7b641';
 export const APP_CONFIG = {
   appName: '星露谷模组下载助手',
   applicationName: 'stardew-mod-helper',
@@ -83,16 +86,21 @@ export const APP_CONFIG = {
   /**
    * 【新增 R49 / v62根治】IndexedDB 库约定。
    * - name/version：物理库名与 IDB 版本号，保持不变（旧版本仍可读）。
-   * - schemaVersion：逻辑 schema，v61=5（读取期实体化），v62根治=6（读取期零迁移 + 一次性收敛）；
-   *   唯一来源在此，dbService.SCHEMA_VERSION 从此处派生。
-   * - convergenceMetaKey：收敛迁移状态写入 meta store 的键（含写前快照引用）。
+   * - schemaVersion：逻辑 schema，v61=5（读取期实体化），v62根治=6（读取期零迁移 + 一次性收敛），
+   *   v64=7（单一真实树 + 逐模组索引）；唯一来源在此。
+   * - convergenceSchemaVersion：schema6 收敛迁移自身的版本，固定 6，使 schema7 之后不再重跑/覆盖其快照。
+   * - unifiedTreeMetaKey / unifiedTreeSnapshotMetaKey：schema7 状态与写前快照（键见 meta store）。
    */
   db: {
     name: 'stardew-mod-helper',
     version: 1,
-    schemaVersion: 6,
+    schemaVersion: 7,
+    convergenceSchemaVersion: 6,
     convergenceMetaKey: 'treeConvergence',
     convergenceSnapshotMetaKey: 'treeConvergenceSnapshot',
+    unifiedTreeMetaKey: 'unifiedTree',
+    unifiedTreeSnapshotMetaKey: 'unifiedTreeSnapshot',
+    fsRootId: FS_ROOT_ID,
   },
   /** 不变 */
   storageKeys: {

@@ -4,10 +4,11 @@ import { useApp } from '../../hooks/useAppState';
 import { useToast } from '../../hooks/useToast';
 import { findManifestPath, patchManifestName } from '../../services/zipService';
 import { translateText, translationErrorMessage } from '../../services/translationService';
+import { FS_ROOT_ID } from '../../config';
 import type { LocalMod } from '../../types/workspace';
 import { folderBackground } from '../../utils/folderBackground';
 import { formatFileSize, formatModFullPath } from '../../utils/format';
-import { readBlobText } from '../../utils/fsTree';
+import { findNode, findPathByNodeId, readBlobText } from '../../utils/fsTree';
 
 /** 【R69/Q9】两态 chip：首检前由 lastCheckedAt===null 派生中性文本，不引入第三态枚举。 */
 const statusMeta = {
@@ -45,7 +46,14 @@ export default function LocalModCard({ mod, depth }: LocalModCardProps) {
   const [translating, setTranslating] = useState(false);
   const [writing, setWriting] = useState(false);
   const displayingTranslated = nameTranslated.length > 0;
-  const fullPath = formatModFullPath(mod);
+  // 【v64/T05】FsRoot 模式下目录路径由 treeRootId 在真实树上现算，移动后自动跟随。
+  const fsRoot = (Array.isArray(state.localMods) ? state.localMods : []).find(
+    (item) => item?.role === 'fs-root' || item?.id === FS_ROOT_ID,
+  ) ?? null;
+  const treePath = fsRoot && typeof mod.treeRootId === 'string'
+    ? findPathByNodeId(fsRoot.fileTree, mod.treeRootId)
+    : '';
+  const fullPath = treePath.length > 0 ? treePath : formatModFullPath(mod);
   // 旧测试与旧数据的空目录文案为「—」；纯函数仍返回「模组根目录」兜底。
   const folderText = fullPath === '模组根目录' ? '—' : fullPath;
   const originalName = typeof mod.originalName === 'string' ? mod.originalName : '';
@@ -89,7 +97,16 @@ export default function LocalModCard({ mod, depth }: LocalModCardProps) {
    * 原文由 writeManifest 按 O1–O3 存入 LocalMod.originalName，绝不写进文件内容。
    */
   const writeNameToManifest = async (targetName: string): Promise<void> => {
-    const lookup = findManifestPath(mod.fileTree);
+    // 【v64/T05】索引记录按 manifestNodeId 定位；老记录回退 fileTree 内查找。
+    const manifestNode = fsRoot && typeof mod.manifestNodeId === 'string'
+      ? findNode(fsRoot.fileTree, mod.manifestNodeId)
+      : null;
+    const subtree = fsRoot && typeof mod.treeRootId === 'string'
+      ? findNode(fsRoot.fileTree, mod.treeRootId)
+      : null;
+    const lookup = manifestNode
+      ? { node: manifestNode }
+      : findManifestPath(subtree ? [subtree] : (Array.isArray(mod.fileTree) ? mod.fileTree : []));
     if (!lookup.node || !lookup.node.data) {
       pushToast('未找到 manifest.json 文件', 'error');
       return;

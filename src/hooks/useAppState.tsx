@@ -8,7 +8,7 @@ import {
   useRef,
   type ReactNode,
 } from 'react';
-import { apiPath, APP_CONFIG, resolveGameId } from '../config';
+import { apiPath, APP_CONFIG, FS_ROOT_ID, resolveGameId } from '../config';
 import * as dbService from '../services/dbService';
 import { executeDownloadPlan } from '../services/downloadService';
 import { exportLibrary as exportLibraryFile, type ExportFormat } from '../services/exportService';
@@ -70,11 +70,13 @@ import type {
 import { isRealMod } from '../types/workspace';
 import { copyText, downloadBlobFile } from '../utils/download';
 import {
+  getFsRoot,
   isInSubtree,
   mountPointName,
   pathDisplayNames,
   uniqueName,
 } from '../utils/virtualFS';
+import { mergeByPath, syncIndexStats } from '../utils/unifiedTreeMigration';
 import { formatError } from '../utils/errors';
 import type { DeleteClassification } from '../utils/fmDeleteTargets';
 import { classifyDedupe } from '../utils/modDedupe';
@@ -917,10 +919,20 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         const outcome = await parseModsZip(file, 'folder-zip', (progress) =>
           dispatch({ type: 'SET_UPLOAD_PROGRESS', progress }),
         );
+        // 【v64/T02】落库一律 1 FsRoot + N 索引；多次导入并入同一棵全局树。
+        let incoming = outcome.mods;
+        if (outcome.fsRoot) {
+          const existingRoot = getFsRoot(stateRef.current.localMods);
+          const tree = existingRoot
+            ? mergeByPath(existingRoot.fileTree, [outcome.fsRoot.fileTree]).tree
+            : outcome.fsRoot.fileTree;
+          const root = existingRoot ? withUpdatedStats(existingRoot, tree) : outcome.fsRoot;
+          incoming = [root, ...(outcome.indexMods ?? [])];
+        }
+        const countForToast = outcome.fsRoot ? (outcome.indexMods?.length ?? 0) : incoming.length;
         // 【v44】纯追加：同文件夹多版本并存，不再删除旧版本；重复只产出会话日志。
-        const incoming = outcome.mods;
         const dedupeLog = classifyDedupe(stateRef.current.localMods, incoming, file.name);
-        pushManifestToasts(incoming.length, pushToast);
+        pushManifestToasts(countForToast, pushToast);
         if (incoming.length > 0) {
           // 传副本：reducer 在后续渲染期才消费 action，绝不能让本包清空数组影响入列引用。
           dispatch({ type: 'ADD_LOCAL_MODS', mods: [...incoming] });
@@ -948,7 +960,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             current: file.size,
             total: file.size,
             message: '导入完成',
-            resultText: `${incoming.length} 个模组与文件夹`,
+            resultText: `${countForToast} 个模组与文件夹`,
           },
         });
       } catch (error) {
@@ -1009,8 +1021,17 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                 },
               }),
             );
-            const incoming = outcome.mods;
-            addedCount += incoming.length;
+            let incoming = outcome.mods;
+            if (outcome.fsRoot) {
+              const existingRoot = getFsRoot(workingMods);
+              const tree = existingRoot
+                ? mergeByPath(existingRoot.fileTree, [outcome.fsRoot.fileTree]).tree
+                : outcome.fsRoot.fileTree;
+              const root = existingRoot ? withUpdatedStats(existingRoot, tree) : outcome.fsRoot;
+              incoming = [root, ...(outcome.indexMods ?? [])];
+            }
+            const batchCount = outcome.fsRoot ? (outcome.indexMods?.length ?? 0) : incoming.length;
+            addedCount += batchCount;
             addedRealMods += incoming.filter(isRealMod).length;
             if (incoming.length > 0) {
               dispatch({ type: 'ADD_LOCAL_MODS', mods: [...incoming] });
@@ -1199,13 +1220,29 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       if (changed.length === 0) {
         return true;
       }
+      // 【v64/T04】FsRoot 树变更后，同事务重算受影响索引记录的 fileCount/totalSize。
+      const fsRootChanged = changed.find(
+        (mod) => mod.role === 'fs-root' || mod.id === FS_ROOT_ID,
+      );
+      const byId = new Map<string, LocalMod>();
+      for (const mod of changed) {
+        byId.set(mod.id, mod);
+      }
+      if (fsRootChanged) {
+        for (const mod of syncIndexStats(fsRootChanged, stateRef.current.localMods)) {
+          if (!byId.has(mod.id)) {
+            byId.set(mod.id, mod);
+          }
+        }
+      }
+      const all = Array.from(byId.values());
       try {
-        await dbService.saveMods(changed);
+        await dbService.saveMods(all);
       } catch {
         pushToast('本地保存失败，刷新后可能丢失', 'info');
         return false;
       }
-      dispatch({ type: 'REPLACE_LOCAL_MODS', mods: changed });
+      dispatch({ type: 'REPLACE_LOCAL_MODS', mods: all });
       dispatch({ type: 'CLEAR_FM_SELECTION' });
       if (clearClipboard) {
         dispatch({ type: 'SET_FM_CLIPBOARD', clipboard: null });
@@ -1268,6 +1305,42 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       if (isInSubtree(source, targetDir, mods)) {
         return { ok: false, reason: 'SELF_SUBTREE', message: '不能将文件夹移动到自身或其子目录中' };
       }
+
+      // 【v64/T04】单一真实树：source/target 都是用户点进去的真实节点，所见即所写。
+      const fsRoot = getFsRoot(mods);
+      const sourceInRoot = fsRoot && (source.nodeId === null
+        || fsTree.containsNodeId(fsRoot.fileTree, source.nodeId));
+      if (fsRoot && sourceInRoot) {
+        if (source.nodeId === null) {
+          return { ok: false, reason: 'SELF_SUBTREE', message: '不能将文件夹移动到自身或其子目录中' };
+        }
+        const node = fsTree.findNode(fsRoot.fileTree, source.nodeId);
+        if (!node) {
+          return { ok: false, reason: 'NOT_FOUND', message: '未找到要移动的文件夹' };
+        }
+        const parentId = targetDir.nodeId;
+        const parent = parentId === null
+          ? null
+          : fsTree.findNode(fsRoot.fileTree, parentId);
+        if (parentId !== null && (!parent || parent.kind !== 'dir')) {
+          return { ok: false, reason: 'NOT_FOUND', message: '未找到目标文件夹' };
+        }
+        const siblings = parent === null ? fsRoot.fileTree : parent.children;
+        const finalName = uniqueName(siblings, node.name);
+        const moving = finalName === node.name ? node : { ...node, name: finalName };
+        const tree = fsTree.insertNode(
+          fsTree.deleteNode(fsRoot.fileTree, source.nodeId),
+          parentId,
+          moving,
+        );
+        const ok = await commitFMMods([withUpdatedStats(fsRoot, tree)]);
+        if (!ok) {
+          return { ok: false, reason: 'SAVE_FAILED', message: '本地保存失败，刷新后可能丢失' };
+        }
+        pushToast(`已移动 ${finalName}`, 'success');
+        return { ok: true, count: 1 };
+      }
+
       const sourceMod = mods.find((mod) => mod.id === source?.modId);
       if (!sourceMod) {
         return { ok: false, reason: 'NOT_FOUND', message: '未找到要移动的文件夹' };
@@ -1371,6 +1444,70 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       if (safeSources.length === 0) {
         return { ok: false, reason: 'NOT_FOUND', message: SOURCE_MISSING, succeeded, failed };
       }
+
+      // 【v64/T04】批量移动在同一棵 FsRoot 树上顺序执行；单事务、单 dispatch。
+      const fsRoot = getFsRoot(mods);
+      if (fsRoot && safeSources.every((ref) => ref.nodeId === null
+        || fsTree.containsNodeId(fsRoot.fileTree, ref.nodeId))) {
+        const targetParentId = targetDir.nodeId;
+        const initialParent = targetParentId === null
+          ? null
+          : fsTree.findNode(fsRoot.fileTree, targetParentId);
+        if (targetParentId !== null && (!initialParent || initialParent.kind !== 'dir')) {
+          return allFailed('NOT_FOUND', TARGET_MISSING);
+        }
+        let workingTree = fsRoot.fileTree;
+        for (const source of safeSources) {
+          if (isInSubtree(source, targetDir, mods) || source.nodeId === null) {
+            fail(source, 'SELF_SUBTREE', SELF_MESSAGE);
+            continue;
+          }
+          const node = fsTree.findNode(workingTree, source.nodeId);
+          if (!node) {
+            fail(source, 'NOT_FOUND', SOURCE_MISSING);
+            continue;
+          }
+          const withoutSource = fsTree.deleteNode(workingTree, source.nodeId);
+          const parent = targetParentId === null
+            ? null
+            : fsTree.findNode(withoutSource, targetParentId);
+          if (targetParentId !== null && (!parent || parent.kind !== 'dir')) {
+            fail(source, 'NOT_FOUND', TARGET_MISSING);
+            continue;
+          }
+          const siblings = parent === null ? withoutSource : parent.children;
+          const finalName = uniqueName(siblings, node.name);
+          const moving = finalName === node.name ? node : { ...node, name: finalName };
+          workingTree = fsTree.insertNode(withoutSource, targetParentId, moving);
+          succeeded.push(source);
+        }
+        if (succeeded.length === 0) {
+          const first = failed[0];
+          return {
+            ok: false,
+            reason: first?.reason ?? 'NOT_FOUND',
+            message: first?.message ?? SOURCE_MISSING,
+            succeeded,
+            failed,
+          };
+        }
+        const ok = await commitFMMods([withUpdatedStats(fsRoot, workingTree)]);
+        if (!ok) {
+          for (const ref of succeeded) {
+            fail(ref, 'SAVE_FAILED', SAVE_FAILED_MESSAGE);
+          }
+          succeeded.length = 0;
+          return {
+            ok: false,
+            reason: 'SAVE_FAILED',
+            message: SAVE_FAILED_MESSAGE,
+            succeeded,
+            failed,
+          };
+        }
+        return { ok: true, count: succeeded.length, succeeded, failed };
+      }
+
       const targetModSnapshot = mods.find((mod) => mod.id === targetDir?.modId);
       if (!targetModSnapshot) {
         return allFailed('NOT_FOUND', TARGET_MISSING);
@@ -1544,6 +1681,73 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         return { ok: false, reason: 'NOT_FOUND', message: '剪贴板为空，请先复制或剪切' };
       }
       const mods = stateRef.current.localMods;
+
+      // 【v64/T04】单一真实树：copy 克隆子树重生成 nodeId，cut 保留 nodeId 原子移动。
+      const fsRoot = getFsRoot(mods);
+      if (fsRoot && clipboard.items.every((item) => item.nodeId === null
+        || fsTree.containsNodeId(fsRoot.fileTree, item.nodeId))) {
+        const parentId = targetDir.nodeId;
+        const initialParent = parentId === null
+          ? null
+          : fsTree.findNode(fsRoot.fileTree, parentId);
+        if (parentId !== null && (!initialParent || initialParent.kind !== 'dir')) {
+          return { ok: false, reason: 'NOT_FOUND', message: '未找到目标文件夹' };
+        }
+        let workingTree: FSTreeNode[] = fsRoot.fileTree;
+        let pasted = 0;
+        let skipped = 0;
+        for (const item of clipboard.items) {
+          if (!item || item.nodeId === null) {
+            skipped += 1;
+            continue;
+          }
+          const sourceRef: NodeRef = { modId: FS_ROOT_ID, nodeId: item.nodeId };
+          if (clipboard.mode === 'cut' && isInSubtree(sourceRef, targetDir, mods)) {
+            skipped += 1;
+            continue;
+          }
+          const node = fsTree.findNode(fsRoot.fileTree, item.nodeId);
+          if (!node) {
+            skipped += 1;
+            continue;
+          }
+          if (clipboard.mode === 'cut') {
+            workingTree = fsTree.deleteNode(workingTree, item.nodeId);
+          }
+          const parent = parentId === null
+            ? null
+            : fsTree.findNode(workingTree, parentId);
+          if (parentId !== null && (!parent || parent.kind !== 'dir')) {
+            skipped += 1;
+            continue;
+          }
+          const inserted = clipboard.mode === 'cut' ? node : fsTree.cloneSubtree(node);
+          const siblings = parent === null ? workingTree : parent.children;
+          const finalName = uniqueName(siblings, inserted.name);
+          workingTree = fsTree.insertNode(
+            workingTree,
+            parentId,
+            finalName === inserted.name ? inserted : { ...inserted, name: finalName },
+          );
+          pasted += 1;
+        }
+        if (skipped > 0) {
+          pushToast(`${skipped} 项已失效被跳过`, 'info');
+        }
+        if (pasted === 0) {
+          return { ok: true, count: 0 };
+        }
+        const ok = await commitFMMods(
+          [withUpdatedStats(fsRoot, workingTree)],
+          clipboard.mode === 'cut',
+        );
+        if (!ok) {
+          return { ok: false, reason: 'SAVE_FAILED', message: '本地保存失败，刷新后可能丢失' };
+        }
+        pushToast(`已粘贴 ${pasted} 项`, 'success');
+        return { ok: true, count: pasted };
+      }
+
       const targetMod = mods.find((mod) => mod.id === targetDir?.modId);
       if (!targetMod) {
         return { ok: false, reason: 'NOT_FOUND', message: '未找到目标文件夹' };
@@ -1670,6 +1874,61 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         return { ok: true, count: 0 };
       }
       const mods = stateRef.current.localMods;
+
+      // 【v64/T04】单一真实树：删除落 FsRoot；子树含索引指向时同事务删索引记录。
+      const fsRoot = getFsRoot(mods);
+      if (fsRoot) {
+        let tree: FSTreeNode[] = fsRoot.fileTree;
+        for (const ref of nodeRefs) {
+          if (ref.nodeId === null) {
+            continue;
+          }
+          tree = fsTree.deleteNode(tree, ref.nodeId);
+        }
+        const updatedRoot = withUpdatedStats(fsRoot, tree);
+        const cascade = new Set<string>();
+        for (const mod of mods) {
+          if (!mod || mod.role === 'fs-root' || mod.id === FS_ROOT_ID) {
+            continue;
+          }
+          const rootMissing = typeof mod.treeRootId === 'string'
+            && !fsTree.containsNodeId(tree, mod.treeRootId);
+          const manifestMissing = typeof mod.manifestNodeId === 'string'
+            && !fsTree.containsNodeId(tree, mod.manifestNodeId);
+          if (rootMissing || manifestMissing) {
+            cascade.add(mod.id);
+          }
+        }
+        for (const id of wholeModIds) {
+          if (id !== FS_ROOT_ID && mods.some((mod) => mod.id === id && mod.role !== 'fs-root')) {
+            cascade.add(id);
+          }
+        }
+        const changed: LocalMod[] = [updatedRoot, ...syncIndexStats(updatedRoot, mods)];
+        try {
+          await dbService.saveModsAndDelete(changed, Array.from(cascade));
+        } catch {
+          pushToast('本地保存失败，刷新后可能丢失', 'info');
+          return { ok: false, reason: 'SAVE_FAILED', message: '本地保存失败，刷新后可能丢失' };
+        }
+        dispatch({ type: 'REPLACE_LOCAL_MODS', mods: changed });
+        for (const id of cascade) {
+          dispatch({ type: 'REMOVE_LOCAL_MOD', id });
+        }
+        if (cascade.size > 0) {
+          const remaining = stateRef.current.selectedPackIds.filter((id) => !cascade.has(id));
+          void dbService.saveMeta('selectedPackIds', persistableSelection(remaining)).catch(() => undefined);
+        }
+        const clearedKeys = Array.isArray(targets?.clearedKeys) ? targets.clearedKeys : null;
+        if (clearedKeys !== null) {
+          if (clearedKeys.length > 0) {
+            dispatch({ type: 'SET_FM_SELECTION', keys: clearedKeys, selected: false });
+          }
+        } else {
+          dispatch({ type: 'CLEAR_FM_SELECTION' });
+        }
+        return { ok: true, count: nodeRefs.length + wholeModIds.length };
+      }
 
       // 按 modId 分组逐树链式删除；合成 / 不存在已被 classifyDeleteTargets 过滤。
       const grouped = new Map<string, string[]>();
@@ -1802,11 +2061,16 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   );
 
   const removeLocalMod = useCallback((localId: string): void => {
+    // 【v64/T04】唯一真实树容器不可作为普通模组移除，避免整库文件"消失"。
+    if (localId === FS_ROOT_ID) {
+      pushToast('唯一文件树容器不可移除', 'info');
+      return;
+    }
     dispatch({ type: 'REMOVE_LOCAL_MOD', id: localId });
     void dbService.deleteMod(localId).catch(() => undefined);
     const next = stateRef.current.selectedPackIds.filter((id) => id !== localId);
     void dbService.saveMeta('selectedPackIds', persistableSelection(next)).catch(() => undefined);
-  }, []);
+  }, [pushToast]);
 
   const runCheckUpdates = useCallback(
     async (force = false, targetLocalIds?: string[]): Promise<void> => {
@@ -2081,9 +2345,25 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const packSelected = useCallback(async (): Promise<void> => {
     const selected = new Set(state.selectedPackIds);
-    const mods = state.localMods.filter(
-      (mod) => selected.has(mod.id) && mod.fileTree.some((node) => node.kind === 'file'),
-    );
+    const allMods = state.localMods;
+    const fsRoot = getFsRoot(allMods);
+    let mods: LocalMod[];
+    if (fsRoot) {
+      // 【v64/T05】索引记录 fileTree 恒空：按 treeRootId 从唯一真实树取子树，不加任何前缀。
+      mods = allMods
+        .filter((mod) => selected.has(mod.id) && mod.role !== 'fs-root')
+        .map((mod) => {
+          const node = typeof mod.treeRootId === 'string'
+            ? fsTree.findNode(fsRoot.fileTree, mod.treeRootId)
+            : null;
+          return node ? { ...mod, fileTree: [node], rootFolder: node.name } : null;
+        })
+        .filter((mod): mod is LocalMod => mod !== null && fsTree.computeStats(mod.fileTree).fileCount > 0);
+    } else {
+      mods = allMods.filter(
+        (mod) => selected.has(mod.id) && mod.fileTree.some((node) => node.kind === 'file'),
+      );
+    }
     if (mods.length === 0) {
       pushToast('请先勾选要打包的模组', 'error');
       return;
@@ -2097,8 +2377,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       progress: { phase: 'packing', current: 0, total: totalFiles, message: '准备打包' },
     });
     try {
-      // 【v61/T02】所见即所得：zip 内路径 = 用户所见真实树；第 3/4/5 参 undefined
-      // 冻结旧签名，第 6 参开启 wysiwyg；不再叠加 sourcePath / rootFolder 前缀。
+      // 【v61/T02 + v64/T05】所见即所得：zip 内路径 = 用户所见真实树；第 3/4/5 参 undefined
+      // 冻结旧签名，第 6 参开启 wysiwyg（FsRoot 模式），不再叠加 sourcePath / rootFolder 前缀。
       const blob = await packTreeToZip(
         mods,
         (progress) => dispatch({ type: 'SET_PACK_PROGRESS', progress }),
@@ -2162,21 +2442,20 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   /** 树编辑统一出口：纯函数出新树 → 重算统计 → 标脏 → reducer + IDB 落库。 */
   const editTree = useCallback(
     (modId: string, mutate: (tree: FSTreeNode[]) => FSTreeNode[]): void => {
-      const mod = stateRef.current.localMods.find((item) => item.id === modId);
+      const all = stateRef.current.localMods;
+      const mod = all.find((item) => item.id === modId);
       if (!mod) {
         pushToast('未找到该模组', 'error');
         return;
       }
       const fileTree = mutate(mod.fileTree);
-      const stats = fsTree.computeStats(fileTree);
-      const updated: LocalMod = {
-        ...mod,
-        fileTree,
-        fileCount: stats.fileCount,
-        totalSize: stats.totalSize,
-      };
-      dispatch({ type: 'REPLACE_LOCAL_MOD', mod: updated });
-      void dbService.saveMod(updated).catch(() => pushToast('本地保存失败，刷新后可能丢失', 'info'));
+      const updated: LocalMod = withUpdatedStats(mod, fileTree);
+      // 【v64/T04】FsRoot 树编辑同步索引统计，同事务落库。
+      const saved = (updated.role === 'fs-root' || updated.id === FS_ROOT_ID)
+        ? [updated, ...syncIndexStats(updated, all)]
+        : [updated];
+      dispatch({ type: 'REPLACE_LOCAL_MODS', mods: saved });
+      void dbService.saveMods(saved).catch(() => pushToast('本地保存失败，刷新后可能丢失', 'info'));
     },
     [pushToast],
   );
@@ -2193,6 +2472,17 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       } else {
         dispatch({ type: 'SET_LIBRARY_SCROLL_Y', y });
       }
+    }
+    // 【v64/T04】卡片进入浏览：索引记录按 treeRootId 落到 FsRoot 真实目录，不再落空树。
+    const all = stateRef.current.localMods;
+    const fsRoot = getFsRoot(all);
+    const target = all.find((mod) => mod.id === modId);
+    const path = fsRoot && target?.treeRootId
+      ? fsTree.findNodeIdPath(fsRoot.fileTree, target.treeRootId)
+      : [];
+    if (path.length > 0 && fsRoot) {
+      dispatch({ type: 'SET_EXPLORER', explorer: { modId: fsRoot.id, path } });
+      return;
     }
     dispatch({ type: 'SET_EXPLORER', explorer: { modId, path: [] } });
   }, []);
@@ -2305,11 +2595,22 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
    */
   const writeManifest = useCallback(
     async (modId: string, nodeId: string, text: string): Promise<WriteManifestResult> => {
-      const mod = stateRef.current.localMods.find((item) => item.id === modId);
+      const all = stateRef.current.localMods;
+      let mod = all.find((item) => item.id === modId);
       if (!mod) {
         return { ok: false, reason: 'MOD_NOT_FOUND', message: '未找到该模组' };
       }
-      const node = fsTree.findNode(mod.fileTree, nodeId);
+      // 【v64/T05】索引记录 fileTree 恒空：按 manifestNodeId 在唯一 FsRoot 树上定位。
+      const fsRoot = getFsRoot(all);
+      let treeOwner = mod;
+      let node = fsTree.findNode(mod.fileTree, nodeId);
+      if ((!node || node.kind !== 'file') && fsRoot) {
+        const rootNode = fsTree.findNode(fsRoot.fileTree, nodeId);
+        if (rootNode && rootNode.kind === 'file') {
+          node = rootNode;
+          treeOwner = fsRoot;
+        }
+      }
       if (!node || node.kind !== 'file') {
         return { ok: false, reason: 'MANIFEST_NODE_NOT_FOUND', message: '未找到 manifest.json 文件' };
       }
@@ -2320,12 +2621,19 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           : { ok: false, reason: 'NOT_JSON_OBJECT', message: 'manifest.json 必须是 JSON 对象' };
       }
 
+      // FM 直接从真实树节点发起编辑时 modId 是 FsRoot：元数据必须写回对应索引记录。
+      if (mod.role === 'fs-root' && treeOwner === fsRoot) {
+        const owner = all.find((item) => item.role !== 'fs-root' && item.manifestNodeId === nodeId)
+          ?? all.find((item) => item.role !== 'fs-root' && typeof item.treeRootId === 'string'
+            && fsTree.findNode(fsRoot!.fileTree, item.treeRootId) !== null);
+        if (owner) {
+          mod = owner;
+        }
+      }
+
       const manifest = parsed.manifest;
-      const fileTree = fsTree.writeTextToNode(
-        mod.fileTree,
-        nodeId,
-        new Blob([text], { type: node.mime || 'application/json' }),
-      );
+      const blob = new Blob([text], { type: node.mime || 'application/json' });
+      const fileTree = fsTree.writeTextToNode(treeOwner.fileTree, nodeId, blob);
       const stats = fsTree.computeStats(fileTree);
       const name = manifest.Name || mod.name;
       const updateKeys = manifest.UpdateKeys;
@@ -2340,9 +2648,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
       const nextMod: LocalMod = {
         ...mod,
-        fileTree,
-        fileCount: stats.fileCount,
-        totalSize: stats.totalSize,
+        ...(treeOwner === mod
+          ? { fileTree, fileCount: stats.fileCount, totalSize: stats.totalSize }
+          : {}),
         manifest,
         name,
         author: manifest.Author,
@@ -2359,13 +2667,39 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         degraded: false,
         originalName,
       };
+      let saved: LocalMod[];
+      if (treeOwner === mod) {
+        saved = [nextMod];
+      } else {
+        const updatedRoot = withUpdatedStats(treeOwner, fileTree);
+        // 子树字节变化时同步索引记录统计，保持卡片展示与真实树一致。
+        const modSubtree = typeof mod.treeRootId === 'string'
+          ? fsTree.findNode(updatedRoot.fileTree, mod.treeRootId)
+          : null;
+        if (modSubtree) {
+          const modStats = fsTree.computeStats([modSubtree]);
+          nextMod.fileCount = modStats.fileCount;
+          nextMod.totalSize = modStats.totalSize;
+        }
+        const statUpdates = syncIndexStats(updatedRoot, all).filter((item) => item.id !== mod.id);
+        saved = [updatedRoot, nextMod, ...statUpdates];
+      }
 
       try {
-        await dbService.saveMod(nextMod);
+        // 旧库单树写入仍走 saveMod，保持既有单条落库契约与失败隔离语义零变化。
+        if (treeOwner === mod) {
+          await dbService.saveMod(nextMod);
+        } else {
+          await dbService.saveMods(saved);
+        }
       } catch {
         return { ok: false, reason: 'SAVE_FAILED', message: '本地保存失败，刷新后可能丢失' };
       }
-      dispatch({ type: 'REPLACE_LOCAL_MOD', mod: nextMod });
+      if (treeOwner === mod) {
+        dispatch({ type: 'REPLACE_LOCAL_MOD', mod: nextMod });
+      } else {
+        dispatch({ type: 'REPLACE_LOCAL_MODS', mods: saved });
+      }
       return { ok: true, mod: nextMod };
     },
     [],
@@ -2379,11 +2713,22 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
    */
   const writeTextFile = useCallback(
     async (modId: string, nodeId: string, text: string): Promise<WriteTextFileResult> => {
-      const mod = stateRef.current.localMods.find((item) => item.id === modId);
+      const all = stateRef.current.localMods;
+      const mod = all.find((item) => item.id === modId);
       if (!mod) {
         return { ok: false, reason: 'MOD_NOT_FOUND', message: '未找到该模组' };
       }
-      const node = fsTree.findNode(mod.fileTree, nodeId);
+      // 【v64/T05】普通 json 编辑同样按真实 nodeId 在 FsRoot 树上定位。
+      const fsRoot = getFsRoot(all);
+      let treeOwner = mod;
+      let node = fsTree.findNode(mod.fileTree, nodeId);
+      if ((!node || node.kind !== 'file') && fsRoot) {
+        const rootNode = fsTree.findNode(fsRoot.fileTree, nodeId);
+        if (rootNode && rootNode.kind === 'file') {
+          node = rootNode;
+          treeOwner = fsRoot;
+        }
+      }
       if (!node || node.kind !== 'file') {
         return { ok: false, reason: 'NODE_NOT_FOUND', message: '未找到该文件' };
       }
@@ -2394,28 +2739,53 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       }
 
       const fileTree = fsTree.writeTextToNode(
-        mod.fileTree,
+        treeOwner.fileTree,
         nodeId,
         new Blob([text], { type: node.mime || 'application/json' }),
       );
       const stats = fsTree.computeStats(fileTree);
       const nextMod: LocalMod = {
         ...mod,
-        fileTree,
-        fileCount: stats.fileCount,
-        totalSize: stats.totalSize,
+        ...(treeOwner === mod
+          ? { fileTree, fileCount: stats.fileCount, totalSize: stats.totalSize }
+          : {}),
         lastCheckedAt: null,
         updateStatus: 'latest',
         updateInfo: null,
         checkError: '',
       };
+      let saved: LocalMod[];
+      if (treeOwner === mod) {
+        saved = [nextMod];
+      } else {
+        const updatedRoot = withUpdatedStats(treeOwner, fileTree);
+        // 子树字节变化时同步索引记录统计，保持卡片展示与真实树一致。
+        const modSubtree = typeof mod.treeRootId === 'string'
+          ? fsTree.findNode(updatedRoot.fileTree, mod.treeRootId)
+          : null;
+        if (modSubtree) {
+          const modStats = fsTree.computeStats([modSubtree]);
+          nextMod.fileCount = modStats.fileCount;
+          nextMod.totalSize = modStats.totalSize;
+        }
+        const statUpdates = syncIndexStats(updatedRoot, all).filter((item) => item.id !== mod.id);
+        saved = [updatedRoot, nextMod, ...statUpdates];
+      }
 
       try {
-        await dbService.saveMod(nextMod);
+        if (treeOwner === mod) {
+          await dbService.saveMod(nextMod);
+        } else {
+          await dbService.saveMods(saved);
+        }
       } catch {
         return { ok: false, reason: 'SAVE_FAILED', message: '本地保存失败，刷新后可能丢失' };
       }
-      dispatch({ type: 'REPLACE_LOCAL_MOD', mod: nextMod });
+      if (treeOwner === mod) {
+        dispatch({ type: 'REPLACE_LOCAL_MOD', mod: nextMod });
+      } else {
+        dispatch({ type: 'REPLACE_LOCAL_MODS', mods: saved });
+      }
       return { ok: true, mod: nextMod };
     },
     [],
@@ -2436,9 +2806,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const appendNameSuffixTo = useCallback(
     async (suffix: string, ids?: ReadonlySet<string>): Promise<BatchSuffixSummary> => {
       // 【v44】普通文件夹没有 manifest，不参与批量改名（不计入 failed 统计）。
-      const mods = stateRef.current.localMods.filter(
+      const all = stateRef.current.localMods;
+      const mods = all.filter(
         (mod) => isRealMod(mod) && (ids === undefined || ids.has(mod.id)),
       );
+      const fsRoot = getFsRoot(all);
       const trimmed = suffix.trim();
       const summary: BatchSuffixSummary = { total: mods.length, updated: 0, skipped: 0, failed: 0 };
       if (trimmed.length === 0) {
@@ -2451,7 +2823,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             summary.skipped += 1;
             continue;
           }
-          const lookup = findManifestPath(mod.fileTree);
+          const subtree = fsRoot && typeof mod.treeRootId === 'string'
+            ? fsTree.findNode(fsRoot.fileTree, mod.treeRootId)
+            : null;
+          const lookup = findManifestPath(
+            subtree ? [subtree] : (Array.isArray(mod.fileTree) ? mod.fileTree : []),
+          );
           if (!lookup.node || !lookup.node.data) {
             summary.failed += 1;
             continue;
@@ -2485,7 +2862,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const exportLibrary = useCallback(
     (format: ExportFormat): void => {
       const { localMods } = stateRef.current;
-      const ok = exportLibraryFile(localMods, format);
+      // 【v64/T05】唯一真实树容器不是模组，不进库清单。
+      const ok = exportLibraryFile(localMods.filter((mod) => mod.role !== 'fs-root'), format);
       pushToast(
         ok ? `已导出库清单（${format.toUpperCase()}）` : '模组库为空，无法导出清单',
         ok ? 'success' : 'info',
@@ -2518,7 +2896,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     //    也是对已存数据的事实清空。仅标记失败态，保留现有 state.localMods 原样。
     // 3) 失败态可由用户点「重试」再次调用本函数；成功即自动清除失败标记。
     const [modsResult, metaResult] = await Promise.all([
-      dbService.loadAllMods().then(
+      // 【v64/T03】启动水合是唯一统一树迁移入口：乱树 → 1 FsRoot + N 索引。
+      dbService.loadAllMods({ unified: true }).then(
         (mods) => ({ ok: true as const, mods }),
         (error: unknown) => ({ ok: false as const, error }),
       ),

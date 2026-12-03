@@ -2,76 +2,78 @@ sequenceDiagram
     autonumber
     actor U as 用户
     participant App as main / useAppState
-    participant DB as dbService
+    participant DB as dbService / unifiedTreeMigration
     participant SM as sourcePathMaterialize
     participant FM as FileManagerPage
     participant VF as virtualFS / fsTree
     participant ZS as zipService
+    participant US as updateService
+    participant LS as librarySearch
 
-    %% ===== 启动迁移 =====
     rect rgb(235,245,255)
-    Note over App,SM: 启动：一次性实体化迁移（幂等）
-    App->>DB: loadAllMods()（游标化逐条 normalize）
-    DB->>SM: materializeSourcePath(mod)（每条）
-    SM->>SM: deriveSourcePath 拆段 → 包真实父链
-    SM-->>DB: LocalMod(fileTree 已含父链, sourcePathMaterialized=true)
-    DB-->>App: LocalMod[]
-    App->>App: HYDRATE_LIBRARY（单次 dispatch，半库不可见）
+    Note over App,SM: 启动：schema7 一次性统一树迁移（写前快照 / 幂等 / 失败保留）
+    App->>DB: loadAllMods()
+    DB->>DB: ensureTreeConvergence()（schema6 先收敛 ::mat:: 冗余）
+    DB->>DB: ensureUnifiedTree()：meta done 且版本一致则跳过
+    DB->>DB: rawGetAllMods() → 写 unifiedTreeSnapshot（最先、同版不覆盖）
+    loop 每条老记录
+        DB->>SM: 形态签名判定（v63 完整 / v61 mat / v60 strip）
+        SM-->>DB: 完整相对路径树（strip 则补 sourcePath 前缀）
+        DB->>DB: mergeByPath 归并进唯一 FsRoot 树（Blob 按引用、同路径 -2）
+        DB->>DB: 定位 treeRootId / manifestNodeId → 产索引记录（fileTree=[]）
+        alt 单条校验失败
+            DB->>DB: failedIds 追加，原记录原样保留
+        end
+    end
+    DB->>DB: 全局 Blob 守恒校验（失败则整批不写）
+    DB->>DB: 单事务 put（FsRoot + 成功索引）；失败记录不 overwrite
+    DB->>DB: 最后写 unifiedTree 状态（含 failedIds）
+    DB-->>App: LocalMod[]（1 FsRoot + N 索引）
+    App->>App: HYDRATE_LIBRARY 单次 dispatch
     end
 
-    %% ===== 浏览真实树 =====
     rect rgb(240,255,240)
-    Note over U,VF: 浏览单一真实树（无合成目录）
-    U->>FM: 进入文件管理器 / 下钻目录
-    FM->>VF: listVirtualChildren(path, mods)（真实 fileTree）
-    VF-->>FM: VirtualNode[]（父目录均为真实节点）
-    FM-->>U: 渲染：Mods/前置/功能/美化/…（可点可移可删）
+    Note over U,VF: 导入：一个大包多分类 → 唯一原样树
+    U->>ZS: 上传 classified.zip（前置/功能/美化）
+    ZS->>ZS: findAllManifestLocations + splitTreeByManifests（完整相对路径）
+    ZS->>ZS: buildTreeFromPaths(items) → FsRoot.fileTree（顶层即分类）
+    ZS->>ZS: 每个 manifest → ModIndexRecord(treeRootId, manifestNodeId, fileTree=[])
+    ZS-->>App: ModParseOutcome（1 FsRoot + N 索引，skip/budget 口径不变）
+    App->>DB: saveMods(单事务)
     end
 
-    %% ===== 移动文件夹：核心，移动后必可见 =====
-    rect rgb(255,248,230)
-    Note over U,DB: 移动（单源 / 批量）—— 全部真实节点操作
-    U->>FM: 勾选节点 → 移动 → 选目标真实目录
-    FM->>VF: isInSubtree(source, target) 自环守卫（真实路径判定）
-    FM->>App: fmMove / fmMoveBatch(source, target::nodeId)
-    App->>VF: deleteNode(源 tree, source.nodeId)
-    App->>VF: insertNode(目标 tree, target.nodeId, node)
-    App->>DB: saveMods(changed)（单事务，失败零 dispatch）
-    DB-->>App: ok
-    App->>App: REPLACE_LOCAL_MODS + CLEAR_FM_SELECTION
-    App-->>FM: {ok, count}
-    FM->>VF: listVirtualChildren(目标目录)（重渲染）
-    VF-->>FM: 目标目录下含被移动节点
-    FM-->>U: toast「已移动 X」+ 目标目录立即可见
+    rect rgb(255,250,235)
+    Note over U,VF: 浏览与操作：所见即所写
+    U->>FM: 进入文件管理器
+    FM->>VF: listVirtualChildren([]) → 直接列 FsRoot 顶层节点
+    VF-->>FM: [前置, 功能, 美化]（无包名挂载层、无重复模组名）
+    U->>FM: 进 前置 → CheckCompatibility → 文件
+    U->>FM: 勾选文件/文件夹 → 移动或删除
+    FM->>App: fmMove / fmDeleteSelected（NodeRef 全为真实节点）
+    App->>VF: FsRoot.fileTree 上 deleteNode + insertNode / deleteNode
+    App->>App: syncIndexStats（按 treeRootId 重算受影响索引统计）
+    App->>DB: saveMods(单事务)
+    App-->>FM: re-render → 目标目录必然可见
+    U->>FM: 打包
+    FM->>ZS: packTreeToZip(FsRoot 子树, wysiwyg=true)
+    ZS-->>U: Mods.zip（zip 内路径 = 树上所见路径，无前缀）
     end
 
-    %% ===== 删除 =====
-    rect rgb(255,235,235)
-    Note over U,DB: 删除（文件 / 文件夹 / 整包）
-    U->>FM: 勾选 → 删除
-    FM->>FM: classifyDeleteTargets（真实 ref，无合成展开）
-    FM->>App: fmDeleteSelected(targets)
-    App->>VF: deleteNode × N / deleteMod（整包）
-    App->>DB: saveMods + deleteMod（两阶段）
-    DB-->>App: ok
-    App->>App: REPLACE_LOCAL_MODS / REMOVE_LOCAL_MOD
-    App-->>FM: {ok, count}
-    FM-->>U: 目标消失，toast 文案不变
+    rect rgb(245,240,255)
+    Note over U,LS: 检测 / 卡片 / 搜索：逐模组粒度与仅名字匹配
+    U->>App: 触发更新检测
+    App->>US: detectAllUpdates(索引记录, id 不变)
+    US-->>App: 逐模组 updateStatus / note / degraded（文案零变化）
+    U->>LS: 输入关键词
+    LS->>VF: findDeepNodeHits(FsRoot.fileTree, q)
+    VF-->>LS: 仅 node.name 命中的文件夹/文件（祖先前缀不产生噪声）
+    LS-->>U: 命中列表（path 仅用于精确跳转，不改勾选）
     end
 
-    %% ===== 搜索零回归 =====
-    rect rgb(240,240,255)
-    Note over U,FM: 多关键词搜索（四函数零改动）
-    U->>FM: 输入「前置 美化 2400」
-    FM->>FM: matchesLibraryMod / findDeepNodeHits（口径不变）
-    FM-->>U: 命中集合 = 迁移前 ∪ 父链新增命中（只增不减）
-    end
-
-    %% ===== 打包所见即所得 =====
-    rect rgb(245,235,255)
-    Note over U,ZS: 打包（所见即所得，无 sourcePath 双重前缀）
-    U->>App: packSelected / 压缩勾选目录
-    App->>ZS: packTreeToZip(mods, cb, wrap=false)（以真实树顶层为路径）
-    ZS-->>App: Blob（zip 内路径 = 用户所见树）
-    App-->>U: 下载 Mods.zip / 当前目录名.zip
+    rect rgb(255,240,240)
+    Note over App,DB: 回退（磁盘格式可回退）
+    U->>App: 请求回退（迁移异常时）
+    App->>DB: rollbackUnifiedTree()
+    DB->>DB: 从 unifiedTreeSnapshot 原样 put 回快照中的 id
+    DB->>DB: 清除 unifiedTree 状态（不 clear / 不删快照外数据）
     end

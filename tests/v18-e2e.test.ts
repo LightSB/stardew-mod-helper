@@ -140,14 +140,15 @@ describe('v18/T4 · 截图场景真实上传链路', () => {
       await current().actions.uploadFolderZip(file);
     });
     const { state } = current();
-    expect(state.localMods).toHaveLength(2);
+    // 【v64/T02】1 FsRoot + 2 索引记录，一次 saveMods 单事务。
+    expect(state.localMods).toHaveLength(3);
     expect(state.lastParseIssues).toEqual([]);
     expect(state.uploadProgress?.phase).toBe('done');
-    // 【v58/Q5】两个模组合并为一次 saveMods 单事务。
     expect(mocks.saveMods).toHaveBeenCalledTimes(1);
-    expect((mocks.saveMods.mock.calls[0][0] as unknown[])).toHaveLength(2);
+    expect((mocks.saveMods.mock.calls[0][0] as unknown[])).toHaveLength(3);
     expect(mocks.pushToast.mock.calls.some(([message]) => String(message).includes('无法解析'))).toBe(false);
-    expect(state.localMods.map((mod) => mod.name).sort()).toEqual(['场景A', '场景B']);
+    expect(state.localMods.filter((mod) => mod.role === 'mod').map((mod) => mod.name).sort())
+      .toEqual(['场景A', '场景B']);
     await unmount(mounted);
   });
 
@@ -191,8 +192,9 @@ describe('v18/T4 · Q4 改名链路与 Q1 writeTextFile 严格回归', () => {
     await act(async () => {
       await current().actions.uploadFolderZip(file);
     });
-    const mod = current().state.localMods[0];
-    const node = findByName(mod.fileTree, 'manifest.json');
+    const root = current().state.localMods.find((item) => item.role === 'fs-root')!;
+    const mod = current().state.localMods.find((item) => item.role === 'mod')!;
+    const node = findByName(root.fileTree, 'manifest.json');
     expect(node).not.toBeNull();
 
     const patched = patchManifestName(COMMENT_MANIFEST, '改名成功');
@@ -203,12 +205,13 @@ describe('v18/T4 · Q4 改名链路与 Q1 writeTextFile 严格回归', () => {
       result = await current().actions.writeManifest(mod.id, node!.nodeId, patched);
     });
     expect(result.ok).toBe(true);
-    const savedMod = current().state.localMods[0];
+    const savedMod = current().state.localMods.find((item) => item.id === mod.id)!;
     expect(savedMod.name).toBe('改名成功');
-    expect(await readBlobText(findByName(savedMod.fileTree, 'manifest.json')!.data!)).toBe(patched);
-    // 导入 1 次 saveMods + writeManifest 仍走 1 次 saveMod（逐字保留）。
-    expect(mocks.saveMods).toHaveBeenCalledTimes(1);
-    expect(mocks.saveMod).toHaveBeenCalledTimes(1);
+    const savedRoot = current().state.localMods.find((item) => item.role === 'fs-root')!;
+    expect(await readBlobText(findByName(savedRoot.fileTree, 'manifest.json')!.data!)).toBe(patched);
+    // 导入 + FsRoot manifest 写回各一次 saveMods 单事务；真实树写入口不再是逐模 saveMod。
+    expect(mocks.saveMods).toHaveBeenCalledTimes(2);
+    expect(mocks.saveMod).toHaveBeenCalledTimes(0);
     await unmount(mounted);
   });
 

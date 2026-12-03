@@ -4,14 +4,20 @@ import type {
   LocalMod,
   TreeConvergenceMeta,
   TreeConvergenceSnapshot,
+  UnifiedTreeMeta,
 } from '../types/workspace';
 import { normalizeLocalMod } from '../utils/normalizeLocalMod';
 import { convergeSourcePath } from '../utils/sourcePathMaterialize';
+import {
+  runUnifiedTreeMigration,
+  runUnifiedTreeRollback,
+  type MigrationDb,
+} from '../utils/unifiedTreeMigration';
 
 const STORE_MODS = 'mods';
 const STORE_META = 'meta';
-/** 【v62根治/T01】逻辑 schema 6：读取期零迁移 + 一次性收敛（写前快照、可回退）。唯一来源在 config。 */
-export const SCHEMA_VERSION = APP_CONFIG.db.schemaVersion;
+/** 【v62根治/T01】schema6 收敛的专用版本，固定 6；schema7 之后不再重跑/覆盖其快照。 */
+export const SCHEMA_VERSION = APP_CONFIG.db.convergenceSchemaVersion;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -110,6 +116,66 @@ export function saveMods(mods: LocalMod[]): Promise<void> {
   );
 }
 
+/**
+ * 【v64/T03】单事务原子删：同一事务内删除多个模组；用于删除子树时级联删索引记录。
+ */
+export function deleteMods(ids: string[]): Promise<void> {
+  const safeIds = Array.isArray(ids)
+    ? Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.length > 0)))
+    : [];
+  if (safeIds.length === 0) {
+    return Promise.resolve();
+  }
+  return openDB().then(
+    (db) => new Promise<void>((resolve, reject) => {
+      try {
+        const transaction = db.transaction(STORE_MODS, 'readwrite');
+        const store = transaction.objectStore(STORE_MODS);
+        for (const id of safeIds) {
+          store.delete(id);
+        }
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error ?? new Error('本地数据库操作失败'));
+        transaction.onabort = () => reject(transaction.error ?? new Error('本地数据库操作失败'));
+      } catch (error) {
+        reject(error);
+      }
+    }),
+  );
+}
+
+/**
+ * 【v64/T03】单事务「写变更 + 删索引」：树写入与级联索引删除必须同生共死。
+ */
+export function saveModsAndDelete(mods: LocalMod[], ids: string[]): Promise<void> {
+  const safeMods = Array.isArray(mods) ? mods : [];
+  const safeIds = Array.isArray(ids)
+    ? Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.length > 0)))
+    : [];
+  if (safeMods.length === 0 && safeIds.length === 0) {
+    return Promise.resolve();
+  }
+  return openDB().then(
+    (db) => new Promise<void>((resolve, reject) => {
+      try {
+        const transaction = db.transaction(STORE_MODS, 'readwrite');
+        const store = transaction.objectStore(STORE_MODS);
+        for (const mod of safeMods) {
+          store.put(mod);
+        }
+        for (const id of safeIds) {
+          store.delete(id);
+        }
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error ?? new Error('本地数据库操作失败'));
+        transaction.onabort = () => reject(transaction.error ?? new Error('本地数据库操作失败'));
+      } catch (error) {
+        reject(error);
+      }
+    }),
+  );
+}
+
 /** 极端脏数据：以完整骨架为底，原样保留身份与 fileTree 引用（Blob 引用不丢），标记 degraded。 */
 function fallbackNormalizedForRead(raw: unknown): LocalMod {
   const fallback = normalizeLocalMod(null);
@@ -129,8 +195,8 @@ function fallbackNormalizedForRead(raw: unknown): LocalMod {
   return fallback;
 }
 
-/** 读取全部原始记录（不经 normalize / 不收敛）；仅收敛迁移内部使用，结构化克隆保留 Blob。 */
-function rawGetAllMods(): Promise<LocalMod[]> {
+/** 读取全部原始记录（不经 normalize / 不收敛）；仅迁移内部使用，结构化克隆保留 Blob。 */
+export function rawGetAllMods(): Promise<LocalMod[]> {
   return withStore<LocalMod[]>(STORE_MODS, 'readonly', (store) => store.getAll());
 }
 
@@ -223,6 +289,36 @@ export async function rollbackTreeConvergence(): Promise<number> {
 }
 
 /**
+ * 【v64/T03】统一树迁移的 DB 端口：全部是 dbService 已有的原生能力，Blob 结构化克隆不 JSON 化。
+ */
+function migrationDb(): MigrationDb {
+  return {
+    rawGetAllMods,
+    readMeta: <T>(key: string) => loadMeta<T>(key),
+    writeMeta: (key: string, value: unknown) => saveMeta(key, value),
+    writeMods: (mods: LocalMod[]) => saveMods(mods),
+    deleteMods: (ids: string[]) => deleteMods(ids),
+  };
+}
+
+/** 【v64/T03】schema7 一次性统一树迁移入口；幂等、写前快照、失败保留、可回退。 */
+export function ensureUnifiedTree(): Promise<UnifiedTreeMeta | null> {
+  return runUnifiedTreeMigration(migrationDb());
+}
+
+/**
+ * 【v64/T03】回退：从快照原样 put 回快照中的 id，不 clear、不删快照外数据。
+ * includeConvergence=true 时按需继续回退 schema6（先 schema7 后 schema6）。
+ */
+export async function rollbackUnifiedTree(includeConvergence = false): Promise<number> {
+  const restored = await runUnifiedTreeRollback(migrationDb());
+  if (includeConvergence) {
+    await rollbackTreeConvergence();
+  }
+  return restored;
+}
+
+/**
  * 【v59/T04 / v62根治】读取全部本地模组：openCursor 逐条 normalize。
  *
  * 与 getAll() 完全等价：同一只读事务、同一主键升序遍历顺序、同一 normalizeLocalMod 结果；
@@ -234,8 +330,11 @@ export async function rollbackTreeConvergence(): Promise<number> {
  * - 收敛失败（meta/快照/事务异常）只吞掉异常照常读原始库，绝不把失败误呈现成空库；
  * - 每条 normalize 仍有 try/catch 兜底，任何单条脏数据都不 abort 整库事务。
  */
-export function loadAllMods(): Promise<LocalMod[]> {
+export function loadAllMods(options: { unified?: boolean } = {}): Promise<LocalMod[]> {
   return ensureTreeConvergence()
+    .catch(() => null)
+    // 【v64/T03】应用启动水合显式请求统一树；裸 dbService 读取保持原契约（旧数据/测试零迁移）。
+    .then(() => (options.unified === true ? ensureUnifiedTree() : null))
     .catch(() => null)
     .then(() => openDB())
     .then(

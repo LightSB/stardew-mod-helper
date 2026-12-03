@@ -59,11 +59,13 @@ import { collectOutdatedModIds } from '../../utils/outdatedMods';
 import { classifyDeleteTargets, type DeleteClassification } from '../../utils/fmDeleteTargets';
 import {
   findNodeByPath,
+  getFsRoot,
   listVirtualChildren,
   parseRefKey,
   pathDisplayNames,
   refToKey,
 } from '../../utils/virtualFS';
+import { FS_ROOT_ID } from '../../config';
 import EmptyState from '../ui/EmptyState';
 import Portal from '../ui/Portal';
 import BatchSuffixDialog from './BatchSuffixDialog';
@@ -193,8 +195,29 @@ const DISABLED_HINTS: Record<string, string> = {
   '全选': '当前没有可勾选的项目',
 };
 
-/** 深度命中 → 可下钻的虚拟路径；文件命中定位到其父目录，不改任何勾选。 */
+/**
+ * 深度命中 → 可下钻的虚拟路径；文件命中定位到其父目录，不改任何勾选。
+ * 【v64/T04】FsRoot 模式下每一段都是真实树节点（首段即分类目录），不再合成挂载点段；
+ * 旧库仍走原挂载点口径，零迁移可读。
+ */
 function hitToPath(hit: DeepNodeHit, mods: LocalMod[]): FMPath | null {
+  const fsRoot = getFsRoot(mods);
+  if (fsRoot) {
+    const path: FMPath = [];
+    let level: FSTreeNode[] = Array.isArray(fsRoot.fileTree) ? fsRoot.fileTree : [];
+    for (const segment of hit.path.split('/').filter((part) => part.length > 0)) {
+      const node = level.find((item) => item && item.name === segment);
+      if (!node) {
+        return null;
+      }
+      if (node.kind !== 'dir') {
+        break;
+      }
+      path.push({ modId: FS_ROOT_ID, nodeId: node.nodeId });
+      level = Array.isArray(node.children) ? node.children : [];
+    }
+    return path;
+  }
   const mod = mods.find((item) => item.id === hit.modId);
   if (!mod) {
     return null;
@@ -1114,8 +1137,13 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
               sort={sort}
               onGoPack={onGoPack}
               onOpenMod={(id) => {
-                // 【v61/T04】单一真实树：直接进入该模组挂载点，同时清 query 退出搜索态。
-                actions.fmNavigate([{ modId: id, nodeId: null }]);
+                // 【v64/T04】索引记录按 treeRootId 直接落到真实分类树节点；无索引时兼容旧挂载点。
+                const fsRoot = getFsRoot(mods);
+                const target = mods.find((mod) => mod.id === id);
+                const nodeId = fsRoot && target?.treeRootId ? target.treeRootId : null;
+                actions.fmNavigate(
+                  nodeId ? [{ modId: FS_ROOT_ID, nodeId }] : [{ modId: id, nodeId: null }],
+                );
                 actions.setLibraryQuery('');
               }}
             />

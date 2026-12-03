@@ -186,6 +186,23 @@ export function normalizeLocalMod(raw: unknown): LocalMod {
   if (record.sourcePathMaterialized === true) {
     normalized.sourcePathMaterialized = true;
   }
+  // 【v64/T01】单一真实树新增字段：只透传合法值，缺字段/非法值保持 undefined（老记录零迁移可读）。
+  if (record.role === 'fs-root' || record.role === 'mod') {
+    normalized.role = record.role;
+  }
+  if (typeof record.treeRootId === 'string') {
+    normalized.treeRootId = record.treeRootId;
+  } else if (record.treeRootId === null) {
+    normalized.treeRootId = null;
+  }
+  if (typeof record.manifestNodeId === 'string') {
+    normalized.manifestNodeId = record.manifestNodeId;
+  } else if (record.manifestNodeId === null) {
+    normalized.manifestNodeId = null;
+  }
+  if (typeof record.importKey === 'string') {
+    normalized.importKey = record.importKey;
+  }
   // 【v8 需求E】gameId 仅合法正整数透传；非法/缺失不写（走 APP_CONFIG.gameId 兜底）。
   if (
     typeof record.gameId === 'number' &&

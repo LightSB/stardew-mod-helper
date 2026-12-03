@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 /**
- * QA 独立探针（不复用工程师断言）：真实 zip 解析链路「压缩前 = 解压后」。
- * 直接调 parseModsZip（zip.js native 后端 + splitTreeByManifests + zipEntryClassifier
- * + buildTreeFromPaths），构造多级分类目录，逐路径比对 fileTree 与 zip 原始相对路径。
+ * QA 独立探针（v64 改写）：真实 zip 解析链路「压缩前 = 解压后」。
+ * 断言对象从「N 个模组各自完整树」改为「1 FsRoot 唯一完整树 + N 条索引记录」。
  */
 import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
+import { FS_ROOT_ID } from '../src/config';
 import type { FSTreeNode } from '../src/types/workspace';
 import { parseModsZip } from '../src/services/zipService';
 
@@ -42,45 +42,45 @@ const ZIP_ENTRIES: Record<string, string> = {
   '功能/ModB/Thumbs.db': 'T',
 };
 
-describe('QA-v62 独立探针 · 压缩前=解压后（真实 zip 链路）', () => {
-  it('多级分类目录导入后 fileTree 逐路径等于 zip 相对路径：单份、不重复、不丢层、无 ::mat::', async () => {
+describe('QA-v64 独立探针 · 压缩前=解压后（单一真实树）', () => {
+  it('一个大包多分类：FsRoot 树逐路径等于 zip 相对路径，顶层逐字为分类层', async () => {
     const outcome = await parseModsZip(await zipFile(ZIP_ENTRIES), 'folder-zip');
     expect(outcome.skipped).toEqual([]);
-    expect(outcome.mods).toHaveLength(2);
-
-    const byRoot = new Map(outcome.mods.map((mod) => [mod.rootFolder, mod]));
-    const modA = byRoot.get('ModA');
-    expect(modA, 'manifest 模组 ModA 未生成').toBeDefined();
-    // 完整相对路径建树：前置 → ModA → manifest.json / content → a.txt
-    expect(allPaths(modA!.fileTree).sort()).toEqual([
+    const root = outcome.fsRoot!;
+    expect(root).toBeDefined();
+    expect(root.id).toBe(FS_ROOT_ID);
+    expect(root.role).toBe('fs-root');
+    // 【第一验收点】FM 根层逐字 = [前置, 功能]，无包名挂载层。
+    expect(root.fileTree.map((node) => node.name).slice().sort()).toEqual(['前置', '功能']);
+    expect(allPaths(root.fileTree).sort()).toEqual([
       '前置',
       '前置/ModA',
       '前置/ModA/content',
       '前置/ModA/content/a.txt',
       '前置/ModA/manifest.json',
-    ]);
-    expect(modA!.sourcePath).toBe('前置/ModA/');
-    expect(modA!.sourcePathMaterialized).toBe(true);
-
-    const modB = outcome.mods.find((mod) => mod.isPlainFolder === true);
-    expect(modB, '普通文件夹桶 ModB 未生成').toBeDefined();
-    expect(allPaths(modB!.fileTree).sort()).toEqual([
       '功能',
       '功能/ModB',
       '功能/ModB/Thumbs.db',
       '功能/ModB/x.txt',
     ]);
-    expect(modB!.sourcePath).toBe('功能/');
-    expect(modB!.sourcePathMaterialized).toBe(true);
+    expect(countName(root.fileTree, '前置')).toBe(1);
+    expect(countName(root.fileTree, 'ModA')).toBe(1);
+    expect(JSON.stringify(root.fileTree)).not.toContain('::mat::');
 
-    // 全局形态：无工具标记、无重复父链（前置/ModA 各只一份）。
-    for (const mod of outcome.mods) {
-      expect(JSON.stringify(mod.fileTree)).not.toContain('::mat::');
-      expect(countName(mod.fileTree, '前置')).toBeLessThanOrEqual(1);
-      expect(countName(mod.fileTree, 'ModA')).toBeLessThanOrEqual(1);
-    }
-    expect(countName(modA!.fileTree, '前置')).toBe(1);
-    expect(countName(modB!.fileTree, '功能')).toBe(1);
+    const indexed = outcome.indexMods ?? [];
+    expect(indexed).toHaveLength(2);
+    expect(indexed.every((mod) => mod.role === 'mod' && mod.fileTree.length === 0)).toBe(true);
+    const modA = indexed.find((mod) => mod.name === 'ModA')!;
+    expect(modA).toBeDefined();
+    expect(modA.sourcePath).toBe('前置/ModA/');
+    expect(modA.sourcePathMaterialized).toBe(true);
+    expect(modA.treeRootId).toBeTruthy();
+    expect(modA.manifestNodeId).toBeTruthy();
+    const modB = indexed.find((mod) => mod.isPlainFolder === true)!;
+    expect(modB).toBeDefined();
+    expect(modB.sourcePath).toBe('功能/');
+    // 解析层兼容视图仍逐字产出（不参与落库）。
+    expect(outcome.mods).toHaveLength(2);
   });
 
   it('同目录已含重复段（前置/前置）时原样保留，不合并、不剥离', async () => {
@@ -89,14 +89,13 @@ describe('QA-v62 独立探针 · 压缩前=解压后（真实 zip 链路）', ()
       '前置/前置/ModA/readme.txt': 'R',
     }), 'real-dup.zip');
     expect(outcome.skipped).toEqual([]);
-    const mod = outcome.mods[0];
-    expect(allPaths(mod.fileTree).sort()).toEqual([
+    expect(allPaths(outcome.fsRoot!.fileTree).sort()).toEqual([
       '前置',
       '前置/前置',
       '前置/前置/ModA',
       '前置/前置/ModA/manifest.json',
       '前置/前置/ModA/readme.txt',
     ]);
-    expect(countName(mod.fileTree, '前置')).toBe(2);
+    expect(countName(outcome.fsRoot!.fileTree, '前置')).toBe(2);
   });
 });

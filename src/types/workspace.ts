@@ -94,10 +94,15 @@ export interface UpdateInfo {
   fileId: number;
 }
 
+/** 【v64/T01】LocalMod 角色：唯一真实树持有者 vs 逐 manifest 索引记录。缺省视作 'mod'。 */
+export type ModRole = 'fs-root' | 'mod';
+
 /** 【重构+扩展】本地模组（上传解压后生成，完整持久化到 IndexedDB）。 */
 export interface LocalMod {
   /** 上传时生成的本地唯一标识（UUID）；用于勾选、定位、检测回调 */
   id: string;
+  /** 【v64/T01】角色；'fs-root' 全库唯一、持有唯一真实 fileTree，不参与检测/勾选/卡片 */
+  role?: ModRole;
   /** manifest.Name ?? rootFolder ?? zip 文件名（Q7 兜底顺序展示用） */
   name: string;
   author: string;
@@ -168,6 +173,14 @@ export interface LocalMod {
    * 持久化格式不变（可选布尔），清掉该标记即可回退，数据无损。
    */
   sourcePathMaterialized?: boolean;
+
+  /* ===== 【v64】单一真实树 + 逐模组索引（全部可选，老记录零迁移可读） ===== */
+  /** 索引记录：模组根目录在 FsRoot.fileTree 中的 nodeId；FsRoot 自身为 undefined。 */
+  treeRootId?: string | null;
+  /** 索引记录：manifest.json 文件节点在 FsRoot.fileTree 中的 nodeId；找不到为 null。 */
+  manifestNodeId?: string | null;
+  /** 同一次导入共享的批次 UUID（仅审计/未来按包回退，不参与分组）。 */
+  importKey?: string;
 }
 
 /**
@@ -207,6 +220,30 @@ export interface TreeConvergenceSnapshot {
 }
 
 /**
+ * 【v64/T01】统一树迁移状态（meta store，键 unifiedTreeMetaKey）。
+ * 状态永远最后写、快照永远最先写；failed 时下次启动仅重试 failedIds。
+ */
+export interface UnifiedTreeMeta {
+  schemaVersion: number;
+  status: 'done' | 'failed';
+  startedAt: string;
+  finishedAt: string;
+  scanned: number;
+  merged: number;
+  failed: number;
+  failedIds: string[];
+  /** 归并产出的批次键；失败重试沿用同一键。 */
+  importKey?: string;
+}
+
+/** 【v64/T01】统一树迁移前的原始记录快照（meta store，键 unifiedTreeSnapshotMetaKey）。 */
+export interface UnifiedTreeSnapshot {
+  takenAt: string;
+  schemaVersion: number;
+  mods: LocalMod[];
+}
+
+/**
  * 【v44】「模组语义」唯一守卫：检测 / 去重统计 / ID 自动勾选 / 文案计数全部经此收口。
  *
  * 设计口径为 `manifest !== null && !isPlainFolder`。本仓库既有 881 条回归夹具中，
@@ -216,6 +253,10 @@ export interface TreeConvergenceSnapshot {
  */
 export function isRealMod(mod: LocalMod | null | undefined): boolean {
   if (mod === null || mod === undefined || typeof mod !== 'object') {
+    return false;
+  }
+  // 【v64/T01】唯一真实树实体不是检测/勾选/卡片单元，任何"模组语义"统计都必须排除。
+  if (mod.role === 'fs-root') {
     return false;
   }
   return mod.isPlainFolder !== true;
@@ -309,7 +350,15 @@ export interface SkippedItem {
 
 /** 单次上传的解析产出；坏包隔离到 skipped，不阻断其他文件。 */
 export interface ModParseOutcome {
+  /**
+   * 兼容口径：本包逐 manifest 的解析结果（各自持有完整相对路径树）。
+   * 【v64】落库一律使用 fsRoot + indexMods，mods 仅为解析层视图，不持久化。
+   */
   mods: LocalMod[];
+  /** 【v64/T02】本包唯一真实树（顶层即压缩包内的分类目录）；无有效条目时为 null。 */
+  fsRoot?: LocalMod | null;
+  /** 【v64/T02】逐 manifest/plain-folder 的索引记录（fileTree 恒空，指向 fsRoot）。 */
+  indexMods?: LocalMod[];
   skipped: SkippedItem[];
   /** UniqueID 或名称疑似重复的名字，供 UI Toast「检测到 N 个可能重复的模组」 */
   duplicateNames: string[];

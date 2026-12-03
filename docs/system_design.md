@@ -1,251 +1,335 @@
-# 架构级整改：可行性评估 + 大改设计 + 有序任务列表（v61 / 面向 commit 3fd50de v60）
+# 模型级重构设计：单一真实树 + 逐模组索引（v64 / 面向 commit 1e1ac38 v63）
 
-> 架构师：高见远（Gao）　|　输入：用户逐字诉求 + 主理人探查线索　|　性质：**只评估与设计，不改任何代码**
-> 结论一句话：**"把文件夹移动到归档目录后看不到"不是刷新/勾选 Bug，而是两套地址系统（虚拟归档路径 vs 真实节点）结构性错位；靠打补丁做不出 Filza 体验。推荐路线1 —— 废弃归档投影视图，全面回到真实树，并把 sourcePath 一次性实体化进 fileTree，让用户仍看得到"前置/功能/美化"父层。**
-
----
-
-## 0. 先给主理人的四个诚实结论（结论先行）
-
-1. **根因确认（比线索更精确）**：归档视图用 `archivePath`（由不可变 `sourcePath` + 当前 fileTree 相对路径推导）寻址，而所有写入用 `modId::nodeId`（真实节点）寻址。移动只改 fileTree、不改 sourcePath，因此"写入落点"与"视图里的目标目录"必然错位。v58/v59/v60 的三层补丁只是在错位之上贴创可贴。
-2. **路线3（继续打补丁）做不出 Filza** —— 明确"做不了"，不硬设计。
-3. **路线1 能 100% 做到"移动/删除任何文件夹和文件且移动后可见"**，且能通过"sourcePath 实体化"保住"前置/功能/美化"父层 —— 推荐。
-4. **代价必须说清**：跨模组同名父目录不再合并成一个（Filza 本来也不合并）；老数据要一次性迁移；打包语义要重新对齐；133 个测试文件中归档视图相关断言要迁移。
+> 架构师：高见远（Gao）　|　性质：**只读设计，不改任何源码**　|　输入：用户当面拍板的铁律 + v60/v61/v62/v63 源码与 git 证据
+> 一句话结论：**当前模型把「一个 manifest 一个 LocalMod」当成组织单位，分类层只活在每棵模组树内部、展示层又用末级模组名再套一层挂载点，所以同一个分类必然被复制 N 份且模组名重复；只有让「一整棵真实树」成为唯一数据持有者、把 manifest 降级为指向这棵树的索引记录，才能一次根治。**
 
 ---
 
-## Part A · 可行性评估
+## 1. 根因定论（一句话 + 证据）
 
-### 1. 复核：数据模型与两套视图（读码证据）
+**一句话**：当前模型中「树」挂在每个 manifest 切片上，而「挂载点名」取自 manifest 所在末级文件夹，二者叠加必然产生 `CheckCompatibility → 前置 → CheckCompatibility → 文件`；strip 与不 strip 只是把病换成「丢分类层」或「重复分类层」，都不可能得到唯一一棵完整原样树。
 
-#### 1.1 数据模型（`src/types/workspace.ts:98`）
-- `LocalMod` 平级存于 `localMods[]`，**每模组一棵独立 `fileTree: FSTreeNode[]`**，`FSTreeNode` 有稳定 `nodeId`、`data?: Blob`；模组之间没有统一真实根树。
-- `sourcePath?: string`（`:161`）是 zip 内 manifest 所在父路径的**纯字符串元数据**，由 `zipService.ts:284` 写入：`folderPath+'/'` 或 `'__root__/'`。它**不是树节点**。
-- `groupPath`（`zipService.ts:281`）、`rootFolder`（末级目录名）都是元数据。
-- `isPlainFolder`（`:156`）区分真实模组 / 普通文件夹 / 散文件桶；`isRealMod()` 守卫以此为准。
+读码/git 证据（均已核实）：
 
-#### 1.2 两套视图（所有怪问题的结构性来源）
-
-| 视图 | 开关 | 数据函数 | 父目录性质 | 寻址系统 |
-|---|---|---|---|---|
-| 归档视图（默认） | `nav.view==='archive'` 且库内任一 mod 有 `sourcePath`（`FileManagerPage.tsx:316-317`） | `buildArchiveIndex(mods)`（`archiveTree.ts:179`） | `isSynthetic=true` 合成节点，`ref={modId:'__archive__',nodeId:archivePath}` 哨兵；跨模组同段合并 | `archivePath`（虚拟） |
-| 挂载点视图（v45 兼容） | 其余情况 | `listVirtualChildren(path,mods)`（`virtualFS.ts:114`）/ `buildFolderTree`（`folderTree.ts:102`，仅本地库页） | 全是真实 `FSTreeNode` | `modId::nodeId`（真实） |
-
-- 归档路径唯一公式（`archiveTree.ts:4, 259-293`）：`完整路径 = normalize(sourcePath) + '/' + fileTree内相对路径`。`deriveSourcePath`（`:78`）对老记录用 `groupPath + rootFolder` 兜底。
-- 归档树里，真实目录节点会覆盖合成段的哨兵 ref（`archiveTree.ts:277-283`），但没有真实节点对应的纯路径段永远是合成节点。
-
-#### 1.3 移动/删除写入路径（`useAppState.tsx`）
-- `fmMove`（`:1301-1410`）：归档目标先经 `resolveArchiveWriteTarget`（`archiveTree.ts:590`）解析为 `{真实 modId, 真实 nodeId, ensureDirs}`，再在真实 fileTree 上 `deleteNode`+`insertNode`，`commitFMMods` 单事务落库。**全程不改 sourcePath**（代码多处注释强调）。
-- `fmMoveBatch`（`:1423-1652`）：同上，单工作副本 + 单事务。
-- `fmPaste`（`:1655`）、`fmDeleteSelected`（`:1780`）、`fmCompress`（`:1853`）同样是真实节点操作；合成 ref 经 `resolveArchiveNodeRefs`（`archiveTree.ts:522`）展开为跨模组真实 ref。
-- `archiveOpScope.ts`（v60）：`resolveArchiveOpRefs` / `describeArchiveOpScope` / `pruneStaleSelectionKeys` / `describeHiddenSelectionScope` —— 在投影视图上叠加的"操作范围守卫"。
-- 视图层对应防护：`FileManagerPage.tsx` 的 `visibleOperationKeys`/`operationKeys`（`:364-382`）、换层勾选自愈 `useEffect`（`:393-406`）、`workspaceReducer.ts:473-508` 的 `SET_FM_NAV` 换层清勾选。
-
-### 2. 根因：为什么"移动过去不显示"（证据链）
-
-以归档视图中把节点移动到合成目录 `前置/` 为例：
-
-1. 列表来自 `listArchiveChildren(buildArchiveIndex(mods), currentArchivePath)`（`FileManagerPage.tsx:347-354`）。
-2. 目标 ref 是 `archiveRef('前置')`（合成，`__archive__` 哨兵）。
-3. `resolveArchiveWriteTarget` 把它转成真实落点，三条分支：
-   - **分支①**（`archiveTree.ts:609-615`）：子树内有真实目录 → 锚定其真实 ref。节点被插到该真实目录下 → 归档投影里它出现在**更深一层**（如 `前置/CP/config/节点`），用户回 `前置/` 看不到。
-   - **分支②③**（`:617-651`）：纯合成空壳 → 选承载 mod，用 `full - sourcePath基准` 算 `ensureDirs`，在承载 mod 的 fileTree 上补建目录链。因目标路径往往比承载 mod 的 sourcePath 更短或不同源，节点投影到 `sourcePath/补建段/节点`，与所选目标 `前置/` **完全不同**。
-4. 落库后 `mods` 变化 → `buildArchiveIndex` 用**未变的 sourcePath** 重新投影 → 节点出现在"旧 sourcePath + 新相对路径"，而非用户选择的目标归档目录。
-5. **本质：地址系统不一致。** 视图用 `archivePath`（虚拟、由不可变元数据推导），写入用 `modId::nodeId`（真实）。二者不可能对齐 —— 这不是刷新时机问题，也不是勾选残留问题。反复出现的三个症状（移动后找不到 / 跨模组误卷入 / 勾选残留）是同一个根因的三种表现。
-
-> 结论：**路线3 在数学上无法消除错位**，只能把错位藏得更深。v58→v59→v60 补丁越叠越厚（resolveArchiveWriteTarget → 层级选择器 → 操作范围守卫 → 换层清勾选 → 可见层白名单 → 失效勾选自愈）已印证。
-
-### 3. 三条路线评估（诚实）
-
-#### 路线1：废弃归档视图，全面回到真实树（挂载点视图）—— ✅ 推荐（完整版）
-- **能否做到 Filza 体验**：能。移动/删除/新建/复制全部是真实 `FSTreeNode` 操作，终点 nodeId 就是视图里目标目录节点 id，**移动后必然在目标目录可见**（含整包 nodeId=null 分支、跨 mod 移动的接收树）。
-- **"前置/功能/美化"父层能否保住**：能，通过**sourcePath 实体化**（见 §4.2）。归档投影路径 = `sourcePath + fileTree相对路径`；实体化只是把 sourcePath 段变成真实节点放到 fileTree 外层，**路径信息完全等价**，只是从"合并语义"变"并列语义"。
-- **代价**：① 跨模组同名父目录不再合并（Filza 本就不合并）；② 一次性数据迁移；③ 打包语义要重新对齐；④ 归档相关测试断言迁移。
-
-#### 路线2：保留两套视图，归档父目录全部实体化为真实节点 —— ⚠️ 半可行，不推荐
-- 导入时把 sourcePath 段建成真实节点、取消合成节点/哨兵/投影索引。
-- **致命矛盾**：跨模组同名父目录（两个 zip 都有 `Mods/美化/`）——
-  - 合并成一个真实目录 → `FSTreeNode` 不含 modId，靠"在哪个 mod.fileTree 里"隐含归属；跨模组共享目录需要新建"共享容器"数据模型，删除/移动产生跨模组歧义，等于重构 LocalMod，工作量与风险极大。
-  - 不合并 → 每个模组一棵树，回到路线1。
-- 保留两套视图还让用户继续面对"我到底在哪个视图"，与"不懂合成目录、只要 Filza"直接冲突。
-- **结论**：要么退化成路线1，要么引入共享树模型（不建议）。不推荐。
-
-#### 路线3：维持投影视图继续打补丁 —— ❌ 做不了
-- 合成目录永远是"路径段投影"，没有真实承载实体；"移动后落在所选目录"在没有共享真实目录的前提下无解（§2 已证）。
-- 可以继续减轻症状（更强的确认框、更准的路径回退），但**永远做不出 Filza 体验**。按用户"做不了就直说"的要求，明确写"做不了"，不设计。
-
-### 4. 推荐方案（路线1 完整版：单真实树 + sourcePath 实体化）
-
-#### 4.1 用户将看到什么
-- 进入文件管理器只有一个视图：一棵真实文件树。根为"全部文件"，其下是各模组的真实内容。
-- 打开某个模组，看到它 zip 内的**完整原始层级**：`Mods →（前置 / 功能 / 美化 / NPC相关）→ 模组文件夹 → …`，这些父目录**都是可点、可移动、可删除、可新建的真实文件夹**。
-- 若两个 zip 都带"美化"，会看到两个并列的"美化"目录（各自独立真实节点）——与 Filza 一致（Filza 也不会把两个来源的同名目录合并）。
-- 没有 `__archive__`、"归档根（合并视图）"、二次确认"聚合了 N 个模组"等虚拟概念。
-
-#### 4.2 移动/删除真实语义（为什么移动后一定可见）
-- 移动 = 从源 `LocalMod.fileTree` 中 `deleteNode`，`insertNode` 到目标真实目录（跨 mod 则写入目标 mod 的 fileTree），单事务落库。
-- 视图直接遍历真实 fileTree 渲染；插入的终点 nodeId 就是目标目录节点 id，因此**重新渲染后节点必在目标目录**。
-- 删除 = `deleteNode`，视图重算后节点消失。整包移动/删除走既有两阶段提交。
-- 不再需要 `resolveArchiveWriteTarget` / `resolveArchiveNodeRefs` / `archiveOpScope` / 可见层白名单 / 换层清勾选（随归档视图一起下线）。
-
-#### 4.3 sourcePath 实体化（迁移）设计
-- 新增纯函数 `materializeSourcePath(mod): LocalMod`：取 `deriveSourcePath(mod)` 拆段，从内向外包成真实 `FSTreeNode` 链（每层新 `nodeId`、稳定），最内层 `children = 原 fileTree`；**原节点 nodeId 与 data 引用原样保留**；写标记 `sourcePathMaterialized=true` 保证幂等。
-- 触发时机：`hydrateLibrary()` 读取后、`HYDRATE_LIBRARY` dispatch 前一次性迁移（与 v59 游标化加载合流）；新导入在 `buildLocalMod` 阶段同步实体化。
-- 失败回退：单 mod 迁移异常则保留原 mod 不迁移（老视图兜底字段仍在），记录日志、不阻断整库；下次启动重试。
-- 幂等：`sourcePathMaterialized` 为真或 fileTree 顶层已等于 sourcePath 首段时跳过。
-- `sourcePath` 字段**保留不删**（供搜索兼容、去重、老代码兜底），但不再是视图地址来源。
-
-#### 4.4 对多关键词搜索的影响与保障（硬约束）
-- **四个函数代码零改动**：`matchesLibraryMod`、`findDeepNodeHits`、`parseIdListQuery`、`searchLibraryByIds`（`librarySearch.ts`）——口径零回归。
-- 实体化只改变输入数据（fileTree 多父链节点）：`collectFileTreeStrings`/`findDeepNodeHits` 会**新增**对父链段（如 `前置`、`Mods/美化`）的命中，属正向增强；**原有命中一条不丢**（子串匹配，字段仍在）。
-- 若主理人要求"命中数完全一致"，唯一做法是给父链节点加搜索豁免标记（不推荐，破坏一致性）；本方案按"口径零回归 + 命中只增不减"承诺。
-- 保障：新增搜索零回归测试（见 §8）。
-
-#### 4.5 对既有能力的影响
-| 能力 | 影响 | 处理 |
+| 证据 | 位置 | 事实 |
 |---|---|---|
-| 打包（所见即所得） | 实体化后若仍叠加 `pathResolver`（`resolvePackRelativePath` 用 sourcePath）会双重路径 | packSelected 取消 pathResolver，改以真实树顶层为 zip 顶层（`wrapRootFolder=false` + `topOverride`）；`fmCompress` 归档分支删除，子目录压缩以节点自身为根（既有逻辑保留） |
-| 解压/导入 | 新导入需实体化 | `buildLocalMod` 统一走实体化；导入分级/分组/去重报告口径不变（groupPath/rootFolder/sourcePath 仍写入） |
-| 更新检测 | 无依赖（`updateService` 不读 sourcePath） | 不动 |
-| 重复报告 | 用 uniqueId/name（`modDedupe` 不读 sourcePath） | 不动 |
-| 过滤规则 | 只过滤 `__MACOSX`/`._*`/`.DS_Store`，保留 `Thumbs.db` | 迁移只动树结构，不碰过滤；`systemEntry.ts` 不动 |
-| 五套勾选 | 第五套勾选 key 语义从 archivePath 变真实 nodeId（更稳） | 其余四套零改动；`refToKey`/`parseRefKey` 保留兼容 |
-| toast 文案 / z-index / 两个 Tab / 无设置页 | 全部保留 | 不动 |
+| 按 manifest 切 N 份 | `src/services/zipService.ts:143-174` `findAllManifestLocations` | 每个 `manifest.json` 生成一个 `location`，`rootFolder`=末级文件夹名 |
+| 每切片建一个模组 | `zipService.ts:184-208` `splitTreeByManifests`、`:215-291` `buildModFromLocation` | v63 起 `items` 保留 zip **完整相对路径**，`fileTree = buildTreeFromPaths(items)` → 每个 LocalMod 的树顶层都是 `前置/`；同时 `rootFolder = CheckCompatibility` |
+| 展示层再套一层 | `src/utils/virtualFS.ts:54-68` `mountPointName`、`:110-137` `listVirtualChildren([])` | 挂载点名取 `rootFolder`；虚拟根把每个 LocalMod 当独立挂载点 → `CheckCompatibility`(挂载) → `前置`(树顶) → `CheckCompatibility`(真实目录) |
+| v60 的另一种错 | git `3fd50de4` `splitTreeByManifests` | 有 `prefix` strip，`fileTree` 顶层是文件 → 分类层 `前置/` **完全丢失** |
+| v61 投影已证伪 | git `e73fe0c` 删除 `archiveTree.ts`/`archiveOpScope.ts` | 合成目录与真实树脱节导致「移动后目标不显示」，用户明确反对投影视图 |
 
-#### 4.6 工作量分级
-- **P0（必做，一次到位）**：数据模型去哨兵 + 单真实树视图 + 移动/删除真实可见 + 实体化迁移 + 打包对齐 + 搜索口径锁定 + 核心回归测试。
-- **P1（可随版本迭代）**：全局单根导航体验优化（面包屑/搜索跳转适配）、性能（大库实体化的启动削峰）、归档旧数据清理工具。
-
-### 5. "做不了 / 有代价"的诚实清单
-1. **做不了**：让多个来源的同名父目录合并成"一个真实共享目录"且删除/移动无跨模组歧义 —— 除非把 LocalMod 重构成共享树模型，代价与风险过大，不建议。用户将看到并列同名目录。
-2. **做不了**：让老数据 100% 还原成"跨模组合并视图" —— sourcePath 是单字符串，只能按 `/` 拆段实体化（重复段可保留），"合并"这一视图语义必然丢失。
-3. **有代价**：老 zip 原始层级能按路径段还原，但若原 zip 含特殊字符/大小写混用，实体化节点名沿用 `splitSegments` 原样保留，可能与 `sanitizeFileName` 打包后的名字略有差异（不影响可读性）。
-4. **有代价**：历史数据里用户已移动过节点（fileTree 变了但 sourcePath 未变），实体化会把"旧 sourcePath 父链"包在"已变动的 fileTree"外 —— 展示与当前归档投影结构一致，不会"更错"，但用户需理解父链来自导入时的原始路径。
-5. **有代价**：133 个测试文件中归档视图相关断言需迁移；这是本改动的**主要工作量**，不是代码本身。
-6. **有代价**：SCHEMA_VERSION 建议从 4 升到 5（新增 `sourcePathMaterialized` 标记）；迁移在读取层完成，IDB 物理格式不变，回退只需清标记并可重建（数据无损）。
+**结论**：矛盾不在展示层，在「LocalMod 同时承担 *树容器* 与 *检测/勾选单元*」这一双重身份。必须拆开。
 
 ---
 
-## Part B · 全面问题清单 / 优化清单 / 测试策略
+## 2. 推荐方案
 
-### 6. 全面问题清单（用户需求7，按严重度）
+### 2.1 三方向评估
 
-| # | 严重度 | 问题 | 位置 | 本轮处理 |
-|---|---|---|---|---|
-| P-01 | **严重（根因）** | 归档视图 archivePath 与写入 nodeId 地址系统错位 → 移动后不显示 | `archiveTree.ts:179,590`; `useAppState.tsx:1301` | ✅ 本轮根治（路线1） |
-| P-02 | 严重 | 合成目录删除/移动跨模组展开，静默卷入未勾选真实内容 | `archiveTree.ts:522`; `archiveOpScope.ts:116` | ✅ 随归档视图下线消除 |
-| P-03 | 严重 | 整包 cut/移动到自身 mod 需两阶段提交，删源失败时目标已写、不可回滚 | `useAppState.tsx:1266,1412` | ⚠️ 保留并补测试；属既有取舍，本轮不改语义 |
-| P-04 | 中 | 归档视图合成层不可新建/编辑（`canEditHere=false`），用户困惑 | `FileManagerPage.tsx:420-429` | ✅ 随合成概念下线 |
-| P-05 | 中 | 归档视图下编辑/写入目标在合成层回退 `archiveRef`，易写错目录（v57 已在修） | `FileManagerPage.tsx:425-428` | ✅ 下线 |
-| P-06 | 中 | 多视图切换导致面包屑/勾选/导航 ref 错位，补丁堆积（v57/v60 多次修） | `FileManagerPage.tsx:324-343`; `workspaceReducer.ts:473` | ✅ 单视图后消失 |
-| P-07 | 中 | `fmMoveBatch` 混合整包源 + 节点源时，整包源 mod 随后 deleteMod，源树重复插入风险已靠 `wholeModIds` 守卫，边界复杂 | `useAppState.tsx:1471-1526` | ⚠️ 补测试，保留 |
-| P-08 | 低 | `parseRefKey` 对 `__archive__::@root` 特例（v58 问题11）在路线1后成为死逻辑 | `virtualFS.ts:45-50` | ✅ 清理 |
-| P-09 | 低 | `normalizeLocalMod` 对 sourcePath 无结构校验，脏字符串可能产生怪异归档段 | `normalizeLocalMod.ts:177-179` | ⚠️ 补防御性校验（P1） |
-| P-10 | 低 | 归档索引每次 mods 变化重建（useMemo 依赖 mods），大库有成本 | `FileManagerPage.tsx:318-321` | ✅ 下线后消除 |
-| P-11 | 低 | `fmCompress` 归档分支构造伪 mod（`__archive__:top`）逻辑与单真实树不一致 | `useAppState.tsx:1883-1922` | ✅ 下线 |
+| 方向 | 单份原样树 | 移动/删除所见即所写 | 逐模组检测/卡片/勾选 | 迁移风险 | 判定 |
+|---|---|---|---|---|---|
+| **A** 一包一 LocalMod，内嵌 N 个 manifest 元数据 | ✓（需压平挂载层） | ✓ | ✗ 需把 `checkingIds`/`selectedPackIds`/卡片全部改到子记录，等于重写检测域 | 中（要识别同包） | 不推荐：把风险从树挪到检测域 |
+| **B** 保留 N LocalMod + 整包展示视图 | 视图可像 | ✗ 投影与真实树两套地址，v61 已因「移动后不显示」废弃 | ✓ | 低 | **明确否决**，用户已定性 |
+| **C** 唯一真实树实体 + N 条 manifest 索引记录 | ✓ | ✓（操作直接落在这棵树上，零映射） | ✓ 全部保留在原 id 上 | 低（按路径归并，不需识别同包） | **推荐** |
 
-### 7. 优化清单（用户需求8，按收益/风险排序）
+### 2.2 推荐 C 的精确定义
 
-| # | 收益 | 风险 | 优化点 | 文件与做法 |
-|---|---|---|---|---|
-| O-01 | 高 | 低 | 单一真实树，删除归档索引重建与全部补丁层 | 下线 `archiveTree` 投影/合成逻辑、`archiveOpScope.ts`、`moveTargetTree` 归档分支；减少每次渲染 `buildArchiveIndex` |
-| O-02 | 高 | 低 | 移动/删除/复制语义统一为真实节点操作，取消二次确认弹窗 | `useAppState.tsx` 删 `resolveArchiveWriteTarget`/ensureDirs 分支（保留 `ensureTargetDirs` 供普通新建） |
-| O-03 | 中 | 低 | 实体化迁移与 v59 游标化加载合流，避免二次全库遍历 | `dbService.loadAllMods` + `hydrateLibrary` 内逐条 `materializeSourcePath`，一次 dispatch |
-| O-04 | 中 | 中 | 全局单根导航：面包屑/深度命中跳转改为真实路径 | `FileManagerPage.tsx` 的 `archiveHitToPath` 改为真实 nodeId 路径；`FMNavBar`/`Breadcrumb` 适配 |
-| O-05 | 低 | 低 | 搜索深度命中随实体化增强（父链可搜、可跳转） | 不改 `librarySearch.ts`，仅导航适配 |
-| O-06 | 低 | 低 | 清理死代码：`__archive__` 哨兵、`@root` 特例、归档根二次确认文案 | `virtualFS.ts`, `moveTargetTree.ts`, `FileManagerPage.tsx` |
+引入 **一个唯一真实树实体 `FsRoot`**（LocalMod 形态，固定 id、带 `role:'fs-root'`），它持有全库唯一一棵 `fileTree`，顶层就是 `前置/功能/美化`，与 zip 相对路径逐字一致；原 N 个 LocalMod **降级为纯索引记录**（`role:'mod'`、`fileTree: []`），只保留 manifest 元数据、检测状态、勾选 id，并用 `treeRootId` / `manifestNodeId` 指向 FsRoot 树中的节点。
 
-### 8. 测试策略（用户需求9：测试好再发布）
+- FM 虚拟根**直接列出 FsRoot 树顶层节点**（`前置/功能/美化`），不显示包名挂载层 → 所见即 `前置 → 模组 → 文件`。
+- 移动/删除/打包/编辑**全部只改 FsRoot 树**；索引记录的 nodeId 因移动不改 id 而天然保持有效，无需映射。
+- 检测/卡片/勾选仍以原 LocalMod.id 为单位，语义、文案、范围零变化 —— **无退化**。
+- 老数据迁移按 **zip 相对路径归并**，不再需要「同包识别」或 `addedAt` 时间窗猜测（详见 §5）。
 
-#### 8.1 测试分层
-1. **迁移测试**（纯函数）：`materializeSourcePath` 幂等性、老记录 sourcePath 缺失兜底、重复段保留、Blob 引用不变、nodeId 稳定、失败回退。
-2. **真实树移动/删除可见性测试**（核心）：构造 mods，调用 `fmMove`/`fmMoveBatch` 后，用新视图函数（遍历真实 fileTree）断言"目标目录下可见 / 源目录消失"，覆盖同 mod / 跨 mod / 整包 / 文件 / 合成层已取消。
-3. **搜索零回归测试**：对同一批 mods（实体化前 vs 后）断言 `matchesLibraryMod` 命中集合、`findDeepNodeHits` 原命中不丢、`parseIdListQuery`/`searchLibraryByIds` 结果一致；多关键词组合与 ID 列表用例覆盖。
-4. **打包语义测试**：实体化后 packSelected / fmCompress 产出的 zip 内路径 = 用户所见树路径，无双重前缀；老数据迁移后打包一致。
-5. **历史数据兼容测试**：`normalizeLocalMod` 对 v44 前无 sourcePath 记录、普通文件夹、散文件桶、脏数据的处理；老测试夹具零回归。
-6. **UI 集成测试**：单视图导航、面包屑、勾选（第五套）、移动选择器、删除确认、两个 Tab 不变、无设置页、toast 文案不变。
-
-#### 8.2 关键用例清单
-- TC1 归档根/合成目录下把文件夹移到另一真实目录 → 立即在目标目录可见。
-- TC2 跨 mod 移动文件 → 目标 mod 可见、源 mod 消失、Blob 字节不变。
-- TC3 重命名/删除后再移动 → ref 不失效、无"所选项目已失效"。
-- TC4 整包移动到另一 mod → 以真实目录包裹可见，源 mod 删除。
-- TC5 移动自身子树 → 被 SELF_SUBTREE 拒绝（真实路径判定，无存档歧义）。
-- TC6 老记录（无 sourcePath）迁移后父链兜底正确、搜索命中不丢。
-- TC7 多关键词 "前置 美化 2400" 命中集合与迁移前一致（只增不减）。
-- TC8 ID 列表搜索与 `Thumbs.db` 保留、系统垃圾过滤口径不变。
-- TC9 packSelected 产物路径 = 所见树（无 `sourcePath` 双重前缀）。
-- TC10 iOS 15.4 兼容：无 `<dialog>`/Popover/`:has()`；z-index 不变。
+关键取舍（必须写清）：
+- 多次导入的 zip 会**并入同一棵全局树**，同名路径按既有 `uniqueName` 规则加 `-2`（与把两个包解压进同一 Mods 目录等价）。这是唯一的可观察行为变化；用户场景是「一个大 zip」，不受影响。
+- 索引记录不再自带 `fileTree`；所有依赖 `mod.fileTree` 的写入口改走 `FsRoot`（清单见 §6），这是本次改造的真正工作量所在。
 
 ---
 
-## Part C · 文件清单与有序任务列表
+## 3. 数据结构设计
 
-### 9. 文件清单（相对 `src/`）
+```mermaid
+classDiagram
+    class FSTreeNode {
+        +string nodeId
+        +string name
+        +"dir|file" kind
+        +FSTreeNode[] children
+        +Blob data
+        +number size
+        +string mime
+    }
+    class LocalMod {
+        +string id
+        +string name
+        +"fs-root|mod" role
+        +FSTreeNode[] fileTree
+        +string treeRootId
+        +string manifestNodeId
+        +string importKey
+        +Manifest manifest
+        +number[] nexusModIds
+        +UpdateStatus updateStatus
+        +string groupPath
+        +string sourcePath
+        +boolean isPlainFolder
+        +number fileCount
+        +number totalSize
+    }
+    class FsRootRecord {
+        <<LocalMod role=fs-root>>
+        +固定 id = FS_ROOT_ID
+        +fileTree = 唯一真实树
+        +manifest = null
+        +不参与检测_勾选_卡片
+    }
+    class ModIndexRecord {
+        <<LocalMod role=mod>>
+        +fileTree = 空数组
+        +treeRootId 指向模组根
+        +manifestNodeId 指向 manifest
+        +保留全部检测与展示元数据
+    }
+    class NodeRef {
+        +string modId
+        +string nodeId
+    }
+    class VirtualNode {
+        +NodeRef ref
+        +string name
+        +boolean isMountPoint
+        +FSTreeNode source
+    }
+    class UnifiedTreeMeta {
+        +number schemaVersion
+        +"done|failed" status
+        +string startedAt
+        +number scanned
+        +number merged
+        +number failed
+        +string[] failedIds
+    }
+    class UnifiedTreeSnapshot {
+        +string takenAt
+        +number schemaVersion
+        +LocalMod[] mods
+    }
+    class UnifiedTreeMigration {
+        +ensureUnifiedTree() Promise~UnifiedTreeMeta~
+        +rollbackUnifiedTree() Promise~number~
+        +mergeByPath(root, trees) MergeReport
+        +restorePrefixForStripped(mod) FSTreeNode[]
+    }
+    class virtualFS {
+        +listVirtualChildren(path, mods) VirtualNode[]
+        +pathDisplayNames(path, mods) string[]
+        +isInSubtree(src, dst, mods) boolean
+    }
+    class zipService {
+        +parseModsZip(file, mode) ModParseOutcome
+        +packTreeToZip(mods, ...wysiwyg) Blob
+    }
+    class dbService {
+        +loadAllMods() LocalMod[]
+        +saveMods(mods) void
+        +rawGetAllMods() LocalMod[]
+    }
+    class updateService {
+        +detectAllUpdates(mods) void
+    }
+    class librarySearch {
+        +findDeepNodeHits(mods, q) DeepNodeHit[]
+        +searchLibrary(mods, state) LibraryHit[]
+    }
 
-**新增**
-- `src/utils/sourcePathMaterialize.ts`：实体化迁移纯函数（materializeSourcePath / 幂等判定 / 兜底）。
+    LocalMod <|-- FsRootRecord
+    LocalMod <|-- ModIndexRecord
+    LocalMod "1" *-- "0..*" FSTreeNode : fileTree（仅 FsRoot 非空）
+    FsRootRecord "1" <-- "0..*" ModIndexRecord : treeRootId / manifestNodeId 指向
+    FsRootRecord "1" <-- "0..*" NodeRef : modId 恒为 FS_ROOT_ID
+    VirtualNode "1" *-- "1" NodeRef
+    NodeRef "0..*" --> FSTreeNode : nodeId
+    UnifiedTreeMigration --> UnifiedTreeMeta : 写状态（最后）
+    UnifiedTreeMigration --> UnifiedTreeSnapshot : 写快照（最先）
+    UnifiedTreeMigration --> dbService : 单事务 put / rollback
+    UnifiedTreeMigration --> FsRootRecord : 归并产出
+    virtualFS --> FsRootRecord : 虚拟根直接列顶层节点
+    zipService --> FsRootRecord : 导入产出单一树
+    zipService --> ModIndexRecord : 逐 manifest 索引
+    updateService --> ModIndexRecord : 逐条检测（id 不变）
+    librarySearch --> FsRootRecord : 仅名字匹配
+```
 
-**修改**
-- `src/types/workspace.ts`：新增 `sourcePathMaterialized?: boolean`；`VirtualNode`/`NodeRef` 去 `__archive__` 语义（保留字段兼容）。
-- `src/utils/normalizeLocalMod.ts`：透传 `sourcePathMaterialized`，sourcePath 防御校验。
-- `src/services/dbService.ts`：`SCHEMA_VERSION` 4→5；`loadAllMods` 内接入实体化（或由 hydrate 层接入）。
-- `src/services/zipService.ts`：`buildLocalMod` 阶段实体化；`packTreeToZip` / `packSelected` 取消 pathResolver 双重前缀（以真实树为准）。
-- `src/hooks/useAppState.tsx`：删归档目标解析与 `ensureDirs` 分支；FM 操作统一真实节点；`fmCompress` 删归档分支；hydrate 迁移接入。
-- `src/utils/virtualFS.ts`：删 `isInSubtree` 合成分支、`@root` 特例；导航改真实路径。
-- `src/components/workspace/FileManagerPage.tsx`：删归档视图分支、archiveIndex、可见层白名单/勾选自愈；单一真实树渲染；`archiveHitToPath` 改真实路径。
-- `src/components/workspace/FMNavBar.tsx` / `Breadcrumb.tsx` / `FMNodeRow.tsx` / `MoveTargetTree.tsx`：去合成/归档文案与二次确认，适配真实树。
-- `src/utils/moveTargetTree.ts`：删归档游标分支，仅保留挂载点/真实目录。
-- `src/utils/librarySort.ts`：去合成节点排序装饰归档分支（保留真实节点排序）。
+### 字段契约（新增，全部可选，老记录零迁移即可读）
 
-**删除 / 退役**
-- `src/utils/archiveTree.ts`（若保留仅留 `deriveSourcePath` / `collectArchiveFiles` 供迁移与兼容，其余下线）
-- `src/utils/archiveOpScope.ts`（随合成概念下线）
+| 字段 | 归属 | 语义 |
+|---|---|---|
+| `role?: 'fs-root' \| 'mod'` | LocalMod | 缺省视作 `'mod'`（`normalizeLocalMod` 保守透传）。`fs-root` 是唯一树持有者 |
+| `treeRootId?: string \| null` | 索引记录 | 该模组根目录在 FsRoot 树中的 nodeId；打包/删除/路径展示的根 |
+| `manifestNodeId?: string \| null` | 索引记录 | manifest.json 文件节点 nodeId；改写 manifest 的唯一寻址依据 |
+| `importKey?: string` | 两类 | 同一次导入共享的批次 UUID（仅审计/未来按包回退，不参与分组） |
+| `FS_ROOT_ID` | config 常量 | 固定 UUID，避免与用户 id 冲突 |
 
-**测试（新增/修改）**
-- 新增 `tests/v61-materialize.test.ts`、`tests/v61-filza-visibility.test.tsx`、`tests/v61-search-zero-regression.test.ts`、`tests/v61-pack-wysiwyg.test.ts`
-- 修改 `tests/v51-archive-tree.test.ts`、`tests/v58-archive-mutation.test.ts`、`tests/v59-*.test.*`、`tests/v60-archive-op-scope.test.ts`（随归档下线迁移/退役）
-
-### 10. 有序任务列表（依赖优先，≤5 任务，每任务≥3 文件）
-
-#### T01 · 数据模型与迁移基础设施　【P0】【依赖：无】
-- 源文件：`src/types/workspace.ts`、`src/utils/sourcePathMaterialize.ts`(新)、`src/utils/normalizeLocalMod.ts`、`src/services/dbService.ts`
-- 交付：实体化纯函数 + 幂等标记 + SCHEMA_VERSION 5 + 读取层迁移接入；搜索四函数不动。
-
-#### T02 · 导入与打包对齐　【P0】【依赖：T01】
-- 源文件：`src/services/zipService.ts`、`src/utils/fsTree.ts`、`src/utils/librarySort.ts`
-- 交付：新导入实体化；打包取消 sourcePath 双重前缀、以真实树所见即所得；过滤口径不变。
-
-#### T03 · 操作层去哨兵　【P0】【依赖：T01】
-- 源文件：`src/hooks/useAppState.tsx`、`src/utils/virtualFS.ts`、`src/utils/moveTargetTree.ts`、`src/utils/fmDeleteTargets.ts`(退役归档分支)
-- 交付：FM 移动/删除/复制/压缩统一真实节点、移动后可见；归档目标解析与跨模组展开下线；`archiveOpScope.ts` 退役。
-
-#### T04 · 视图层单一真实树　【P0】【依赖：T01, T03】
-- 源文件：`src/components/workspace/FileManagerPage.tsx`、`FMNavBar.tsx`、`Breadcrumb.tsx`、`FMNodeRow.tsx`、`MoveTargetTree.tsx`
-- 交付：单一真实树视图、面包屑/深度跳转改真实路径、去二次确认与合成文案、五套勾选兼容、两个 Tab/无设置页不变。
-
-#### T05 · 测试与回归　【P0】【依赖：T01-T04】
-- 源文件：`tests/v61-materialize.test.ts`、`tests/v61-filza-visibility.test.tsx`、`tests/v61-search-zero-regression.test.ts`、`tests/v61-pack-wysiwyg.test.ts` + 修改归档相关旧测试
-- 交付：§8 全部用例通过；`npm run test` 全绿；`npm run build` 通过；发布前人工在 iOS 15.4 真机验证移动可见性。
-
-### 11. 共享约定与硬约束（跨文件、不可破坏）
-- 所有 FM 操作只接受真实 `NodeRef`（`modId::nodeId`）；`nodeId===null` 仅表示整包挂载点。
-- `sourcePath` 保留为元数据但**不得**再作为任何视图/写入的地址来源。
-- 实体化节点必须保留原子节点 `nodeId` 与 `data` Blob 引用；迁移只动结构、不碰字节。
-- 搜索四函数代码零改动；口径零回归、命中只增不减。
-- 过滤只排 `__MACOSX`/`._*`/`.DS_Store`，保留 `Thumbs.db`。
-- 五套勾选隔离不变；toast 文案、检测范围、z-index、两个 Tab、无设置页全部不动。
-- iOS 15.4 禁用 `<dialog>`/Popover/`:has()`；零新增运行时依赖；数据完整性优先（事务失败零 dispatch）。
-- SCHEMA_VERSION 5，迁移在读取层、物理格式不变、可回退。
-
-### 12. 待明确事项（需主理人拍板）
-1. **确认接受"跨模组同名父目录不再合并"**（用户说不懂合成目录只要 Filza → 据此推断可接受；若用户其实依赖"前置/"聚合视图，需重新权衡）。
-2. **确认搜索"命中只增不减"可接受**（父链节点会新增命中；若要求绝对数量一致需加豁免标记，不推荐）。
-3. **确认打包语义改为"所见即所得"**（取消 sourcePath 前缀叠加）符合用户"与正常文件管理器一样"的预期。
-4. **确认 SCHEMA_VERSION 升 5**（读取层迁移）可接受。
-5. **真机回归范围**：是否需在 iOS 15.4 真机验证移动可见性后再发布（建议必测）。
+`isRealMod()` 增加 `role !== 'fs-root'` 守卫；其余检测/去重/勾选统计口径不变。
 
 ---
 
-## 附：类图与时序图
-见 `docs/class-diagram.mermaid` 与 `docs/sequence-diagram.mermaid`（本次整改后的目标模型）。
+## 4. 关键机制落地规则
+
+### 4.1 展示：虚拟根如何出现 `前置 → 模组 → 文件`
+
+1. `listVirtualChildren([])` 不再 `mods.map(toMountNode)`，而是取 `FsRoot.fileTree` 顶层节点，逐个转成 `VirtualNode`：`ref={modId: FS_ROOT_ID, nodeId: node.nodeId}`、`isMountPoint=false`、名字取真实节点名。**根层不再有挂载点/包名一层**。
+2. 下钻路径 `FMPath` 首段即真实分类节点 ref，其后逐段真实 nodeId；`listVirtualChildren` 走通用 `findNode` 下钻，删除「首段挂载点不消耗层级」的特例（保留对历史 `nodeId:null` 会话路径的兼容兜底：等同 FsRoot 根层）。
+3. `pathDisplayNames` 不再注入 `mountPointName`，面包屑最左保留 `全部文件` 占位，其后逐级为真实节点名 → `全部文件 / 前置 / CheckCompatibility`。
+4. `hitToPath`（搜索跳转）按 FsRoot 树名逐段定位，不再合成挂载段；`moveTargetTree` 的根节点列表与 FM 根列表同源。
+5. 校验目标：一个含 `前置/CheckCompatibility/manifest.json` 与 `前置/其他模组/…` 的 zip 导入后，FM 根 = [`前置`,`功能`,`美化`]，进 `前置` = [`CheckCompatibility`,`其他模组`]，进模组 = [`manifest.json`,…]。**逐字、单份、不丢层、无重复模组名**。
+
+### 4.2 移动 / 删除 / 打包：所见即所写
+
+- `fmMove` / `fmMoveBatch`：source/target 一律是 FsRoot 树上的真实 `NodeRef`，沿用现有 `deleteNode + insertNode + 单事务 saveMods`；**目标 nodeId 就是用户点进去的目录节点**，重渲染后必然可见。跨「模组」移动在本模型下就是同树移动，无需逐模组映射。
+- 整包 ref（`nodeId:null`）：仅作为历史剪贴板/会话兼容；语义收敛为「FsRoot 整棵树」，禁止移入自身子树；新 UI 不再产生该 ref。
+- `fmDeleteSelected`：在 FsRoot 树上删除节点子树；若被删子树包含某索引记录的 `treeRootId` 或 `manifestNodeId`，**同一事务**删除对应索引记录（保持「移除模组」既有语义）；否则只删文件。
+- 勾选/限制：仍严格限定「当前可见层」，导航换层清勾选、失效勾选自愈 —— 零改动。
+- 打包：`packTreeToZip(..., wysiwyg=true)` 不变，改为喂 FsRoot 子树（库卡片打包按 `treeRootId` 取子树；FM 压缩按可见节点取子树）；zip 内路径就是树上所见路径，不加任何前缀。
+- 统计同步：一次树变更提交后，用 `syncIndexStats(fsRoot, mods)` 按 `treeRootId` 重算受影响索引记录的 `fileCount`/`totalSize`；与树写入同一事务。
+- manifest / 文本编辑（`LocalModCard:92`、`writeManifest`、`writeTextFile`）：改为按 `manifestNodeId` / 原 nodeId 在 FsRoot 树中定位，写回 FsRoot 并同步索引记录的 manifest 字段；不再 `findManifestPath(mod.fileTree)`。
+
+### 4.3 检测更新与模组卡片：无退化
+
+- `detectAllUpdates` 仍遍历 `isRealMod` 记录；FsRoot 被排除，**N 条索引记录逐条检测**，原 id、`nexusModIds`、`lastCheckedAt`、`degraded` 文案、缓存 TTL、降级分支一字不改。
+- `LocalModCard` 仍按索引记录渲染：名称、作者、版本、N 网 id、勾选、翻译、检测 chip 全部不变；仅「编辑 manifest」入口改走 `manifestNodeId`。
+- 唯一差异：卡片显示的目录路径由 `treeRootId` 在 FsRoot 树上现算（等价 `groupPath/rootFolder`），移动后自动跟随，不会出现「路径写死、移动后失真」。
+- 退化评估：**无退化**。方向 A 才会退化为整包级检测或需重写检测域；C 保留逐模组粒度。
+
+### 4.4 搜索：保持「仅名字匹配」
+
+- `findDeepNodeHits` 改为遍历 **FsRoot 唯一树**，判定仍是 `node.name.toLowerCase().includes(query)`（`v63` 用户已授权的收紧口径**逐字保留**），`path` 字段仅用于跳转、不参与判定；不再因祖先 `前置/` 让所有后代误命中。
+- `parseIdListQuery` / `searchLibraryByIds` 语义不变。
+- `searchLibrary` 的元数据字段匹配不变；`collectFileTreeStrings` 的**路径串**不再纳入（索引记录 `fileTree=[]` 自然为空），需要文件/文件夹名命中卡片时改用共享的 `collectNodeNames(fsRoot.fileTree)`（**只收 name、不收 path**），与深度搜索同源，避免重新引入前缀噪声。
+- 多关键词：查询仍按 trim + lowercase 子串语义逐词判定，不引入新打分/排序。
+
+---
+
+## 5. 老数据迁移（最高风险，可执行收敛规则）
+
+### 5.1 核心简化：按路径归并，不识别同包
+
+用户问「可否按 groupPath/sourcePath 把同包模组重建为一棵树、如何识别同包」。**答案：不需要识别同包。** 每条老记录贡献自己的「zip 完整相对路径树」，把所有记录按路径合并进同一棵 FsRoot 树，分类层自然重建。`sourcePath`/`groupPath` 只用于**补全 v60 被 strip 掉的前缀**，不用于分组决策 —— 因此不存在 `addedAt` 时间窗猜测、不存在误合并两个 zip 的风险，也没有「zip 名未持久化」的障碍（已核实：现有 LocalMod **没有**任何 zip 名字段）。
+
+### 5.2 三种历史形态与判定（签名驱动，不靠版本号）
+
+| 形态 | 签名 | 处理 |
+|---|---|---|
+| v63 完整路径树 | `fileTree` 顶层链包含 `sourcePath` 分段，无 `::mat::`、无整链重复 | 按现有路径直接归并 |
+| v61/v62 父链实体化 | `hasRedundantMatChain(mod)` 为真（schema6 的 `ensureTreeConvergence` 已先跑） | 先复用 `convergeSourcePath` 剥离工具层冗余，再归并；用户真实分类目录不动 |
+| v60 strip 树 | 顶层链**不含** `sourcePath` 分段（树顶是文件或模组内目录） | 用 `splitSourceSegments(sourcePath ?? groupPath+'/'+rootFolder)` 构造新目录层包在树外，再归并；原节点 nodeId 与 Blob 引用原样保留 |
+
+### 5.3 迁移步骤（顺序不可换）
+
+1. 入口 `ensureUnifiedTree()`，schemaVersion 7；若 meta `status==='done'` 且版本一致 → 直接返回（幂等）。
+2. 先执行既有 `ensureTreeConvergence()`（schema6，失败吞掉照常读），保证 mat 冗余已剥离。
+3. `rawGetAllMods()`（原生结构化克隆，Blob 不 JSON 化）。
+4. **写前快照**：键 `unifiedTreeSnapshot`；同 schema 快照已存在则**绝不覆盖**（中途失败重试时以最初快照为唯一回退依据）；写失败即中止、零写入。
+5. 逐条转换（单条失败不阻断整库）：
+   - 形态判定 → 得到带完整相对路径的树；
+   - `mergeByPath` 归并：目录按名字合并子节点；**文件遇到同路径不覆盖**，走 `uniqueName` 加 `-2/-3`，并在报告中记录；nodeId 与 Blob **按引用**保留；
+   - 以 `sourcePath`（或兜底 `groupPath/rootFolder`）定位模组根目录 → `treeRootId`；在其下按 basename `manifest.json` 定位文件节点 → `manifestNodeId`（找不到置 null 并标记，记录保留不丢）；
+   - 产出索引记录 `{...raw, role:'mod', fileTree:[], treeRootId, manifestNodeId, importKey}`；**note/originalName/updateStatus/lastCheckedAt 等一切用户数据原样透传**。
+6. **全局守恒校验**：输入所有 Blob 引用必须在归并树中原样出现（按引用身份集合相等）；任一不符 → 整批不写、状态 failed、下次重试。
+7. 单事务写入：FsRoot（若无则新建）+ 全部成功转换的索引记录；**失败记录保持磁盘原样**，不 overwrite、不 delete。
+8. 最后写 meta `unifiedTree`（含 `failedIds`）；`failed>0` 状态为 failed，下次启动仅重试失败 id。
+
+### 5.4 回退 / 幂等 / 零丢失保证
+
+- `rollbackUnifiedTree()`：从快照把记录原样 `put` 回 mods，清除 `unifiedTree` 状态；**只覆盖快照中出现的 id**，不 clear、不删除快照外数据；回退顺序为「先回退 schema7，再按需回退 schema6」。
+- 幂等三重：meta done 标记、记录 `role` 标记、归并函数对已归并路径的重写是无副作用的（同 nodeId 不新增）。
+- 失败单条保留原记录可重试；`normalizeLocalMod` 对新增字段保守透传，回退后旧版本读取零异常。
+- **不做** clear/delete/overwrite 未变更记录；任何一步抛错都停在写库之前或停在快照可回退状态。
+
+---
+
+## 6. 影响面
+
+### 6.1 需改动文件（相对路径）
+
+| 层 | 文件 | 改动 |
+|---|---|---|
+| 契约 | `src/types/workspace.ts` | 新增 `role` / `treeRootId` / `manifestNodeId` / `importKey` / `UnifiedTreeMeta` / `UnifiedTreeSnapshot`；`isRealMod` 排除 fs-root |
+| 配置 | `src/config/index.ts` | `schemaVersion 6→7`；新增 `unifiedTreeMetaKey` / `unifiedTreeSnapshotMetaKey` / `fsRootId` |
+| 归一化 | `src/utils/normalizeLocalMod.ts` | 透传新字段（缺省 `'mod'`） |
+| 导入 | `src/services/zipService.ts` | `parseModsZip` 产出 1 FsRoot + N 索引记录；`buildModFromLocation` 改产索引；保留 skip/budget/进度/文案/分组口径；`packTreeToZip` 入参适配 |
+| 归档 | `src/utils/zipEntryClassifier.ts` | `buildPlainFolderMod` 产索引记录 + FsRoot 路径归并 |
+| 迁移 | `src/services/dbService.ts`、`src/utils/unifiedTreeMigration.ts`（新）、`src/utils/sourcePathMaterialize.ts`（复用） | 快照/归并/守恒/单事务/回退/幂等 |
+| 视图 | `src/utils/virtualFS.ts`、`src/utils/moveTargetTree.ts`、`src/components/workspace/FileManagerPage.tsx` | 虚拟根列真实顶层节点、路径无挂载层、`hitToPath` 适配 |
+| 操作 | `src/hooks/useAppState.tsx`、`src/utils/fmDeleteTargets.ts` | FM 操作落 FsRoot；索引记录同步；`writeManifest`/`writeTextFile`/`packSelected` 改寻址 |
+| 卡片 | `src/components/workspace/LocalModCard.tsx` | manifest 编辑走 `manifestNodeId` |
+| 检测 | `src/services/updateService.ts` | 仅加 fs-root 排除守卫（经 `isRealMod` 已覆盖则零改动） |
+| 搜索 | `src/utils/librarySearch.ts` | 深度命中遍历 FsRoot、仅 name；`collectNodeNames` 共享 |
+| 文档 | `docs/system_design.md`、`docs/class-diagram.mermaid`、`docs/sequence-diagram.mermaid` | 本设计 |
+
+### 6.2 测试更新
+
+- 新增：`unifiedTreeMigration.test.ts`（三形态判定、按路径归并、Blob 守恒、同路径 -2、幂等、失败保留、快照回退）。
+- 改写断言（原「N 个模组各自完整树」改为「1 FsRoot 完整树 + N 索引」）：`tests/qa-v62-import-probe.test.ts`、`tests/v61-materialize.test.ts`、`tests/qa-v62-convergence-probe.test.ts`、`tests/qa-yan-round2-independent.test.ts`、`tests/v57-import-e2e.test.tsx`。
+- 视图/操作：`tests/virtualFS.test.ts`、`tests/v61-filza-visibility.test.tsx`、`tests/v61-qa-dom-visibility.test.tsx`、`tests/v50-fm-mount-ops.test.tsx`、`tests/v59-move-contract.test.ts`、`tests/v59-move-tree.test.tsx`。
+- 搜索/打包/检测：`tests/v61-search-zero-regression.test.ts`、`tests/qa-v62-search-probe.test.ts`、`tests/v61-pack-wysiwyg.test.ts`、`tests/v23-update-speed.test.ts`、`tests/v37-status-chip.test.tsx`。
+- 不回归：ID 搜索、勾选语义、降级文案、过滤集合（`__MACOSX`/`._*`/`.DS_Store` 过滤，`Thumbs.db` 保留）相关断言原样保留。
+
+### 6.3 schema 演进
+
+- `APP_CONFIG.db.schemaVersion`: 6 → 7；**物理 IDB version 保持 1**（stores 不变）。
+- 保留 schema5/6 的 meta 键不动，形成可链式的回退路径；新增 `unifiedTree` / `unifiedTreeSnapshot` 两键。
+- 新增字段全部可选，旧版本代码读到新记录仍可正常工作（向后兼容）。
+
+---
+
+## 7. 任务分解（按依赖顺序，5 个任务）
+
+```mermaid
+graph TD
+    T01[T01 数据契约与配置地基] --> T02[T02 导入链路改产单一树]
+    T01 --> T03[T03 老数据收敛迁移与回退]
+    T03 --> T04[T04 FM 展示与操作层适配]
+    T02 --> T05[T05 卡片/检测/搜索/打包收口与回归]
+    T04 --> T05
+```
+
+### T01 数据契约与配置地基
+- **源文件**：`src/types/workspace.ts`、`src/config/index.ts`、`src/utils/normalizeLocalMod.ts`
+- **依赖**：无　**优先级**：P0
+- 定义 `role`/`treeRootId`/`manifestNodeId`/`importKey`、两个 meta 类型、`FS_ROOT_ID`；schemaVersion 7 + meta keys；`isRealMod` 排除 fs-root；normalize 透传新字段。
+
+### T02 导入链路改产单一树
+- **源文件**：`src/services/zipService.ts`、`src/utils/zipEntryClassifier.ts`、`tests/qa-v62-import-probe.test.ts`
+- **依赖**：T01　**优先级**：P0
+- `parseModsZip` 一次导入产出 1 FsRoot（完整相对树）+ N 索引记录；普通文件夹/散文件桶同样归入 FsRoot；skip/budget/进度/分组/重复报告文案不变；新增「根层逐字等于分类层」断言。
+
+### T03 老数据收敛迁移与回退
+- **源文件**：`src/utils/unifiedTreeMigration.ts`（新）、`src/services/dbService.ts`、`src/utils/sourcePathMaterialize.ts`、`tests/unifiedTreeMigration.test.ts`（新）
+- **依赖**：T01（可与 T02 并行）　**优先级**：P0
+- 按 §5 实现：形态签名 → 补前缀 → 按路径归并 → Blob 守恒 → 快照 → 单事务 → meta 状态 → 回退 → 幂等；失败单条保留。
+
+### T04 FM 展示与操作层适配
+- **源文件**：`src/utils/virtualFS.ts`、`src/utils/moveTargetTree.ts`、`src/components/workspace/FileManagerPage.tsx`、`src/hooks/useAppState.tsx`（FM 操作段）、`src/utils/fmDeleteTargets.ts`
+- **依赖**：T03　**优先级**：P0
+- 虚拟根直接列 FsRoot 顶层节点；`hitToPath`/面包屑/移动目标树适配；移动/删除/压缩落 FsRoot 并同步索引统计；勾选作用域零改。
+
+### T05 卡片/检测/搜索/打包收口与回归
+- **源文件**：`src/components/workspace/LocalModCard.tsx`、`src/hooks/useAppState.tsx`（写入/打包段）、`src/utils/librarySearch.ts`、`src/services/updateService.ts`、§6.2 测试清单
+- **依赖**：T02、T04　**优先级**：P0
+- manifest 编辑改 `manifestNodeId`；`packSelected` 按 `treeRootId`；深度搜索遍历 FsRoot 且仅 name；检测域排除 fs-root；全量回归。
+
+---
+
+## 8. 风险与待确认
+
+| 项 | 说明 | 不拍板的后果 |
+|---|---|---|
+| 多次导入合并进同一棵全局树 | 本设计默认合并，同名路径 `-2`（等价解压到同一 Mods 目录）。若用户要求「每次导入独立成盘、FM 根多一层包名」则需回退到方向 A 的挂载语义 | 维持默认即可，无阻塞；若事后改主意需再做一次迁移 |
+| 索引记录 `fileTree` 置空 | 所有依赖它的写入口已在 §6.1 列全，必须逐项改；漏改会静默失败 | 工程师需按清单核对，不可只改展示层 |
+| 迁移失败态 | 失败记录原样保留并写 `failedIds`；UI 应提示「可重试」，不谎报成功 | 若忽略 failedIds，用户老数据看似迁移完成但树不完整 |
+| 打包目标 | 库卡片打包取 `treeRootId` 子树（顶层为模组文件夹），FM 压缩取可见节点子树；两者均不加前缀 | 若混用会重新出现多余父层，违反所见即所得 |
+
+**无需用户拍板**的部分：分类树形态、逐模组检测粒度、搜索收紧口径、迁移快照/回退策略 —— 均按已拍板铁律与 v63 既有授权执行。

@@ -13,9 +13,10 @@
  * 不传时保持旧签名口径零变化，兼容既有纯函数单测。
  * 纯函数：不改入参、不读 Blob 字节、不碰任何勾选状态。
  */
+import { FS_ROOT_ID } from '../config';
 import type { LocalMod, NodeRef } from '../types/workspace';
 import { findNode } from './fsTree';
-import { parseRefKey } from './virtualFS';
+import { getFsRoot, parseRefKey } from './virtualFS';
 
 /** 【v61/T03】历史归档哨兵仅用于识别失效勾选，不再参与任何展开/写入。 */
 const LEGACY_ARCHIVE_MOD_ID = '__archive__';
@@ -61,6 +62,8 @@ export function classifyDeleteTargets(
       byId.set(mod.id, mod);
     }
   }
+  // 【v64/T04】索引记录 fileTree 恒空：真实节点一律在唯一 FsRoot 树里按 nodeId 校验。
+  const fsRoot = getFsRoot(safeMods);
 
   /** 记录成功删除的原始勾选 key（去重保序），供 Q7 精确清勾选。 */
   const pushClearedKey = (key: string): void => {
@@ -76,8 +79,12 @@ export function classifyDeleteTargets(
     if (ref.nodeId === null || typeof ref.nodeId !== 'string') {
       return false;
     }
-    const mod = byId.get(ref.modId);
-    if (!mod || !findNode(Array.isArray(mod.fileTree) ? mod.fileTree : [], ref.nodeId)) {
+    const legacyTree = Array.isArray(byId.get(ref.modId)?.fileTree) ? byId.get(ref.modId)!.fileTree : [];
+    const rootTree = fsRoot ? (Array.isArray(fsRoot.fileTree) ? fsRoot.fileTree : []) : [];
+    if (!byId.has(ref.modId)) {
+      return false;
+    }
+    if (!findNode(rootTree, ref.nodeId) && !findNode(legacyTree, ref.nodeId)) {
       return false;
     }
     const dedupeKey = `${ref.modId}::${ref.nodeId}`;
@@ -110,6 +117,12 @@ export function classifyDeleteTargets(
       continue;
     }
     if (ref.nodeId === null) {
+      // 【v64/T04】FsRoot 是唯一真实树容器，绝不能作为"整包"被删掉。
+      if (ref.modId === FS_ROOT_ID || byId.get(ref.modId)?.role === 'fs-root') {
+        skipped += 1;
+        skippedDetails.push('唯一文件树容器不可整体删除');
+        continue;
+      }
       if (byId.has(ref.modId)) {
         if (!wholeSeen.has(ref.modId)) {
           wholeSeen.add(ref.modId);

@@ -1,9 +1,9 @@
 classDiagram
-    %% ===== 数据模型（目标：单真实树 + sourcePath 实体化） =====
+    %% ===== 目标模型：单一真实树实体 + 逐 manifest 索引记录 =====
     class FSTreeNode {
         +string nodeId
         +string name
-        +"dir | file" kind
+        +"dir|file" kind
         +FSTreeNode[] children
         +Blob data
         +number size
@@ -13,17 +13,35 @@ classDiagram
     class LocalMod {
         +string id
         +string name
-        +string rootFolder
-        +string groupPath
-        +string sourcePath
-        +boolean sourcePathMaterialized
-        +boolean isPlainFolder
-        +string displayName
+        +"fs-root|mod" role
         +FSTreeNode[] fileTree
-        +number fileCount
-        +number totalSize
+        +string treeRootId
+        +string manifestNodeId
+        +string importKey
         +Manifest manifest
         +number[] nexusModIds
+        +UpdateStatus updateStatus
+        +string groupPath
+        +string sourcePath
+        +boolean isPlainFolder
+        +number fileCount
+        +number totalSize
+    }
+
+    class FsRootRecord {
+        <<LocalMod role=fs-root>>
+        +固定 id = FS_ROOT_ID
+        +fileTree = 唯一真实树
+        +manifest = null
+        +不参与检测_勾选_卡片
+    }
+
+    class ModIndexRecord {
+        <<LocalMod role=mod>>
+        +fileTree 恒为空
+        +treeRootId 指向模组根
+        +manifestNodeId 指向 manifest
+        +保留全部检测与展示元数据
     }
 
     class NodeRef {
@@ -31,115 +49,75 @@ classDiagram
         +string nodeId
     }
 
-    class FMClipboardItem {
-        +string modId
-        +string nodeId
+    class VirtualNode {
+        +NodeRef ref
+        +string name
+        +boolean isMountPoint
+        +FSTreeNode source
     }
 
-    class FMNavState {
-        +NodeRef[] path
-        +NodeRef[] returnPath
-        +number scrollY
+    class UnifiedTreeMeta {
+        +number schemaVersion
+        +"done|failed" status
+        +string startedAt
+        +number scanned
+        +number merged
+        +number failed
+        +string[] failedIds
     }
 
-    class DeleteClassification {
-        +NodeRef[] nodeRefs
-        +string[] wholeModIds
-        +string[] clearedKeys
+    class UnifiedTreeSnapshot {
+        +string takenAt
+        +number schemaVersion
+        +LocalMod[] mods
     }
 
-    %% ===== 服务 / 纯函数层 =====
-    class SourcePathMaterialize {
-        <<new util>>
-        +materializeSourcePath(mod: LocalMod) LocalMod
-        +isMaterialized(mod: LocalMod) boolean
-        +wrapSegments(segments: string[], inner: FSTreeNode[]) FSTreeNode[]
+    class UnifiedTreeMigration {
+        +ensureUnifiedTree() Promise~UnifiedTreeMeta~
+        +rollbackUnifiedTree() Promise~number~
+        +mergeByPath(root, trees) MergeReport
+        +restorePrefixForStripped(mod) FSTreeNode[]
     }
 
-    class FsTree {
-        <<util>>
-        +findNode(tree, nodeId) FSTreeNode
-        +deleteNode(tree, nodeId) FSTreeNode[]
-        +insertNode(tree, parentId, node) FSTreeNode[]
-        +cloneSubtree(node) FSTreeNode
-        +buildTreeFromPaths(items) FSTreeNode[]
-        +computeStats(tree) TreeStats
-    }
-
-    class VirtualFS {
-        <<util>>
+    class virtualFS {
         +listVirtualChildren(path, mods) VirtualNode[]
-        +resolveRef(ref, mods) FSTreeNode
-        +isInSubtree(source, target, mods) boolean
-        +uniqueName(siblings, desired) string
-        +refToKey(ref) string
-        +parseRefKey(key) NodeRef
+        +pathDisplayNames(path, mods) string[]
+        +isInSubtree(src, dst, mods) boolean
     }
 
-    class LibrarySearch {
-        <<util · 零改动>>
-        +matchesLibraryMod(mod, q) boolean
-        +findDeepNodeHits(mods, q) DeepNodeHit[]
-        +parseIdListQuery(q) number[]
-        +searchLibraryByIds(mods, ids) LibraryHit[]
-        +collectFileTreeStrings(nodes) string[]
+    class zipService {
+        +parseModsZip(file, mode) ModParseOutcome
+        +packTreeToZip(mods, wysiwyg) Blob
     }
 
-    class ZipService {
-        <<service>>
-        +buildLocalMod(location, items, source) LocalMod
-        +packTreeToZip(mods, cb, wrap, flags) Blob
-        +parseModsZip(file, mode, cb) ModParseOutcome
-    }
-
-    class DbService {
-        <<service>>
-        +SCHEMA_VERSION: int = 5
+    class dbService {
         +loadAllMods() LocalMod[]
         +saveMods(mods) void
-        +saveMeta(key, value) void
+        +rawGetAllMods() LocalMod[]
     }
 
-    class AppActions {
-        <<interface>>
-        +fmMove(source, target) FMOpResult
-        +fmMoveBatch(sources, target) FMMoveBatchResult
-        +fmPaste(target) FMOpResult
-        +fmDeleteSelected(targets) FMOpResult
-        +fmCompress(refs) void
-        +hydrateLibrary() void
+    class updateService {
+        +detectAllUpdates(mods) void
     }
 
-    class FileManagerPage {
-        <<component>>
-        -FMNavState nav
-        -VirtualNode[] children
-        +renderSingleTrueTree() void
-        +onMovePicked(target) void
-        +handleDeleteSelected() void
+    class librarySearch {
+        +findDeepNodeHits(mods, q) DeepNodeHit[]
+        +searchLibrary(mods, state) LibraryHit[]
     }
 
-    %% ===== 关系 =====
-    LocalMod "1" *-- "0..*" FSTreeNode : fileTree
-    FSTreeNode "1" *-- "0..*" FSTreeNode : children
-    NodeRef <.. FSTreeNode : 由 modId+nodeId 定位
-    FMClipboardItem <.. NodeRef : 结构一致
-    FMNavState "1" o-- "0..*" NodeRef : path
-
-    SourcePathMaterialize ..> LocalMod : 实体化迁移
-    SourcePathMaterialize ..> FSTreeNode : 包父链
-    FsTree ..> FSTreeNode : 增删改查
-    VirtualFS ..> FSTreeNode : 视图遍历
-    VirtualFS ..> NodeRef : 编解码
-    LibrarySearch ..> FSTreeNode : 节点名/路径匹配
-    ZipService ..> LocalMod : 导入构建
-    ZipService ..> FsTree : buildTreeFromPaths
-    DbService ..> LocalMod : 持久化
-    DbService ..> SourcePathMaterialize : 读取层迁移
-
-    AppActions ..> FsTree : FM 操作
-    AppActions ..> DbService : 落库
-    AppActions ..> DeleteClassification : 删除目标
-    FileManagerPage ..> AppActions : 调用
-    FileManagerPage ..> VirtualFS : 列表
-    FileManagerPage ..> LibrarySearch : 深度命中
+    LocalMod <|-- FsRootRecord
+    LocalMod <|-- ModIndexRecord
+    LocalMod "1" *-- "0..*" FSTreeNode : fileTree（仅 FsRoot 非空）
+    FsRootRecord "1" <-- "0..*" ModIndexRecord : treeRootId / manifestNodeId 指向
+    FsRootRecord "1" <-- "0..*" NodeRef : modId 恒为 FS_ROOT_ID
+    VirtualNode "1" *-- "1" NodeRef
+    NodeRef "0..*" --> FSTreeNode : nodeId
+    UnifiedTreeMigration --> UnifiedTreeMeta : 写状态（最后）
+    UnifiedTreeMigration --> UnifiedTreeSnapshot : 写快照（最先）
+    UnifiedTreeMigration --> dbService : 单事务 put / rollback
+    UnifiedTreeMigration --> FsRootRecord : 归并产出
+    virtualFS --> FsRootRecord : 虚拟根直接列顶层节点
+    zipService --> FsRootRecord : 导入产出单一树
+    zipService --> ModIndexRecord : 逐 manifest 索引
+    updateService --> ModIndexRecord : 逐条检测（id 不变）
+    librarySearch --> FsRootRecord : 仅名字匹配

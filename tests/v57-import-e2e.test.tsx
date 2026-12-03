@@ -153,33 +153,35 @@ describe('v61/BugFix · 端到端：导入后文件列表可见（单一真实�
     'Mods/MyMod/content/a.txt': 'A',
   };
 
-  it('空库导入带分类目录的 zip：提示完成，fileTree 就是 zip 原始层级（按完整相对路径建树）', async () => {
+  it('空库导入带分类目录的 zip：1 FsRoot + 1 索引，FM 根层直接是 zip 真实顶层', async () => {
     await mount([]);
     await importZip(await zipFile(MYMOD_ZIP));
-    expect(captured.state!.localMods).toHaveLength(1);
+    expect(captured.state!.localMods).toHaveLength(2);
     expect(captured.state!.uploadProgress?.phase).toBe('done');
-    const mod = captured.state!.localMods[0];
-    expect(mod.sourcePath).toBe('Mods/MyMod/');
-    expect(mod.sourcePathMaterialized).toBe(true);
-    // 【v62根治/T03】单一真实树：Mods → MyMod → content，无 ::mat:: 包覆、无重复父链。
-    expect(mod.fileTree[0].name).toBe('Mods');
-    expect(mod.fileTree[0].children[0].name).toBe('MyMod');
-    expect(mod.fileTree[0].children[0].children.some((node) => node.name === 'content')).toBe(true);
-    expect(JSON.stringify(mod.fileTree)).not.toContain('::mat::');
-    // 挂载点视图：显示 rootFolder（MyMod）。
+    const root = captured.state!.localMods.find((mod) => mod.role === 'fs-root')!;
+    const index = captured.state!.localMods.find((mod) => mod.role === 'mod')!;
+    expect(root.fileTree[0].name).toBe('Mods');
+    expect(root.fileTree[0].children[0].name).toBe('MyMod');
+    expect(root.fileTree[0].children[0].children.some((node) => node.name === 'content')).toBe(true);
+    expect(JSON.stringify(root.fileTree)).not.toContain('::mat::');
+    expect(index.fileTree).toEqual([]);
+    expect(index.treeRootId).toBeTruthy();
+    // 【v64/T04】无包名挂载层：根层逐字为真实分类节点。
+    present('文件夹行 Mods');
+    await click(present('进入文件夹 Mods'));
     present('文件夹行 MyMod');
   });
 
-  it('老库根层下导入：新包挂载点出现在同一真实树，无 view 翻转', async () => {
+  it('老库根层下导入：FsRoot 真实顶层与原挂载点并列，无 view 翻转', async () => {
     const legacy = makeMod('legacy', {
       rootFolder: 'Legacy',
       fileTree: [dir('d-legacy-sub', 'OldFolder', [file('f-old', 'old.txt')])],
     });
     await mount([legacy]);
     await importZip(await zipFile(MYMOD_ZIP));
-    expect(captured.state!.localMods).toHaveLength(2);
+    expect(captured.state!.localMods).toHaveLength(3);
     present('文件夹行 Legacy');
-    present('文件夹行 MyMod');
+    present('文件夹行 Mods');
   });
 
   it('老库下钻到真实文件夹内部后导入：path 仍是真实 ref，回到挂载点层新包可见', async () => {
@@ -194,18 +196,16 @@ describe('v61/BugFix · 端到端：导入后文件列表可见（单一真实�
     expect(captured.state!.fmNav.path.length).toBe(2);
 
     await importZip(await zipFile(MYMOD_ZIP));
-    expect(captured.state!.localMods).toHaveLength(2);
+    expect(captured.state!.localMods).toHaveLength(3);
     expect(captured.state!.uploadProgress?.phase).toBe('done');
-    // v61 单一真实树：没有 view 翻转，path 保持真实 ref。
+    // v64 单一真实树：path 原样保留，FsRoot 会话节点按 nodeId 定位，无 view 翻转。
     expect(captured.state!.fmNav.path[0]).toEqual({ modId: 'legacy', nodeId: null });
 
-    // 回到挂载点层，逐级下钻新包真实树：MyMod → Mods → MyMod → content。
+    // 回到根层，逐级下钻新包真实树：Mods → MyMod → content。
     const rootCrumb = Array.from(document.querySelectorAll('nav.breadcrumb button'))
       .find((button) => button.textContent === '全部文件');
     expect(rootCrumb, '找不到面包屑「全部文件」').toBeTruthy();
     await click(rootCrumb!);
-    present('文件夹行 MyMod');
-    await click(present('进入文件夹 MyMod'));
     present('文件夹行 Mods');
     await click(present('进入文件夹 Mods'));
     present('文件夹行 MyMod');

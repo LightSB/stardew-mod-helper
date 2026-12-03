@@ -1,7 +1,14 @@
 /**
- * 【v45】Filza 式文件管理器的纯视图模型层：虚拟根聚合 / ref 编解码 / 子树判定 / 同名规整。
- * 全部为无副作用纯函数；modId 不写入 FSTreeNode，由「它在哪个 mod 的 fileTree 里」隐含。
+ * 【v45 → v64/T04】Filza 式文件管理器的纯视图模型层：虚拟根聚合 / ref 编解码 / 子树判定 / 同名规整。
+ * 全部为无副作用纯函数；modId 不写入 FSTreeNode，由「它在哪棵树里」隐含。
+ *
+ * 【v64 单一真实树】存在 role='fs-root' 记录时：
+ * - 虚拟根直接列 FsRoot.fileTree 顶层（前置/功能/美化），**没有包名挂载层**；
+ * - FMPath 每一段都是真实 nodeId（modId 恒为 FS_ROOT_ID），首段即真实分类节点；
+ * - 历史 nodeId:null 会话路径按「FsRoot 根层」兜底，绝不产生合成目录或投影视图。
+ * 无 fs-root 的旧库 / 旧测试夹具自动回退 v45 挂载点语义，零迁移可读。
  */
+import { FS_ROOT_ID } from '../config';
 import type {
   FMPath,
   FSTreeNode,
@@ -19,6 +26,35 @@ export { findDeepNodeHits } from './librarySearch';
 const ROOT_TOKEN = '@root';
 /** 虚拟根展示名；仅用于面包屑最左级，不是任何真实节点。 */
 export const VIRTUAL_ROOT_NAME = '全部文件';
+
+/** 全库唯一真实树实体；缺省返回 null（旧库走挂载点兼容视图）。 */
+export function getFsRoot(mods: LocalMod[]): LocalMod | null {
+  const list = Array.isArray(mods) ? mods : [];
+  return list.find((mod) => mod && (mod.role === 'fs-root' || mod.id === FS_ROOT_ID)) ?? null;
+}
+
+/**
+ * 迁移失败单条保留的旧记录仍持有自己的 fileTree；这类"未归并老记录"在 FsRoot 模式下
+ * 以兼容挂载点形式并列展示，保证任何情况下都不因迁移失败而看不见用户数据。
+ * 全部成功迁移后索引记录 fileTree 恒空，根层仍然逐字只有真实分类节点。
+ */
+function legacyMounts(mods: LocalMod[]): LocalMod[] {
+  return mods.filter(
+    (mod) => mod && mod.role !== 'fs-root' && mod.id !== FS_ROOT_ID
+      && Array.isArray(mod.fileTree) && mod.fileTree.length > 0,
+  );
+}
+
+/**
+ * 历史挂载点会话路径：首段 nodeId=null、不是 FsRoot 哨兵、且该 mod 仍存在。
+ * 若 mod 已不存在（迁移后旧 id 失效），退化为 FsRoot 根层兜底，绝不显示空列表。
+ */
+function isLegacyMountPath(path: FMPath, mods: LocalMod[]): boolean {
+  if (path.length === 0 || !path[0] || path[0].nodeId !== null || path[0].modId === FS_ROOT_ID) {
+    return false;
+  }
+  return mods.some((mod) => mod?.id === path[0].modId);
+}
 
 /** `${modId}::${nodeId ?? '@root'}`；第五套勾选与剪贴板 key 的唯一来源。 */
 export function refToKey(ref: NodeRef): string {
@@ -41,15 +77,12 @@ export function parseRefKey(key: string): NodeRef | null {
   if (modId.length === 0 || rawNodeId.length === 0) {
     return null;
   }
-  // 【v61/T03】'@root' 只代表真实挂载点；合成归档 ref 已随归档视图下线，
-  // 历史会话里的 __archive__::路径 key 由调用方按失效勾选处理，不再特殊放行。
+  // 【v61/T03】'@root' 只代表真实挂载点；合成归档 ref 已随归档视图下线。
   return { modId, nodeId: rawNodeId === ROOT_TOKEN ? null : rawNodeId };
 }
 
 /**
- * 挂载点显示名：按文件树层级显示真实文件夹名（rootFolder），不再显示 manifest 模组名。
- * 真实模组取 zip 内末级文件夹名；普通文件夹 / 散文件虚拟文件夹的 rootFolder 即文件夹名。
- * 老数据 rootFolder 可能为空串，逐级回退 name / displayName，绝不显示空白。
+ * 挂载点显示名：仅旧库兼容视图使用。真实模组取 zip 内末级文件夹名。
  */
 export function mountPointName(mod: LocalMod): string {
   const rootFolder = typeof mod.rootFolder === 'string' ? mod.rootFolder.trim() : '';
@@ -67,10 +100,10 @@ export function mountPointName(mod: LocalMod): string {
   return '未命名模组';
 }
 
-/** FSTreeNode → VirtualNode（非挂载点）。 */
-function toVirtualNode(mod: LocalMod, node: FSTreeNode): VirtualNode {
+/** FSTreeNode → VirtualNode（非挂载点）。FsRoot 模式下 modId 恒为 FS_ROOT_ID。 */
+function toVirtualNode(modId: string, node: FSTreeNode): VirtualNode {
   return {
-    ref: { modId: mod.id, nodeId: node.nodeId },
+    ref: { modId, nodeId: node.nodeId },
     name: node.name,
     kind: node.kind,
     isMountPoint: false,
@@ -80,7 +113,7 @@ function toVirtualNode(mod: LocalMod, node: FSTreeNode): VirtualNode {
   };
 }
 
-/** LocalMod → 挂载点 VirtualNode。 */
+/** LocalMod → 挂载点 VirtualNode（仅旧库兼容视图）。 */
 function toMountNode(mod: LocalMod): VirtualNode {
   return {
     ref: { modId: mod.id, nodeId: null },
@@ -105,11 +138,31 @@ export function buildVirtualRoot(_mods: LocalMod[]): VirtualNode {
 
 /**
  * 列出当前虚拟路径下的直接子节点。
- * path=[] 返回全部挂载点；path=[mountRef, ...dirs] 逐级下钻，任一 modId 不一致即返回空。
+ * FsRoot 模式：[] 直接列真实树顶层（无包名挂载层）；path 每段按真实 nodeId 下钻，
+ * nodeId=null 的历史段视作根层（不消耗层级）。旧库模式仍列挂载点。
  */
 export function listVirtualChildren(path: FMPath, mods: LocalMod[]): VirtualNode[] {
   const safeMods = Array.isArray(mods) ? mods : [];
   const segments = Array.isArray(path) ? path : [];
+  const fsRoot = getFsRoot(safeMods);
+  if (fsRoot && !isLegacyMountPath(segments, safeMods)) {
+    let level: FSTreeNode[] = Array.isArray(fsRoot.fileTree) ? fsRoot.fileTree : [];
+    for (const segment of segments) {
+      if (!segment || segment.nodeId === null) {
+        continue; // 历史挂载点段 ≡ FsRoot 根层
+      }
+      const node = findNode(level, segment.nodeId);
+      if (!node || node.kind !== 'dir') {
+        return [];
+      }
+      level = Array.isArray(node.children) ? node.children : [];
+    }
+    const unified = level.map((node) => toVirtualNode(FS_ROOT_ID, node));
+    return segments.length === 0
+      ? [...unified, ...legacyMounts(safeMods).map(toMountNode)]
+      : unified;
+  }
+
   if (segments.length === 0) {
     return safeMods.map(toMountNode);
   }
@@ -123,7 +176,6 @@ export function listVirtualChildren(path: FMPath, mods: LocalMod[]): VirtualNode
     if (segment.modId !== mod.id) {
       return [];
     }
-    // 首段挂载点即 mod 根，不消耗层级。
     if (index === 0 && segment.nodeId === null) {
       continue;
     }
@@ -133,13 +185,21 @@ export function listVirtualChildren(path: FMPath, mods: LocalMod[]): VirtualNode
     }
     level = Array.isArray(node.children) ? node.children : [];
   }
-  return level.map((node) => toVirtualNode(mod, node));
+  return level.map((node) => toVirtualNode(mod.id, node));
 }
 
 /** 按 ref 取真实 FSTreeNode；挂载点（nodeId=null）无 FSTreeNode，返回 null。 */
 export function resolveRef(ref: NodeRef, mods: LocalMod[]): FSTreeNode | null {
   if (!ref || typeof ref.modId !== 'string' || ref.nodeId === null) {
     return null;
+  }
+  const fsRoot = getFsRoot(mods);
+  if (fsRoot) {
+    // 迁移保留 nodeId，历史 ref 的 modId 可能仍是旧索引 id —— 按 nodeId 在唯一树里定位。
+    const inRoot = findNode(Array.isArray(fsRoot.fileTree) ? fsRoot.fileTree : [], ref.nodeId);
+    if (inRoot) {
+      return inRoot;
+    }
   }
   const mod = (Array.isArray(mods) ? mods : []).find((item) => item?.id === ref.modId);
   return mod ? findNode(Array.isArray(mod.fileTree) ? mod.fileTree : [], ref.nodeId) : null;
@@ -155,6 +215,25 @@ export function findNodeByPath(
   if (segments.length === 0) {
     return buildVirtualRoot(safeMods);
   }
+  const fsRoot = getFsRoot(safeMods);
+  if (fsRoot && !isLegacyMountPath(segments, safeMods)) {
+    let level: FSTreeNode[] = Array.isArray(fsRoot.fileTree) ? fsRoot.fileTree : [];
+    let found: FSTreeNode | null = null;
+    let realSegments = 0;
+    for (const segment of segments) {
+      if (!segment || segment.nodeId === null) {
+        continue;
+      }
+      found = findNode(level, segment.nodeId);
+      if (!found) {
+        return null;
+      }
+      realSegments += 1;
+      level = found.kind === 'dir' ? (Array.isArray(found.children) ? found.children : []) : [];
+    }
+    return realSegments > 0 ? found : buildVirtualRoot(safeMods);
+  }
+
   const mod = safeMods.find((item) => item?.id === segments[0].modId);
   if (!mod) {
     return null;
@@ -199,18 +278,32 @@ export function collectDescendantIds(node: FSTreeNode): Set<string> {
   return ids;
 }
 
-/** target 是否位于 source 子树内（含 source 自身）；跨 mod 恒 false。 */
+/** target 是否位于 source 子树内（含 source 自身）；FsRoot 模式下跨 modId 也按真实节点判定。 */
 export function isInSubtree(source: NodeRef, target: NodeRef, mods: LocalMod[]): boolean {
   if (!source || !target) {
     return false;
   }
-  // 【v61/T03】只做真实节点子树判定：source.nodeId=null（整包）覆盖同包全部目标；
-  // 跨 mod 恒 false；合成归档路径前缀补丁随归档视图一起下线。
+  const fsRoot = getFsRoot(mods);
+  const legacyMountInvolved =
+    (source.nodeId === null && source.modId !== FS_ROOT_ID)
+    || (target.nodeId === null && target.modId !== FS_ROOT_ID);
+  if (fsRoot && !legacyMountInvolved) {
+    if (source.nodeId === null) {
+      return true; // 整棵树 ref 覆盖全部真实节点
+    }
+    if (target.nodeId === null) {
+      return false;
+    }
+    if (source.nodeId === target.nodeId) {
+      return true;
+    }
+    const sourceNode = findNode(Array.isArray(fsRoot.fileTree) ? fsRoot.fileTree : [], source.nodeId);
+    return sourceNode ? collectDescendantIds(sourceNode).has(target.nodeId) : false;
+  }
   if (source.modId !== target.modId) {
     return false;
   }
   if (source.nodeId === null) {
-    // 挂载点覆盖整包：同包内任何目标都在其子树内。
     return true;
   }
   if (target.nodeId === null) {
@@ -225,7 +318,6 @@ export function isInSubtree(source: NodeRef, target: NodeRef, mods: LocalMod[]):
 
 /**
  * 同名规整：扩展名前加 -2/-3…，绝不静默覆盖。
- * 'a.json' → 'a-2.json'；'dir' → 'dir-2'；'.gitignore' 视作无扩展名。
  */
 export function uniqueName(siblings: FSTreeNode[], desired: string): string {
   const taken = new Set(
@@ -247,10 +339,28 @@ export function uniqueName(siblings: FSTreeNode[], desired: string): string {
   return `${base}-${index}${extension}`;
 }
 
-/** 面包屑展示名：每一级取节点名，挂载点取 mountPointName，找不到即停止。 */
+/** 面包屑展示名：FsRoot 模式逐级真实节点名（最左「全部文件」由 UI 占位）；旧库含挂载点名。 */
 export function pathDisplayNames(path: FMPath, mods: LocalMod[]): string[] {
   const segments = Array.isArray(path) ? path : [];
   const safeMods = Array.isArray(mods) ? mods : [];
+  const fsRoot = getFsRoot(safeMods);
+  if (fsRoot && !isLegacyMountPath(segments, safeMods)) {
+    const names: string[] = [];
+    let level: FSTreeNode[] = Array.isArray(fsRoot.fileTree) ? fsRoot.fileTree : [];
+    for (const segment of segments) {
+      if (!segment || segment.nodeId === null) {
+        continue;
+      }
+      const node = findNode(level, segment.nodeId);
+      if (!node || node.kind !== 'dir') {
+        break;
+      }
+      names.push(node.name);
+      level = Array.isArray(node.children) ? node.children : [];
+    }
+    return names;
+  }
+
   const names: string[] = [];
   let level: FSTreeNode[] = [];
   for (let index = 0; index < segments.length; index += 1) {
