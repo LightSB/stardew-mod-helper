@@ -232,15 +232,15 @@ describe('v47 · 多选态任务栏与虚拟根勾选', () => {
     await render(<FileManagerPage onGoPack={vi.fn()} />);
     expect(document.querySelector('[aria-label="勾选 Docs"]')).toBeNull();
     await click(allByLabel('选择')[allByLabel('选择').length - 1]);
-    // 【v58/T03/Q2】全选/清空仍为单 toggle，删除/移动仅多选态恢复；复制/剪切/粘贴不恢复。
-    for (const label of ['全选', '反选', '压缩', '删除', '移动', '完成']) {
+    // 【v58/T03/Q2 · v66】全选/清空仍为单 toggle，删除/移动/重命名仅多选态恢复；复制/剪切/粘贴不恢复。
+    for (const label of ['全选', '反选', '压缩', '删除', '移动', '重命名', '完成']) {
       expect(byLabel(label), `多选按钮 ${label}`).toBeTruthy();
     }
     const bar = document.querySelector('.fm-task-bar')!;
     for (const label of ['复制', '剪切', '粘贴到此处']) {
       expect(bar.querySelector(`[aria-label="${label}"]`), `底栏不应有 ${label}`).toBeNull();
     }
-    expect(bar.querySelectorAll('button')).toHaveLength(6);
+    expect(bar.querySelectorAll('button')).toHaveLength(7);
     expect(document.querySelector('[aria-label="清空勾选"]')).toBeNull();
     expect(byLabel('勾选 Docs')).toBeTruthy();
     await click(byLabel('全选'));

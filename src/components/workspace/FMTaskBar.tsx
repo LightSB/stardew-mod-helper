@@ -2,9 +2,11 @@
  * 【v47 / v55 / v56 · v58/T03】Filza 式底部图标任务栏：工作区页面内 fixed，位于全局 TabBar 之上（z-30 < z-40）。
  * 【v58/Q2】底部「删除 / 移动」仅多选态恢复两格（常态栏保持 5 格不变，避免 iOS 窄屏拥挤）；
  * 图标复用 FMIcons.DeleteIcon / MoveIcon，不新建图标；不恢复复制/剪切/粘贴。
- * 常态承载：选择 / 排序 / 上传 / 打包所选 / 压缩所选（5 格）；
- * 多选态承载：全选⇄清空勾选（toggle 单按钮）/ 反选 / 压缩 / 删除 / 移动 / 完成（6 格）；
- *   未提供 onToggleSelectAll 时回退旧「全选 + 清空勾选」兼容格（7 格）。
+ * 【v66】多选态「重命名」格：onRename 可选，传入才渲染（旧调用点契约零破坏）；
+ * canRename=false 时仍可点走 onDisabledHint('重命名')，与删除/移动一致；图标用纯文字「Aa」，不新增图标文件。
+ * 常态承载：选择 / 排序 / 上传 / 打包所选 / 压缩所选（5 格，逐字不动）；
+ * 多选态承载：全选⇄清空勾选（toggle 单按钮）/ 反选 / 压缩 / 删除 / 移动 / 重命名 / 完成（6+N 格）；
+ *   未提供 onToggleSelectAll 时回退旧「全选 + 清空勾选」兼容格（7+N 格）。
  * 【v55/T02】全选 + 清空勾选合并为 toggle 单按钮，作用域镜像；
  * clear('all') 仍只在右上角 ⋯ 菜单，本栏 toggle 绝不接 clear('all')。
  * 【v48/T03】「更多操作」统一收口到 FMNavBar 右上角 ⋯；onMore 仅保留为可选弃用 prop。
@@ -58,6 +60,9 @@ export interface FMTaskBarProps {
   onCut?: () => void;
   /** 【v58/T03】多选态移动格：canMove=false 时仍可点，走 onDisabledHint('移动')。 */
   onMove?: () => void;
+  /** 【v66】多选态重命名格：仅传入 onRename 时渲染；canRename=false 时仍可点走 onDisabledHint('重命名')。 */
+  onRename?: () => void;
+  canRename?: boolean;
   onClear?: () => void;
   onDone?: () => void;
   canCopy?: boolean;
@@ -134,6 +139,8 @@ export default function FMTaskBar({
   onDone = () => undefined,
   canMove = false,
   onMove,
+  canRename = false,
+  onRename,
   onDisabledHint,
 }: FMTaskBarProps): ReactElement {
   if (multiSelectMode) {
@@ -178,6 +185,17 @@ export default function FMTaskBar({
             onDisabledHint={onDisabledHint}
           >
             <MoveIcon className="h-5 w-5" />
+          </TaskButton>
+        )}
+        {/* 【v66】重命名：复用已有按钮契约，未传 onRename 的旧调用点不渲染；文字图标不新增图标文件。 */}
+        {typeof onRename === 'function' && (
+          <TaskButton
+            label="重命名"
+            onClick={onRename}
+            disabled={!canRename}
+            onDisabledHint={onDisabledHint}
+          >
+            <span className="text-base font-semibold leading-none" aria-hidden="true">Aa</span>
           </TaskButton>
         )}
         {typeof onToggleSelectAll !== 'function' && (

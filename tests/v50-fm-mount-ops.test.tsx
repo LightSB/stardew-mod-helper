@@ -163,8 +163,8 @@ afterEach(async () => {
 });
 
 describe('v50/T01 · 底栏 fixed 与层级', () => {
-  // 【v56/BugFix】常态栏 5 格（去粘贴/删除）；多选栏 4 格（去复制/剪切/移动/删除）。
-  it('常态 5 格与多选 4 格均 fixed z-30，与 TabBar bottom-0 z-40 不重叠', async () => {
+  // 【v56/BugFix · v66】常态栏 5 格（去粘贴/删除）；多选栏 7 格（全选/反选/压缩/删除/移动/重命名/完成）。
+  it('常态 5 格与多选 7 格均 fixed z-30，与 TabBar bottom-0 z-40 不重叠', async () => {
     await mount([makeMod('m1', { rootFolder: 'Desert', fileTree: [dir('d1', 'Docs')] })], true);
     const normal = document.querySelector('.fm-task-bar') as HTMLElement;
     expect(normal.className).toContain('fixed');
@@ -175,7 +175,7 @@ describe('v50/T01 · 底栏 fixed 与层级', () => {
     const multi = document.querySelector('.fm-task-bar') as HTMLElement;
     expect(multi.className).toContain('fixed');
     expect(multi.className).toContain('z-30');
-    expect(multi.querySelectorAll('button')).toHaveLength(6);
+    expect(multi.querySelectorAll('button')).toHaveLength(7);
   });
 });
 

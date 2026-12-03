@@ -35,6 +35,7 @@ import { formatFileSize } from '../../utils/format';
 import {
   deleteNode as deleteFSTreeNode,
   findNode,
+  findNodeIdPath,
   isImageFile,
   isTextFile,
   readBlobText,
@@ -191,6 +192,8 @@ const DISABLED_HINTS: Record<string, string> = {
   '移动': '请先勾选要移动的文件夹',
   // 【v55/T02/Q7】底栏删除可点但空勾选提示先勾选；搜索态第一套勾选绝不作为删除目标。
   '删除': '请先勾选要删除的文件或文件夹',
+  // 【v66】底栏重命名可点但空勾选提示先勾选（canRename=false 的旧调用点走此口径）。
+  '重命名': '请先勾选要重命名的文件或文件夹',
   // 【v55/T02 §2.3】空集合（空文件夹 / 无命中）toggle 仍可点，明确提示。
   '全选': '当前没有可勾选的项目',
 };
@@ -1004,8 +1007,71 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     }
   };
 
-  // 【v58/T01】menuHandlersFor 连同只被它引用的 handleRename / openMovePicker / handleDelete
-  // 已整体删除；actions.fmCopy/fmCut/fmPaste/renameNode/deleteNode 数据层能力原样保留，
+  /**
+   * 【v66】多选底栏重命名：只改文件树节点 name，单节点操作。
+   * 入口由 v58 删除的长按菜单 handleRename 恢复为多选底栏格；不动卡片名 / displayName /
+   * manifest 的 Name/name 与 updateKeys / nexusModIds 等检测字段。
+   */
+  const handleRenameSelected = (): void => {
+    if (selectedRefs.length === 0) {
+      pushToast('请先勾选要重命名的文件或文件夹', 'info');
+      return;
+    }
+    if (selectedRefs.length > 1) {
+      pushToast('一次只能重命名一个文件或文件夹', 'info');
+      return;
+    }
+    const ref = selectedRefs[0];
+    // 挂载点哨兵 nodeId=null 对应整包模组，不是树节点，拒绝改名。
+    if (typeof ref.nodeId !== 'string' || ref.nodeId.length === 0) {
+      pushToast('该目录不可重命名', 'info');
+      return;
+    }
+    // 【v64】真实树只在 FsRoot（索引 fileTree 恒空）：FsRoot 模式下 ref.modId 恒为 FS_ROOT_ID；
+    // 历史 ref 若仍带旧索引 id，按 nodeId 在唯一真实树里回查并改用 FsRoot.id，避免写入空树静默失败。
+    const fsRoot = getFsRoot(mods);
+    const inFsRoot = fsRoot && Array.isArray(fsRoot.fileTree)
+      ? findNode(fsRoot.fileTree, ref.nodeId)
+      : null;
+    const owner = inFsRoot ? fsRoot : modById.get(ref.modId);
+    const tree = owner && Array.isArray(owner.fileTree) ? owner.fileTree : [];
+    const node = findNode(tree, ref.nodeId);
+    if (!owner || !node) {
+      pushToast('所选项目已失效，请重新勾选后重试', 'info');
+      return;
+    }
+    const input = window.prompt('重命名', node.name);
+    if (input === null) {
+      return;
+    }
+    const nextName = input.trim();
+    if (nextName.length === 0) {
+      pushToast('名称不能为空，已取消重命名', 'info');
+      return;
+    }
+    // 显式拒绝 zip 路径分隔符：底层 safeNodeName 会静默剔除，用户应看到拒绝原因。
+    if (/[\\/]/.test(nextName)) {
+      pushToast('名称不能包含 / 或 \\ 字符', 'info');
+      return;
+    }
+    if (nextName === node.name) {
+      return;
+    }
+    // 同父目录下同名冲突校验；findNodeIdPath 倒数第二段即父 nodeId，[] 为树根层。
+    const idPath = findNodeIdPath(tree, ref.nodeId);
+    const parentId = idPath.length > 1 ? idPath[idPath.length - 2] : null;
+    const siblings = parentId !== null ? (findNode(tree, parentId)?.children ?? []) : tree;
+    // 与 virtualFS.uniqueName 同源：原样字符串精确比较（区分大小写），排除自身。
+    if (siblings.some((sibling) => sibling.nodeId !== ref.nodeId && sibling.name === nextName)) {
+      pushToast('该目录下已存在同名文件或文件夹', 'info');
+      return;
+    }
+    actions.renameNode(owner.id, ref.nodeId, nextName);
+    pushToast(`已重命名为「${nextName}」`, 'success');
+  };
+
+  // 【v58/T01 → v66】长按菜单连同只被它引用的 openMovePicker / handleDelete 已整体删除；
+  // handleRename 已恢复为上面的多选底栏入口；actions.fmCopy/fmCut/fmPaste/deleteNode 数据层能力原样保留，
   // 预览弹窗的 handleDownload 仍在使用（逐字不动）。
 
   const renderNode = (node: VirtualNode): ReactElement => {
@@ -1409,6 +1475,9 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         onCut={() => actions.fmCut(copyableItems)}
         // 【v55/T02/Q4】多选移动逐个执行并汇总；不再只取首个。
         onMove={handleMoveSelected}
+        // 【v66】重命名格固定可点：校验与拒绝提示集中在 handleRenameSelected，0 项也走同一口径。
+        onRename={handleRenameSelected}
+        canRename
         onClear={() => selection.clear('node')}
         onDone={() => selection.exit('node')}
         canCopy={selectedRefs.length > 0}
