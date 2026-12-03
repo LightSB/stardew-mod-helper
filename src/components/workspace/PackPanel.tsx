@@ -2,9 +2,33 @@ import { useState } from 'react';
 import { useApp } from '../../hooks/useAppState';
 import type { LocalMod } from '../../types/workspace';
 import { formatFileSize } from '../../utils/format';
-import { computeStats } from '../../utils/fsTree';
+import { buildPackPlan } from '../../utils/packSelection';
 import Portal from '../ui/Portal';
 import ProgressBar from './ProgressBar';
+
+/** 【v64/BugFix】单条勾选的统计：模组 + 真实子树文件数/字节数。 */
+export interface PackSelectionEntry {
+  mod: LocalMod;
+  fileCount: number;
+  totalSize: number;
+}
+
+/**
+ * 【v64/BugFix】弹窗统计薄封装：与 useAppState.packSelected 共用 buildPackPlan 单一口径。
+ * - FsRoot 模式：按 treeRootId 从唯一真实树取「含父链」子树再 computeStats；
+ * - 无 FsRoot 的旧库：回退 mod.fileTree，同样递归统计（文件在子目录也算可打包）。
+ * 只返回 fileCount>0 的有效模组；totalSize 由子树现算，不依赖索引字段是否已同步。
+ */
+export function collectPackSelection(
+  localMods: LocalMod[],
+  selectedIds: Set<string>,
+): PackSelectionEntry[] {
+  return buildPackPlan(localMods, selectedIds).map(({ mod, fileCount, totalSize }) => ({
+    mod,
+    fileCount,
+    totalSize,
+  }));
+}
 
 interface PackPanelProps {
   onGoLocal: () => void;
@@ -17,17 +41,11 @@ interface PackPanelProps {
 export default function PackPanel({ onGoLocal, overlay = false, onClose }: PackPanelProps) {
   const { state, actions } = useApp();
   const [confirming, setConfirming] = useState(false);
-  const selectedIds = new Set(state.selectedPackIds);
-  const selectedMods: LocalMod[] = state.localMods.filter(
-    (mod) =>
-      selectedIds.has(mod.id) &&
-      (Array.isArray(mod.fileTree) ? mod.fileTree : []).some((node) => node?.kind === 'file'),
-  );
-  const totalFiles = selectedMods.reduce(
-    (sum, mod) => sum + computeStats(Array.isArray(mod.fileTree) ? mod.fileTree : []).fileCount,
-    0,
-  );
-  const totalSize = selectedMods.reduce((sum, mod) => sum + mod.totalSize, 0);
+  // 【v64/BugFix】统计改走 FsRoot 口径，与 packSelected 同源；不再读空的索引 mod.fileTree。
+  const selection = collectPackSelection(state.localMods, new Set(state.selectedPackIds));
+  const selectedMods: LocalMod[] = selection.map((entry) => entry.mod);
+  const totalFiles = selection.reduce((sum, entry) => sum + entry.fileCount, 0);
+  const totalSize = selection.reduce((sum, entry) => sum + entry.totalSize, 0);
   const busy = state.packProgress !== null && state.packProgress.phase !== 'done';
 
   const confirmPack = (): void => {

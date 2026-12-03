@@ -1,7 +1,8 @@
 /**
  * 【v61/T05 · T02】打包所见即所得（I-3）：
  * packTreeToZip 第 6 参 wysiwyg=true 时，zip 内路径 = 真实 fileTree 所见路径，
- * 不叠加 sourcePath / rootFolder 前缀；跨模组同名顶层仍 -2 去重；前 5 参产物逐字不变。
+ * 不叠加 sourcePath / rootFolder 前缀；同分类多模组保留真实分类目录（顶层不再 -2 去重），
+ * -2 仅用于完整文件路径真正冲突；前 5 参产物逐字不变。
  */
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
@@ -91,13 +92,13 @@ describe('v61/T02-A · wysiwyg 产物 = 真实树路径', () => {
     expect(await zipNames(blob)).toEqual(['Docs/a.txt']);
   });
 
-  it('跨模组同名顶层 -2 去重，不覆盖', async () => {
+  it('跨模组同名顶层不再 -2：各自保留真实分类目录，路径不覆盖', async () => {
     const mods = [
       makeMod('m1', { fileTree: [dir('d1', '前置', [file('f1', 'a.txt', 'A')])] }),
       makeMod('m2', { fileTree: [dir('d2', '前置', [file('f2', 'b.txt', 'B')])] }),
     ];
     const blob = await packTreeToZip(mods, undefined, undefined, undefined, undefined, true);
-    expect(await zipNames(blob)).toEqual(['前置-2/b.txt', '前置/a.txt']);
+    expect(await zipNames(blob)).toEqual(['前置/a.txt', '前置/b.txt']);
   });
 });
 

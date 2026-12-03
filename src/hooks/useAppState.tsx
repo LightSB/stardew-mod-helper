@@ -84,6 +84,7 @@ import { collectOutdatedModIds } from '../utils/outdatedMods';
 import { splitSelection } from '../utils/selectionKeys';
 import { normalizeGameVersion } from '../utils/version';
 import * as fsTree from '../utils/fsTree';
+import { buildPackPlan } from '../utils/packSelection';
 import { matchModsByInputIds } from '../utils/idSelect';
 import { useLocalStorage } from './useLocalStorage';
 import { useToast } from './useToast';
@@ -2344,34 +2345,29 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, [runCheckOneUpdate]);
 
   const packSelected = useCallback(async (): Promise<void> => {
+    // 【v64/BugFix】与弹窗共用 buildPackPlan 单一口径：FsRoot 模式还原「分类→模组」完整父链，
+    // 旧库模式递归统计；杜绝「弹窗可打包、点确认却静默失败」的两处过滤口径漂移。
     const selected = new Set(state.selectedPackIds);
     const allMods = state.localMods;
-    const fsRoot = getFsRoot(allMods);
-    let mods: LocalMod[];
-    if (fsRoot) {
-      // 【v64/T05】索引记录 fileTree 恒空：按 treeRootId 从唯一真实树取子树，不加任何前缀。
-      mods = allMods
-        .filter((mod) => selected.has(mod.id) && mod.role !== 'fs-root')
-        .map((mod) => {
-          const node = typeof mod.treeRootId === 'string'
-            ? fsTree.findNode(fsRoot.fileTree, mod.treeRootId)
-            : null;
-          return node ? { ...mod, fileTree: [node], rootFolder: node.name } : null;
-        })
-        .filter((mod): mod is LocalMod => mod !== null && fsTree.computeStats(mod.fileTree).fileCount > 0);
-    } else {
-      mods = allMods.filter(
-        (mod) => selected.has(mod.id) && mod.fileTree.some((node) => node.kind === 'file'),
-      );
-    }
-    if (mods.length === 0) {
+    const plan = buildPackPlan(allMods, selected);
+    if (plan.length === 0) {
       pushToast('请先勾选要打包的模组', 'error');
       return;
     }
-    const totalFiles = mods.reduce(
-      (sum, mod) => sum + fsTree.computeStats(mod.fileTree).fileCount,
-      0,
-    );
+    const fsRoot = getFsRoot(allMods);
+    // plan.tree 已含父链：wysiwyg 下 fileTree[0].name 即 zip 顶层（如「前置」），
+    // zip 内路径逐字等于卡片显示路径；只含被勾选模组子树，不卷入同分类兄弟模组。
+    const mods: LocalMod[] = plan.map(({ mod, tree }) => {
+      if (fsRoot && typeof mod.treeRootId === 'string') {
+        // 迁移/移动后失效的 treeRootId 不进入产物（buildPackPlan 已按 fileCount>0 过滤，此处为守卫）。
+        const node = fsTree.findNode(fsRoot.fileTree, mod.treeRootId);
+        if (!node) {
+          return { ...mod, fileTree: [] };
+        }
+      }
+      return { ...mod, fileTree: tree };
+    });
+    const totalFiles = plan.reduce((sum, entry) => sum + entry.fileCount, 0);
     dispatch({
       type: 'SET_PACK_PROGRESS',
       progress: { phase: 'packing', current: 0, total: totalFiles, message: '准备打包' },

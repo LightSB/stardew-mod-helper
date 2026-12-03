@@ -734,8 +734,10 @@ export function buildPackFileName(_now: Date = new Date()): string {
  * 【v52/T05】新增可选第 5 参 pathResolver：仅 packSelected 传入完整父链前缀；
  * 前 4 参与默认值全部冻结，缺省时逐字旧产物（fmCompress / Mods.zip 零改）。
  * 【v61/T02】新增可选第 6 参 wysiwyg：true 时 zip 内路径 = 真实树所见路径
- * （以 fileTree 顶层为 zip 顶层，不叠加 sourcePath/rootFolder 前缀；跨模组同名顶层仍 -2 去重）。
- * 前 5 参默认值与产物逐字不变。
+ * （以 fileTree 顶层为 zip 顶层，不叠加 sourcePath/rootFolder 前缀）。
+ * 【Round2/Kou】wysiwyg 下不再按顶层分类名做 -2 去重（同分类多模组落到同一分类目录）；
+ * -2 仅在完整文件路径真正冲突时加到最后一段文件名（保留父链），避免静默覆盖。
+ * 前 5 参默认值与产物逐字不变（非 wysiwyg 旧路径零回归）。
  */
 export async function packTreeToZip(
   mods: LocalMod[],
@@ -754,6 +756,8 @@ export async function packTreeToZip(
   };
 
   const used = new Map<string, number>();
+  /** wysiwyg 专用：按完整 zip 路径去重，绝不改写分类层；仅真正同路径才加 -2。 */
+  const wysiwygUsed = new Set<string>();
   const items: ZipWriteItem[] = [];
   const list = Array.isArray(mods) ? mods : [];
   const totalFiles = list.reduce(
@@ -805,7 +809,17 @@ export async function packTreeToZip(
           continue;
         }
         // 【v40】只传 Blob 引用给 native 后端，不再 blobToBytes 造整文件 Uint8Array 副本。
-        items.push({ path: shouldWrap ? `${folder}/${relative}` : relative, data: node.data });
+        let entryPath = shouldWrap ? `${folder}/${relative}` : relative;
+        if (wysiwyg) {
+          // 所见即所得：节点路径即所见路径，顶层用真实名；仅完整路径冲突时加 -2 到最后一段。
+          let pathSuffix = 1;
+          while (wysiwygUsed.has(entryPath)) {
+            pathSuffix += 1;
+            entryPath = withSuffix(relative, pathSuffix);
+          }
+          wysiwygUsed.add(entryPath);
+        }
+        items.push({ path: entryPath, data: node.data });
         done += 1;
         onProgress?.({
           phase: 'packing',
@@ -815,7 +829,8 @@ export async function packTreeToZip(
         });
       }
     };
-    walk(mod.fileTree, '', shouldWrap ? undefined : topName);
+    // wysiwyg 不传 topOverride：顶层保留 node.name 真实名，绝不因分类同名被改写成「前置-2」。
+    walk(mod.fileTree, '', shouldWrap || wysiwyg ? undefined : topName);
   }
 
   const blob = await writeZip(items);
