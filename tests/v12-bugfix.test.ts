@@ -10,7 +10,6 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import LibraryActionsMenu, {
   type LibraryActionsMenuProps,
-  type SortMode,
 } from '../src/components/workspace/LibraryActionsMenu';
 import { APP_CONFIG } from '../src/config';
 import { fetchChineseTranslations, SEARCH_MODS_QUERY } from '../src/services/nexusApi';
@@ -177,10 +176,8 @@ async function pressKey(mounted: Mounted, element: Element, key: string): Promis
 
 function menuProps(overrides: Partial<LibraryActionsMenuProps> = {}): LibraryActionsMenuProps {
   return {
-    sort: 'name' as SortMode,
     exportFormat: 'md' as ExportFormat,
     showIds: false,
-    onToggleSort: vi.fn(),
     onToggleIds: vi.fn(),
     onExportFormatChange: vi.fn(),
     onExport: vi.fn(),

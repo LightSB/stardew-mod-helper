@@ -22,7 +22,7 @@ describe('QA · 不可枚举滚动字段：初值与读写语义', () => {
     const initial = createWorkspaceInitialState();
     expect(initial.libraryScrollY).toBe(0);
     expect(initial.librarySearchScrollY).toBe(0);
-    expect(Object.keys(initial)).toHaveLength(12);
+    expect(Object.keys(initial)).toHaveLength(9);
     expect(Object.prototype.propertyIsEnumerable.call(initial, 'libraryScrollY')).toBe(true);
     expect(Object.prototype.propertyIsEnumerable.call(initial, 'librarySearchScrollY')).toBe(true);
     initial.libraryScrollY = 77;

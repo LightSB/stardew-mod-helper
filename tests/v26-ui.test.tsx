@@ -31,14 +31,14 @@ const mocks = vi.hoisted(() => {
     history: [], theme: 'light', fontMode: 'system', tab: 'workspace',
     localMods: [] as LocalMod[],
     selectedPackIds: [] as string[],
-    selectedUpdateIds: [] as string[],
-    librarySort: 'name' as const,
+    
+    
     folderTreeUi: {
       checkedFolderKeys: [] as string[], expandMode: 'default' as const, expandedOverrides: {},
     },
     librarySearch: { query: '' },
     explorer: { modId: null as string | null, path: [] as string[] },
-    checkingIds: [] as string[],
+    
     uploadProgress: null, packProgress: null,
     libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [],
   };
@@ -47,13 +47,13 @@ const mocks = vi.hoisted(() => {
     setLibraryScrollY: noop, setSearchScrollY: noop, setLibraryQuery: noop,
     selectByIds: noop, openFolder: vi.fn(), setPackSelect: vi.fn(), togglePackSelect: vi.fn(),
     setFolderCheck: vi.fn(), clearFolderCheck: noop, toggleFolderExpand: noop,
-    setFolderExpandMode: noop, setLibrarySort: noop, checkUpdates: vi.fn(async () => undefined),
+    setFolderExpandMode: noop, 
     closeFolder: noop, navigateInto: noop, navigateUp: noop,
     exportLibrary: noop, clearLocalLibrary: noop, clearPackSelection: noop,
-    checkOneUpdate: vi.fn(async () => undefined), copyOutdatedIds: vi.fn(async () => undefined),
-    toggleUpdateSelect: noop, setUpdateSelect: noop,
-    appendNameSuffixToAll: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
-    appendNameSuffixToSelected: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
+    
+    
+    
+    
     removeLocalMod: noop, uploadFolderZip: vi.fn(async () => undefined),
     uploadSingleZips: vi.fn(async () => undefined), addFolderIntoNode: noop,
     renameNode: noop, deleteNode: noop, pickFilesIntoNode: vi.fn(async () => undefined),
@@ -62,7 +62,7 @@ const mocks = vi.hoisted(() => {
     setIdsInput: noop, resolveMods: vi.fn(async () => undefined),
     toggleChinese: noop, selectFile: noop, download: vi.fn(async () => undefined),
     redownload: vi.fn(async () => undefined), toggleModSelect: noop, setModSelect: noop,
-    copySelectedModLinks: vi.fn(async () => undefined), goOutdatedToDownload: vi.fn(async () => undefined),
+    copySelectedModLinks: vi.fn(async () => undefined), 
     setTheme: noop, setFontMode: noop, setTab: noop, clearHistory: noop,
     packSelected: vi.fn(async () => undefined), setProgress: noop,
     hydrateLibrary: vi.fn(async () => undefined), clearParseIssues: noop,
@@ -100,7 +100,7 @@ function makeMod(overrides: Partial<LocalMod> = {}): LocalMod {
     id: 'm1', name: 'Display Name', author: 'Tester', version: '1.0.0', description: '',
     manifest: null, updateKeys: [], nexusModIds: [], fileTree: [], fileCount: 1, totalSize: 1024,
     rootFolder: 'RootFolder', groupPath: 'Mods', source: 'folder-zip', uniqueId: '',
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z', ...overrides,
   };
 }
@@ -143,7 +143,6 @@ beforeEach(() => {
     checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {},
   };
   mocks.state.explorer = { modId: null, path: [] };
-  mocks.state.checkingIds = [];
 });
 
 afterEach(async () => { await cleanup(); });

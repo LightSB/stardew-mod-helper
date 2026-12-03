@@ -15,14 +15,9 @@ import {
   clearTranslationCache,
   translateText,
 } from '../src/services/translationService';
-import {
-  detectAllUpdates,
-  detectModUpdate,
-  UPDATE_MESSAGES,
-} from '../src/services/updateService';
 import { parseModsZip } from '../src/services/zipService';
 import type { ModFile } from '../src/types/nexus';
-import type { LocalMod, UpdateInfo } from '../src/types/workspace';
+import type { LocalMod } from '../src/types/workspace';
 import { makeFile } from './fixtures';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -106,18 +101,15 @@ function makeLocalMod(overrides: Partial<LocalMod> = {}): LocalMod {
     rootFolder: 'DemoFolder',
     source: 'folder-zip',
     uniqueId: 'demo.mod',
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
+    
+    
+    
     note: '',
     degraded: false,
-    lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z',
     ...overrides,
   };
-}
-function makeUpdateInfo(overrides: Partial<UpdateInfo> = {}): UpdateInfo {
-  return { modId: 1915, version: '1.0.0', uploadedAt: '2024-01-01T00:00:00Z', fileId: 1, ...overrides };
 }
 
 afterEach(() => {
@@ -164,7 +156,7 @@ describe('B. parseModsZip —— 真实 JSZip 多子模组拆分（全程无 fet
     const beta = outcome.mods.find((m) => m.name === 'Beta Mod');
     expect(alpha).toMatchObject({
       version: '1.0.0', rootFolder: 'Alpha', source: 'folder-zip',
-      nexusModIds: [1915], uniqueId: 'alpha.mod', updateStatus: 'latest',
+      nexusModIds: [1915], uniqueId: 'alpha.mod',
       degraded: false, groupPath: 'Pack',
     });
     expect(beta).toMatchObject({
@@ -249,191 +241,7 @@ describe('B. parseModsZip —— 真实 JSZip 多子模组拆分（全程无 fet
 });
 
 /* ============================================================ C. detectModUpdate 真实结构 mock fetch（R69 实机测试） */
-describe('C. detectModUpdate —— 真实 files.json 结构两态检测（PRD §8 实机测试）', () => {
-  const BANNED = ['无法检测', '暂无可下载文件', '未找到可用文件', '缺少 manifest', '检测失败', '本地版本较新'];
-
-  it('C-5 真实 files.json（is_primary/category_name/uploaded_at/version）→ 取最新版本，本地低 → outdated', async () => {
-    const files: ModFile[] = [
-      makeFile(101, 'AlphaMod_1.4.0.zip', {
-        is_primary: false, version: '1.4.0', category_name: 'Main Files',
-        uploaded_at: '2024-01-01T00:00:00Z',
-      }),
-      makeFile(102, 'AlphaMod_1.5.0.zip', {
-        is_primary: true, version: '1.5.0', category_name: 'Main Files',
-        uploaded_at: '2024-06-01T00:00:00Z',
-      }),
-      makeFile(103, 'AlphaMod_1.6.0_beta.zip', {
-        is_primary: false, version: '1.6.0', category_name: 'Beta',
-        uploaded_at: '2025-01-01T00:00:00Z',
-      }),
-    ];
-    const { calls } = stubFetchFull(() => jsonResponse(files));
-    const result = await detectModUpdate(makeLocalMod({ version: '1.4.0' }), 'test-key');
-    expect(result.status).toBe('outdated');
-    expect(result.updateInfo).toMatchObject({ version: '1.5.0', fileId: 102, modId: 1915 });
-    expect(result.note).toBe('');
-    // v8：双源并发——1 次 files.json + 1 次 v2 GraphQL，无 download_link.json。
-    expect(calls.length).toBe(2);
-    expect(calls[0].url).toContain('/games/stardewvalley/mods/1915/files.json');
-    expect(calls[1].url).toBe(APP_CONFIG.images.v2BaseUrl);
-    expect(calls.every((call) => !call.url.includes('download_link'))).toBe(true);
-  });
-
-  it('C-6 版本相等 / 本地更高 → latest + 空 note（两态）', async () => {
-    const files: ModFile[] = [makeFile(1, 'm.zip', { is_primary: true, version: '1.0.0' })];
-    stubFetchFull(() => jsonResponse(files));
-    const equal = await detectModUpdate(makeLocalMod({ version: '1.0.0' }), 'k');
-    expect(equal.status).toBe('latest');
-    expect(equal.note).toBe('');
-    expect(equal.updateInfo?.version).toBe('1.0.0');
-
-    clearTranslationCache();
-    stubFetchFull(() => jsonResponse(files));
-    const higher = await detectModUpdate(makeLocalMod({ version: '2.0.0' }), 'k');
-    expect(higher.status).toBe('latest');
-    expect(higher.note).toBe('');
-  });
-
-  it('C-7 汉化补丁类结构（[AT]/[CP] 系列，UpdateKeys 带子键）→ 合理两态，不崩', async () => {
-    // 真实场景：UpdateKeys 用 @子键 标注汉化补丁；files.json 文件名带 [AT]/[CP] 前缀
-    const files: ModFile[] = [
-      makeFile(201, '[AT] Some Mod CHS 1.6.9.zip', {
-        is_primary: false, version: '1.6.9', category_name: 'Optional Files',
-        uploaded_at: '2024-03-01T00:00:00Z', content_localized: ['Chinese'],
-      }),
-      makeFile(202, '[CP] Some Mod Main 1.5.0.zip', {
-        is_primary: false, version: '1.5.0', category_name: 'Main Files',
-        uploaded_at: '2024-02-01T00:00:00Z',
-      }),
-    ];
-    const { calls } = stubFetchFull(() => jsonResponse(files));
-    const mod = makeLocalMod({
-      version: '1.6.9',
-      updateKeys: ['Nexus:1915@Chinese', 'Nexus:1915@CP'],
-      nexusModIds: [1915],
-    });
-    const result = await detectModUpdate(mod, 'k');
-    expect(['latest', 'outdated']).toContain(result.status);
-    // pickLatestFile 回退到 Main/Update 分类 → version 1.5.0 < 本地 1.6.9 → latest
-    expect(result.status).toBe('latest');
-    expect(result.note).toBe('');
-    expect(calls.every((c) => !c.url.includes('download_link'))).toBe(true);
-  });
-
-  it.each([
-    ['空数组', () => jsonResponse([])],
-    ['401', () => jsonResponse({}, 401)],
-    ['429', () => jsonResponse({}, 429)],
-  ])('C-8 files.json %s → latest + degraded + 温和 note（无禁用词、无原始 error）', async (_label, outcome) => {
-    const { calls } = stubFetchFull(() => outcome());
-    const result = await detectModUpdate(makeLocalMod(), 'SECRET_KEY_1234');
-    expect(result.status).toBe('latest');
-    expect(result.degraded).toBe(true);
-    // 【v37/A3】全部失败/429 明确标「检测未完成」，不含原始错误。
-    expect(result.note).toBe(UPDATE_MESSAGES.incomplete);
-    expect(result.checkError).toBe(result.note);
-    for (const word of BANNED) expect(result.note).not.toContain(word);
-    expect(result.note).not.toMatch(/SECRET|401|429|HTTP|key|token/i);
-    expect(calls.every((c) => !c.url.includes('download_link'))).toBe(true);
-  });
-
-  it('C-9 网络错误 → latest + degraded 温和 note，不含原始 error 文案', async () => {
-    stubFetchFull(() => { throw new TypeError('Failed to fetch'); });
-    const result = await detectModUpdate(makeLocalMod(), 'k');
-    expect(result.status).toBe('latest');
-    expect(result.degraded).toBe(true);
-    expect(result.note).toBe(UPDATE_MESSAGES.incomplete);
-    expect(result.note).not.toMatch(/Failed to fetch|fetch/i);
-    for (const word of BANNED) expect(result.note).not.toContain(word);
-  });
-
-  it('C-10 无 manifest / 无 Nexus 键 → latest + degraded note，fetch 调用次数为 0', async () => {
-    const { fn } = stubFetchFull(() => jsonResponse([]));
-    const noManifest = await detectModUpdate(makeLocalMod({ manifest: null }), 'k');
-    const noKeys = await detectModUpdate(
-      makeLocalMod({ nexusModIds: [], updateKeys: ['GitHub:x/y'] }), 'k',
-    );
-    for (const result of [noManifest, noKeys]) {
-      expect(result.status).toBe('latest');
-      expect(result.degraded).toBe(true);
-      expect(result.note).toBe(UPDATE_MESSAGES.noManifest);
-      for (const word of BANNED) expect(result.note).not.toContain(word);
-    }
-    expect(fn).toHaveBeenCalledTimes(0);
-  });
-});
-
 /* ============================================================ C2. detectAllUpdates（R69 批量） */
-describe('C2. detectAllUpdates —— 降级不缓存 / 缓存命中 / 并发 / 失败隔离', () => {
-  const recent = () => new Date(Date.now() - 60_000).toISOString();
-  const filesOutdated = (): ModFile[] => [
-    makeFile(1, 'main.zip', { is_primary: true, version: '2.0.0', uploaded_at: '2024-06-01T00:00:00Z' }),
-  ];
-
-  it('C-11 降级结果不缓存：degraded=true 时 force=false 也重新请求', async () => {
-    const { fn } = stubFetchFull(() => jsonResponse([]));
-    const mods = [makeLocalMod({
-      id: 'deg', lastCheckedAt: recent(), degraded: true, updateStatus: 'latest',
-    })];
-    const results = await detectAllUpdates(mods, 'k', vi.fn(), false);
-    // v8：1 个降级模组双源重试 => 2 次 fetch。
-    expect(fn).toHaveBeenCalledTimes(2);
-    expect(results['deg'].degraded).toBe(true);
-  });
-
-  it('C-12 正常结果缓存命中（10min 内且非 force）→ 跳过请求并回传缓存结果', async () => {
-    const { fn } = stubFetchFull(() => jsonResponse(filesOutdated()));
-    const cachedInfo = makeUpdateInfo({ version: '1.1.0' });
-    const mods = [makeLocalMod({
-      id: 'cached', lastCheckedAt: recent(), degraded: false,
-      updateStatus: 'outdated', updateInfo: cachedInfo, checkError: '', note: '',
-    })];
-    const results = await detectAllUpdates(mods, 'k', vi.fn(), false);
-    expect(fn).toHaveBeenCalledTimes(0);
-    // 缓存命中时原样回传缓存结果（status 来自缓存的 mod.updateStatus）
-    expect(results['cached']).toMatchObject({ status: 'outdated', updateInfo: cachedInfo });
-  });
-
-  it('C-13 并发上限 ≤ config.concurrency；onResult 逐条回调；单条失败不中断', async () => {
-    let active = 0;
-    let maxActive = 0;
-    const { fn } = stubFetchFull(async () => {
-      active += 1;
-      maxActive = Math.max(maxActive, active);
-      await new Promise((r) => setTimeout(r, 15));
-      active -= 1;
-      return jsonResponse(filesOutdated());
-    });
-    const mods = Array.from({ length: 6 }, (_, i) => makeLocalMod({
-      id: `m${i}`, nexusModIds: [3000 + i], lastCheckedAt: null,
-    }));
-    const onResult = vi.fn();
-    const results = await detectAllUpdates(mods, 'k', onResult, true);
-    // v8：6 个模组 × 双源 = 12 次 fetch；并发上限约束模组 worker，每模组并行 2 请求。
-    expect(fn).toHaveBeenCalledTimes(12);
-    expect(maxActive).toBeLessThanOrEqual(APP_CONFIG.update.concurrency * 2);
-    expect(maxActive).toBeGreaterThanOrEqual(2);
-    expect(onResult).toHaveBeenCalledTimes(6);
-    expect(Object.keys(results)).toHaveLength(6);
-    for (const key of Object.keys(results)) expect(results[key].status).toBe('outdated');
-  });
-
-  it('C-14 detectAllUpdates 全程只请求 files.json，绝不触达 download_link.json', async () => {
-    const { calls } = stubFetchFull(() => jsonResponse(filesOutdated()));
-    const mods = [
-      makeLocalMod({ id: 'a', nexusModIds: [1915], lastCheckedAt: null }),
-      makeLocalMod({ id: 'b', nexusModIds: [2400], lastCheckedAt: null }),
-    ];
-    await detectAllUpdates(mods, 'k', vi.fn(), true);
-    // v8：2 个模组 × 双源 = 4 次请求（files.json + v2 GraphQL），零 download_link。
-    expect(calls).toHaveLength(4);
-    for (const call of calls) {
-      expect(call.url === APP_CONFIG.images.v2BaseUrl || call.url.includes('/files.json')).toBe(true);
-      expect(call.url).not.toMatch(/download_link|getDownloadLink/i);
-    }
-  });
-});
-
 /* ============================================================ D. translateText 集成链路（R71） */
 describe('D. translateText —— 专名保护 → 翻译 → Wiki 译名还原（只外发文本）', () => {
   it('D-8 集成链路：输入英文专名 → 外发占位文本 → 还原为 Wiki 译名', async () => {

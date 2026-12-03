@@ -32,8 +32,8 @@ function makeRaw(id: string, overrides: Record<string, unknown> = {}): Record<st
   return {
     id, name: id, author: '', version: '', description: '', manifest: null,
     updateKeys: [], nexusModIds: [], fileTree: [], fileCount: 0, totalSize: 0,
-    rootFolder: 'root', source: 'folder-zip', uniqueId: id, updateStatus: 'latest',
-    updateInfo: null, checkError: '', lastCheckedAt: null,
+    rootFolder: 'root', source: 'folder-zip', uniqueId: id, 
+    
     addedAt: '2024-01-01T00:00:00Z', ...overrides,
   };
 }

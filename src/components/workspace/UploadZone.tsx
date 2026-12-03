@@ -2,7 +2,6 @@ import { useRef, type ChangeEvent, type DragEvent } from 'react';
 import { useApp } from '../../hooks/useAppState';
 import ProgressBar from './ProgressBar';
 import ParseIssuesPanel from './ParseIssuesPanel';
-import DedupeReportPanel from './DedupeReportPanel';
 
 export interface UploadZoneProps {
   /** 【v47/T03】父级顶层已常驻报告面板时传 false，避免模态内外双份渲染。默认 true 保持 v31/v6 契约。 */
@@ -81,13 +80,6 @@ export default function UploadZone({ showReports = true }: UploadZoneProps) {
         <ParseIssuesPanel
           issues={state.lastParseIssues}
           onClose={actions.clearParseIssues}
-        />
-      )}
-      {/* 【v44】重复报告：上传区下方、失败面板之后；默认收起，只展示路径不改动库。 */}
-      {showReports && Array.isArray(state.dedupeLog) && state.dedupeLog.length > 0 && (
-        <DedupeReportPanel
-          entries={state.dedupeLog}
-          onClose={actions.clearDedupeLog}
         />
       )}
     </section>

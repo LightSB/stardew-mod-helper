@@ -21,12 +21,12 @@ const mocks = vi.hoisted(() => {
     userName: null as string | null, keyMessage: '', idsInput: '', mods: [],
     loadingIds: [], loadErrors: {}, selectedFiles: {}, includeChinese: {}, history: [],
     theme: 'light' as const, fontMode: 'system' as const, tab: 'workspace' as const,
-    localMods: [] as LocalMod[], selectedPackIds: [] as string[], selectedUpdateIds: [] as string[],
-    librarySort: 'name' as const,
+    localMods: [] as LocalMod[], selectedPackIds: [] as string[], 
+    
     folderTreeUi: { checkedFolderKeys: [] as string[], expandMode: 'default' as const, expandedOverrides: {} },
     librarySearch: { query: '' }, explorer: { modId: null as string | null, path: [] as string[] },
-    checkingIds: [] as string[], uploadProgress: null, packProgress: null,
-    libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [], dedupeLog: [],
+    uploadProgress: null, packProgress: null,
+    libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [], 
     fmNav: { path: [] as Array<{ modId: string; nodeId: string | null }>, returnPath: null as unknown, scrollY: 0 },
     fmSelectedNodeKeys: [] as string[], fmClipboard: null as unknown,
   };
@@ -39,20 +39,20 @@ const mocks = vi.hoisted(() => {
     openFolder: vi.fn(), closeFolder: vi.fn(), navigateInto: vi.fn(), navigateUp: vi.fn(),
     uploadFolderZip: vi.fn(async () => undefined), uploadSingleZips: vi.fn(async () => undefined),
     togglePackSelect: vi.fn(), setPackSelect: vi.fn(), clearPackSelection: vi.fn(),
-    removeLocalMod: vi.fn(), checkUpdates: vi.fn(async () => undefined),
-    checkOneUpdate: vi.fn(async () => undefined), packSelected: vi.fn(async () => undefined),
+    removeLocalMod: vi.fn(), 
+    packSelected: vi.fn(async () => undefined),
     setProgress: vi.fn(), toggleModSelect: vi.fn(), setModSelect: vi.fn(),
-    copySelectedModLinks: vi.fn(async () => undefined), copyOutdatedIds: vi.fn(async () => undefined),
-    goOutdatedToDownload: vi.fn(async () => undefined), toggleUpdateSelect: vi.fn(),
-    setUpdateSelect: vi.fn(), setLibrarySort: vi.fn(), setFolderCheck: vi.fn(), clearFolderCheck: vi.fn(),
+    copySelectedModLinks: vi.fn(async () => undefined), 
+    
+    setFolderCheck: vi.fn(), clearFolderCheck: vi.fn(),
     setFolderExpandMode: vi.fn(), toggleFolderExpand: vi.fn(),
     pickFilesIntoNode: vi.fn(async () => undefined), addFolderIntoNode: vi.fn(),
     renameNode: vi.fn(), deleteNode: vi.fn(),
     writeManifest: vi.fn(async () => ({ ok: true })), writeTextFile: vi.fn(async () => ({ ok: true })),
-    appendNameSuffixToAll: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
-    appendNameSuffixToSelected: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
+    
+    
     exportLibrary: vi.fn(), hydrateLibrary: vi.fn(async () => undefined), clearParseIssues: vi.fn(),
-    clearDedupeLog: vi.fn(),
+    
     fmToggleSelect: vi.fn((key: string, selected: boolean) => {
       state.fmSelectedNodeKeys = selected
         ? Array.from(new Set([...state.fmSelectedNodeKeys, key]))
@@ -148,8 +148,8 @@ function makeMod(): LocalMod {
     id: 'm1', name: 'Alpha Mod', author: 'Tester', version: '1.0.0', description: '',
     manifest: null, updateKeys: [], nexusModIds: [1915], fileTree: [d1],
     fileCount: 1, totalSize: 1024, rootFolder: 'AlphaMod', groupPath: 'Mods', source: 'folder-zip',
-    uniqueId: 'alpha', updateStatus: 'latest', updateInfo: null, checkError: '', note: '',
-    degraded: false, lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z',
+    uniqueId: 'alpha', note: '',
+    degraded: false, addedAt: '2024-01-01T00:00:00Z',
   };
 }
 
@@ -160,7 +160,6 @@ beforeEach(() => {
   document.body.style.overflow = '';
   mocks.state.localMods = [makeMod()];
   mocks.state.selectedPackIds = [];
-  mocks.state.selectedUpdateIds = [];
   mocks.state.folderTreeUi = { checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {} };
   mocks.state.librarySearch = { query: '' };
   mocks.state.tab = 'workspace';
@@ -168,7 +167,6 @@ beforeEach(() => {
   mocks.state.fmSelectedNodeKeys = [];
   mocks.state.fmClipboard = null;
   mocks.state.lastParseIssues = [];
-  mocks.state.dedupeLog = [];
 });
 
 afterEach(async () => { await cleanup(); });
@@ -194,7 +192,6 @@ describe('v48/T02 · ⋯ 是唯一入口', () => {
     expect(byLabel('更多操作').getAttribute('aria-expanded')).toBe('true');
     for (const label of [
       '检查更新', '关闭浏览', '添加文件', '新建文件夹',
-      '检测全部', '检测所选', '复制待更新 ID', '重复报告',
       '导出格式 MD', '导出格式 JSON', '导出格式 CSV',
     ]) {
       expect(byLabel(label), `菜单条目 ${label}`).toBeTruthy();
@@ -204,9 +201,9 @@ describe('v48/T02 · ⋯ 是唯一入口', () => {
     expect(document.querySelector('[aria-label="全部折叠"]')).toBeNull();
     expect(panel!.textContent).not.toContain('全部展开');
     expect(panel!.textContent).not.toContain('全部折叠');
-    // 【v52/A4】「按 ID 勾选」行已移除；其余 5 项沿用旧 MenuRow 纯文案契约逐条核验。
+    // 排序 / 检测 / 重复报告 / 批量后缀已移除；仅核验保留的库管理文案。
     for (const title of [
-      '排序切换', '导出清单', '清空本地库', '批量追加名称后缀', '只改勾选模组名称',
+      '导出清单', '清空本地库',
     ]) {
       expect(panel!.textContent, `菜单条目 ${title}`).toContain(title);
     }
@@ -306,7 +303,7 @@ describe('v48/T03 · 底部任务栏收敛', () => {
     await render();
     const bar = document.querySelector('.fm-task-bar')!;
     expect(bar.getAttribute('aria-label')).toBe('文件管理任务栏');
-    expect(bar.querySelectorAll('button').length).toBe(5);
+    expect(bar.querySelectorAll('button').length).toBe(4);
     expect(bar.textContent).not.toContain('更多操作');
     for (const label of ['粘贴到此处', '删除']) {
       expect(bar.querySelector(`[aria-label="${label}"]`), `常态栏不应有 ${label}`).toBeNull();

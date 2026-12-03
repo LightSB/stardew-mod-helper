@@ -111,8 +111,8 @@ function makeRaw(id: string, sourcePath: string, tree: FSTreeNode[], extra: Part
     id, name: id, author: '', version: '', description: '', manifest: null,
     updateKeys: [], nexusModIds: [], fileTree: tree, fileCount: stats.fileCount,
     totalSize: stats.totalSize, rootFolder: sourcePath.split('/').filter(Boolean).pop() ?? '',
-    source: 'folder-zip', uniqueId: id, updateStatus: 'latest', updateInfo: null,
-    checkError: '', lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z', sourcePath,
+    source: 'folder-zip', uniqueId: id, 
+    addedAt: '2024-01-01T00:00:00Z', sourcePath,
     note: `note-${id}`, originalName: `orig-${id}`, ...extra,
   };
 }

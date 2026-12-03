@@ -26,11 +26,11 @@ const { pushToast } = vi.hoisted(() => ({ pushToast: vi.fn() }));
 vi.mock('../src/hooks/useAppState', () => ({
   useApp: () => ({
     state: {
-      selectedPackIds: [], checkingIds: [], selectedFiles: {}, includeChinese: {},
+      selectedPackIds: [], selectedFiles: {}, includeChinese: {},
       keyStatus: 'valid', tier: 'standard',
     },
     actions: {
-      togglePackSelect: vi.fn(), openFolder: vi.fn(), checkOneUpdate: vi.fn(),
+      togglePackSelect: vi.fn(), openFolder: vi.fn(), 
       removeLocalMod: vi.fn(), selectFile: vi.fn(), toggleChinese: vi.fn(), download: vi.fn(),
     },
   }),
@@ -93,8 +93,8 @@ function makeLocalMod(overrides: Partial<LocalMod> = {}): LocalMod {
     id: 'v9-local-1', name: 'Dirty Mod', author: 'Tester', version: '2.9.1',
     description: 'demo', manifest: null, updateKeys: [], nexusModIds: [1915],
     fileTree: [], fileCount: 7, totalSize: 12 * 1024 * 1024, rootFolder: 'Demo',
-    source: 'folder-zip', uniqueId: 'dirty.mod', updateStatus: 'latest',
-    updateInfo: null, checkError: '', lastCheckedAt: '2024-01-01T00:00:00Z',
+    source: 'folder-zip', uniqueId: 'dirty.mod', 
+    
     addedAt: '2024-01-01T00:00:00Z', ...overrides,
   };
 }

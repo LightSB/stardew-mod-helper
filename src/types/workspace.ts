@@ -1,7 +1,5 @@
 /** 【v4】工作区专属领域类型：层级文件树（Blob 字节）＋ IndexedDB 持久化契约。 */
 
-import type { DedupeLogEntry } from './dedupeLog';
-
 /** 【重构 S1】层级文件树节点；data 用 Blob（Q1），nodeId 稳定、name 仅当前层级。 */
 export interface FSTreeNode {
   /** 稳定唯一 id（crypto.randomUUID 兜底）；增删改名定位用，绝不随改名变化 */
@@ -79,20 +77,8 @@ export interface ManifestGroup {
   childIds: string[];
 }
 
-/** 【收敛 Q9/R69】只有两态；"检测中"仍由 checkingIds 表达，不污染此联合类型。 */
-export type UpdateStatus = 'latest' | 'outdated';
-
 /** 本地模组来源。 */
 export type ModSource = 'folder-zip' | 'single-zip';
-
-/** 线上最新主文件信息（只来自 files.json，绝不来自 download_link.json）。 */
-export interface UpdateInfo {
-  modId: number;
-  version: string;
-  /** ISO 8601 UTC */
-  uploadedAt: string;
-  fileId: number;
-}
 
 /** 【v64/T01】LocalMod 角色：唯一真实树持有者 vs 逐 manifest 索引记录。缺省视作 'mod'。 */
 export type ModRole = 'fs-root' | 'mod';
@@ -126,19 +112,13 @@ export interface LocalMod {
   uniqueId: string;
   /** 【v8 需求E】对应 N 网 gameId（缺省用 APP_CONFIG.gameId=1303） */
   gameId?: number;
-  updateStatus: UpdateStatus;
-  updateInfo: UpdateInfo | null;
-  /** 兼容字段（Q9）：语义改为「温和降级注记」；正常检测为 ''，服务层与 note 同步写入 */
-  checkError: string;
-  /** 【新增 R69】温和降级注记；UI 优先读 note ?? checkError */
+  /** 【v67/T04】自愈占位标记文案；仅用于健康横幅，不参与任何版本检测。 */
   note?: string;
-  /** 【新增 R69】是否走了降级分支（files 空/失败/无 modId/版本不可比） */
+  /** 【v67/T02】自愈降级分支标记；仅用于健康守卫，不参与任何版本检测。 */
   degraded?: boolean;
   /** 【新增 R70/Q12】zip 内父文件夹相对路径；空/未定义=无分组 */
   groupPath?: string;
-  /** ISO 8601 UTC；null 表示未检测。缓存判定基准（Q8 10min） */
-  lastCheckedAt: string | null;
-  /** 加入本地库时间（ISO 8601 UTC），时间兜底检测的首次基准 */
+  /** 加入本地库时间（ISO 8601 UTC） */
   addedAt: string;
   /** 【新增 R60】识别到 manifest 的路径；未识别为 ''。仅展示用，不参与打包语义 */
   manifestFoundPath?: string;
@@ -307,7 +287,7 @@ export interface LibraryHealthReport {
 }
 
 /**
- * 【v44】「模组语义」唯一守卫：检测 / 去重统计 / ID 自动勾选 / 文案计数全部经此收口。
+ * 【v44】「模组语义」唯一守卫：ID 自动勾选 / 文案计数 / 搜集中模组统计全部经此收口。
  *
  * 设计口径为 `manifest !== null && !isPlainFolder`。本仓库既有 881 条回归夹具中，
  * 大量真实模组以 `manifest: null` 占位构造；因普通文件夹一律**显式**标记
@@ -357,18 +337,6 @@ export type WriteTextFileReason =
 export type WriteTextFileResult =
   | { ok: true; mod: LocalMod }
   | { ok: false; reason: WriteTextFileReason; message: string };
-
-/** 【v12/R4b】批量追加后缀汇总；Y = skipped + failed。 */
-export interface BatchSuffixSummary {
-  /** 全部本地模组总数 */
-  total: number;
-  /** 成功写入并落库 */
-  updated: number;
-  /** 幂等跳过 */
-  skipped: number;
-  /** 缺 manifest / JSON 非法 / 保存失败 */
-  failed: number;
-}
 
 /**
  * 【v12/R2a】manifest 文本解析契约；二态形状保持不变。
@@ -423,28 +391,10 @@ export interface ModParseOutcome {
   /** 【v64/T02】逐 manifest/plain-folder 的索引记录（fileTree 恒空，指向 fsRoot）。 */
   indexMods?: LocalMod[];
   skipped: SkippedItem[];
-  /** UniqueID 或名称疑似重复的名字，供 UI Toast「检测到 N 个可能重复的模组」 */
-  duplicateNames: string[];
   /** 【新增 R47】识别到的模组根文件夹列表（末级名） */
   recognizedFolders: string[];
   /** 【新增 R70】分组信息，供展开 UI；childIds 为 LocalMod.id */
   groups: ManifestGroup[];
-}
-
-/** 更新检测的单条结果（service 内部吞异常后返回，便于失败隔离）。 */
-export interface UpdateDetectionResult {
-  /** 仅 'latest' | 'outdated' */
-  status: UpdateStatus;
-  updateInfo: UpdateInfo | null;
-  /**
-   * 兼容字段（Q9）：保留以过 tsc / reducer / 旧持久化，语义改为「温和降级注记」。
-   * 正常检测为 ''；降级时为温和文案。服务层始终与 note 同步写入。
-   */
-  checkError: string;
-  /** 【新增 R69】语义字段：温和降级注记；UI 优先读 note ?? checkError */
-  note?: string;
-  /** 【新增 R69】是否走了降级分支（files 空/失败/无 modId/版本不可比） */
-  degraded?: boolean;
 }
 
 /** 【新增 R48/Q8】模组库搜索状态（纯本地，零网络）。 */
@@ -461,7 +411,7 @@ export interface ExplorerState {
 }
 
 /** 统一进度载荷；上传/解压/manifest/检测/打包共用。 */
-export type ProgressPhase = 'reading' | 'unzip' | 'manifest' | 'checking' | 'packing' | 'done';
+export type ProgressPhase = 'reading' | 'unzip' | 'manifest' | 'packing' | 'done';
 export interface ProgressInfo {
   phase: ProgressPhase;
   current: number;
@@ -474,8 +424,6 @@ export type ProgressCallback = (progress: ProgressInfo) => void;
 export type ProgressTarget = 'upload' | 'pack';
 
 /** 【重组】工作区状态切片 = AppState 中 v4 工作区字段的契约。 */
-/** 【v23】本地库排序模式：四态轮换，单一来源为 utils/librarySort.ts。 */
-export type SortMode = 'name' | 'status' | 'folder' | 'modId';
 
 /** 【v23】文件夹树展开模式；手动覆盖优先于该模式。 */
 export type FolderExpandMode = 'default' | 'all' | 'none';
@@ -527,15 +475,8 @@ export interface VirtualNode {
   archivePath?: string;
   /** 【v67/T04】空树但库中有真实记录时的只读占位挂载点；禁止编辑/移动/删除。 */
   recoveryPlaceholder?: boolean;
-  /* ===== 【v52】排序键与项数：渲染派生，全部可选，绝不进 state / 持久化 ===== */
-  /** 【v52】归档视图合成目录的直接子项数；compat 视图缺省回退 source.children.length。 */
+  /** 归档视图合成目录的直接子项数；compat 视图缺省回退 source.children.length。 */
   childCount?: number;
-  /** 【v52】0=子树含 outdated 真实模组，1=否则；缺键回退名称排序。 */
-  sortStatusRank?: number;
-  /** 【v52】排序用完整路径：archivePath / formatModFullPath(mod) / 父路径+自身名。 */
-  sortFolderPath?: string;
-  /** 【v52】子树内真实模组的最小正整数 Nexus ID；缺键回退名称排序。 */
-  sortModId?: number;
 }
 
 /** 【v45 / v50】单一剪贴板的一项；modId + nodeId 唯一定位。nodeId 为 null 表示整包挂载点。 */
@@ -607,15 +548,10 @@ export type FMMoveBatchResult =
 export interface WorkspaceState {
   localMods: LocalMod[];
   selectedPackIds: string[];
-  /** 【v21】待更新勾选（LocalMod.id UUID）；会话内存，绝不持久化。 */
-  selectedUpdateIds: string[];
-  /** 【v23】本地库排序模式；会话内存，检测有 outdated 时自动切 'status'。 */
-  librarySort: SortMode;
   /** 【v23】文件夹树勾选/折叠会话态；会话内存，绝不持久化。 */
   folderTreeUi: FolderTreeUiState;
   librarySearch: LibrarySearchState;
   explorer: ExplorerState;
-  checkingIds: string[];
   uploadProgress: ProgressInfo | null;
   packProgress: ProgressInfo | null;
   libraryHydrated: boolean;
@@ -629,8 +565,6 @@ export interface WorkspaceState {
   librarySearchScrollY: number;
   /** 【v16/R2】最近一次上传的解析失败清单；纯会话内存，绝不持久化 */
   lastParseIssues: SkippedItem[];
-  /** 【v44】最近一次导入的重复报告；纯会话内存，绝不持久化。 */
-  dedupeLog: DedupeLogEntry[];
   /** 【v45】文件管理器导航；第五套会话态，绝不持久化。 */
   fmNav: FMNavState;
   /** 【v45】单一剪贴板；会话态，HYDRATE_LIBRARY 重置。 */

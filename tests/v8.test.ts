@@ -9,15 +9,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { APP_CONFIG, apiPath, resolveGameId } from '../src/config';
 import { buildParsedMod } from '../src/services/modParser';
 import { fetchGraphqlMod, fetchModImages, graphqlRequest } from '../src/services/nexusApi';
-import {
-  compareVersions,
-  decideUpdateStatus,
-  detectAllUpdates,
-  detectModUpdate,
-  fetchLatestVersionViaGraphql,
-  findFileByVersion,
-  pickLatestFile,
-} from '../src/services/updateService';
 import type { GraphqlModPayload, ModFile, NexusGraphqlRequirement } from '../src/types/nexus';
 import type { LocalMod } from '../src/types/workspace';
 import { extractAboutModDescription } from '../src/utils/aboutMod';
@@ -77,7 +68,7 @@ function makeLocalMod(overrides: Partial<LocalMod> = {}): LocalMod {
     },
     updateKeys: ['Nexus:1915'], nexusModIds: [1915], fileTree: [], fileCount: 1,
     totalSize: 1024, rootFolder: 'ContentPatcher', source: 'folder-zip', uniqueId: 'ContentPatcher',
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2025-01-01T00:00:00Z', ...overrides,
   };
 }
@@ -321,122 +312,3 @@ describe('需求 C · graphqlRequest / fetchGraphqlMod / fetchModImages', () => 
 });
 
 /* ==================================================== 需求 E：版本检测 */
-describe('需求 E · N 网 GraphQL 版本双源检测', () => {
-  const file290 = makeFile(111, 'CP_2.9.0.zip', {
-    version: '2.9.0', is_primary: true, uploaded_at: '2026-01-01T00:00:00Z',
-  });
-  const file291 = makeFile(222, 'CP_2.9.1_update.zip', {
-    version: '2.9.1', is_primary: false, uploaded_at: '2026-02-01T00:00:00Z',
-  });
-
-  it('E-1 compareVersions 边界：2.9.0 < 2.9.1、v 前缀、不可解析', () => {
-    expect(compareVersions('2.9.0', '2.9.1')).toBe(-1);
-    expect(compareVersions('v2.9.1', '2.9.0')).toBe(1);
-    expect(compareVersions('2.9.0', '2.9.0')).toBe(0);
-    expect(compareVersions('2.9', '2.9.0')).toBe(0);
-    expect(compareVersions('abc', '2.9.1')).toBeNull();
-  });
-
-  it('E-2 findFileByVersion：去 v 前缀/trim 命中并返回 uploaded_at/file_id，未命中 null', () => {
-    expect(findFileByVersion([file290, file291], 'v2.9.1')).toEqual(file291);
-    expect(findFileByVersion([file290, file291], ' 2.9.1 ')).toEqual(file291);
-    expect(findFileByVersion([file290], '2.9.1')).toBeNull();
-    expect(findFileByVersion([file290], '')).toBeNull();
-  });
-
-  it('E-3 decideUpdateStatus 两态不变，空 infos → latest+degraded', () => {
-    const local = { version: '2.9.0', lastCheckedAt: null, addedAt: '2025-01-01T00:00:00Z' };
-    const newer = { modId: 1915, version: '2.9.1', uploadedAt: '', fileId: 0 };
-    expect(decideUpdateStatus(local, [newer]).status).toBe('outdated');
-    expect(decideUpdateStatus({ ...local, version: '2.9.1' }, [newer]).status).toBe('latest');
-    expect(decideUpdateStatus(local, [])).toMatchObject({ status: 'latest', degraded: true });
-  });
-
-  it('E-4 fetchLatestVersionViaGraphql：命中 version，errors/401/异常 → null', async () => {
-    stubFetch(() => ok({ data: { mod: gqlPayload({ version: ' 2.9.1 ' }) } }));
-    expect(await fetchLatestVersionViaGraphql(1915, 1303, 'k')).toBe('2.9.1');
-    vi.unstubAllGlobals();
-
-    for (const handler of [
-      () => ok({ errors: [{ message: 'no' }] }),
-      () => bad(401),
-      () => { throw new Error('network'); },
-    ]) {
-      stubFetch(handler);
-      expect(await fetchLatestVersionViaGraphql(1915, 1303, 'k')).toBeNull();
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('E-5 核心：local=2.9.0 / files primary=2.9.0 / GraphQL=2.9.1 → outdated 且 updateInfo=2.9.1', async () => {
-    const graphqlBodies: Array<{ query: string; variables: Record<string, string> }> = [];
-    const { calls } = stubFetch((call) => {
-      if (call.url === APP_CONFIG.images.v2BaseUrl) {
-        graphqlBodies.push(bodyOf(call));
-        return ok({ data: { mod: gqlPayload({ version: '2.9.1' }) } });
-      }
-      return ok([file290, file291]);
-    });
-    const result = await detectModUpdate(makeLocalMod({ version: '2.9.0' }), 'k');
-    expect(result.status).toBe('outdated');
-    expect(result.updateInfo).toEqual({
-      modId: 1915, version: '2.9.1',
-      uploadedAt: '2026-02-01T00:00:00Z', fileId: 222,
-    });
-    expect(result.note).toBe('');
-    expect(calls).toHaveLength(2);
-    expect(calls.some((call) => call.url.endsWith('/files.json'))).toBe(true);
-    expect(graphqlBodies[0].query).toContain('ModDetails');
-    expect(graphqlBodies[0].variables).toEqual({ modId: '1915', gameId: '1303' });
-    expect(calls.every((call) => !call.url.includes('download_link'))).toBe(true);
-  });
-
-  it('E-6 files 无 2.9.1 → uploadedAt=\'\' / fileId=0 仍靠版本号判 outdated', async () => {
-    stubFetch((call) =>
-      call.url === APP_CONFIG.images.v2BaseUrl
-        ? ok({ data: { mod: gqlPayload({ version: '2.9.1' }) } })
-        : ok([file290]),
-    );
-    const result = await detectModUpdate(makeLocalMod({ version: '2.9.0' }), 'k');
-    expect(result.status).toBe('outdated');
-    expect(result.updateInfo).toEqual({ modId: 1915, version: '2.9.1', uploadedAt: '', fileId: 0 });
-  });
-
-  it('E-7 GraphQL 失败 → 回退 pickLatestFile（primary 2.9.0 → latest，已知边界）', async () => {
-    stubFetch((call) =>
-      call.url === APP_CONFIG.images.v2BaseUrl
-        ? ok({ errors: [{ message: 'no access' }] })
-        : ok([file290, file291]),
-    );
-    const result = await detectModUpdate(makeLocalMod({ version: '2.9.0' }), 'k');
-    expect(pickLatestFile([file290, file291])).toEqual(file290);
-    expect(result.status).toBe('latest');
-    expect(result.updateInfo?.version).toBe('2.9.0');
-  });
-
-  it('E-8 gameId 透传：detectModUpdate 第 3 参与 localMod.gameId 均生效', async () => {
-    const variables: Record<string, string>[] = [];
-    stubFetch((call) => {
-      if (call.url === APP_CONFIG.images.v2BaseUrl) {
-        variables.push(bodyOf(call).variables);
-        return ok({ data: { mod: gqlPayload({ version: '2.9.1' }) } });
-      }
-      return ok([file290, file291]);
-    });
-    await detectModUpdate(makeLocalMod(), 'k', 4567);
-    await detectAllUpdates([makeLocalMod({ id: 'g', gameId: 4567, lastCheckedAt: null })], 'k', vi.fn(), true);
-    expect(variables).toHaveLength(2);
-    expect(variables.every((v) => v.gameId === '4567')).toBe(true);
-  });
-
-  it('E-9 GraphQL 401 / 网络异常时主流程不崩且温和降级', async () => {
-    stubFetch((call) => {
-      if (call.url === APP_CONFIG.images.v2BaseUrl) return bad(401);
-      return ok([]);
-    });
-    const result = await detectModUpdate(makeLocalMod(), 'SECRET_KEY');
-    expect(result.status).toBe('latest');
-    expect(result.degraded).toBe(true);
-    expect(result.checkError).not.toMatch(/SECRET|401|HTTP|key/i);
-  });
-});

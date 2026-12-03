@@ -22,12 +22,12 @@ const mocks = vi.hoisted(() => {
     userName: null as string | null, keyMessage: '', idsInput: '', mods: [],
     loadingIds: [], loadErrors: {}, selectedFiles: {}, includeChinese: {}, history: [],
     theme: 'light' as const, fontMode: 'system' as const, tab: 'workspace' as const,
-    localMods: [] as LocalMod[], selectedPackIds: [] as string[], selectedUpdateIds: [] as string[],
-    librarySort: 'name' as const,
+    localMods: [] as LocalMod[], selectedPackIds: [] as string[], 
+    
     folderTreeUi: { checkedFolderKeys: [] as string[], expandMode: 'default' as const, expandedOverrides: {} },
     librarySearch: { query: '' }, explorer: { modId: null as string | null, path: [] as string[] },
-    checkingIds: [] as string[], uploadProgress: null, packProgress: null,
-    libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [], dedupeLog: [],
+    uploadProgress: null, packProgress: null,
+    libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [], 
     fmNav: { path: [] as Array<{ modId: string; nodeId: string | null }>, returnPath: null as unknown, scrollY: 0 },
     fmSelectedNodeKeys: [] as string[], fmClipboard: null as unknown,
   };
@@ -40,20 +40,20 @@ const mocks = vi.hoisted(() => {
     openFolder: vi.fn(), closeFolder: vi.fn(), navigateInto: vi.fn(), navigateUp: vi.fn(),
     uploadFolderZip: vi.fn(async () => undefined), uploadSingleZips: vi.fn(async () => undefined),
     togglePackSelect: vi.fn(), setPackSelect: vi.fn(), clearPackSelection: vi.fn(),
-    removeLocalMod: vi.fn(), checkUpdates: vi.fn(async () => undefined),
-    checkOneUpdate: vi.fn(async () => undefined), packSelected: vi.fn(async () => undefined),
+    removeLocalMod: vi.fn(), 
+    packSelected: vi.fn(async () => undefined),
     setProgress: vi.fn(), toggleModSelect: vi.fn(), setModSelect: vi.fn(),
-    copySelectedModLinks: vi.fn(async () => undefined), copyOutdatedIds: vi.fn(async () => undefined),
-    goOutdatedToDownload: vi.fn(async () => undefined), toggleUpdateSelect: vi.fn(),
-    setUpdateSelect: vi.fn(), setLibrarySort: vi.fn(), setFolderCheck: vi.fn(), clearFolderCheck: vi.fn(),
+    copySelectedModLinks: vi.fn(async () => undefined), 
+    
+    setFolderCheck: vi.fn(), clearFolderCheck: vi.fn(),
     setFolderExpandMode: vi.fn(), toggleFolderExpand: vi.fn(),
     pickFilesIntoNode: vi.fn(async () => undefined), addFolderIntoNode: vi.fn(),
     renameNode: vi.fn(), deleteNode: vi.fn(),
     writeManifest: vi.fn(async () => ({ ok: true })), writeTextFile: vi.fn(async () => ({ ok: true })),
-    appendNameSuffixToAll: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
-    appendNameSuffixToSelected: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
+    
+    
     exportLibrary: vi.fn(), hydrateLibrary: vi.fn(async () => undefined), clearParseIssues: vi.fn(),
-    clearDedupeLog: vi.fn(),
+    
     fmToggleSelect: vi.fn((key: string, selected: boolean) => {
       const next = selected
         ? Array.from(new Set([...state.fmSelectedNodeKeys, key]))
@@ -145,8 +145,8 @@ function makeMod(): LocalMod {
     manifest: null, updateKeys: [], nexusModIds: [1915],
     fileTree: [{ nodeId: 'd1', name: 'Docs', kind: 'dir', children: [], size: 0 }, fileNode('f1', 'notes.txt')],
     fileCount: 2, totalSize: 1024, rootFolder: 'AlphaMod', groupPath: 'Mods', source: 'folder-zip',
-    uniqueId: 'alpha', updateStatus: 'latest', updateInfo: null, checkError: '', note: '',
-    degraded: false, lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z',
+    uniqueId: 'alpha', note: '',
+    degraded: false, addedAt: '2024-01-01T00:00:00Z',
   };
 }
 
@@ -156,14 +156,12 @@ beforeEach(() => {
   pushToast.mockClear();
   mocks.state.localMods = [makeMod()];
   mocks.state.selectedPackIds = [];
-  mocks.state.selectedUpdateIds = [];
   mocks.state.folderTreeUi = { checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {} };
   mocks.state.librarySearch = { query: '' };
   mocks.state.fmNav = { path: [{ modId: 'm1', nodeId: null }], returnPath: null, scrollY: 0 };
   mocks.state.fmSelectedNodeKeys = [];
   mocks.state.fmClipboard = null;
   mocks.state.lastParseIssues = [];
-  mocks.state.dedupeLog = [];
 });
 
 afterEach(async () => { await cleanup(); });
@@ -206,7 +204,6 @@ describe('v47 · 多选状态机（hook）', () => {
 
   it('五套勾选零交叉：多选全程不触碰其余四套', async () => {
     mocks.state.selectedPackIds = ['pack-1'];
-    mocks.state.selectedUpdateIds = ['m1'];
     mocks.state.folderTreeUi = {
       checkedFolderKeys: ['folder-1'], expandMode: 'default', expandedOverrides: {},
     };
@@ -219,10 +216,8 @@ describe('v47 · 多选状态机（hook）', () => {
     await act(async () => { api!.enter(); api!.selectAll(['m1::d1']); });
     await act(async () => { api!.exit(); });
     expect(mocks.state.selectedPackIds).toEqual(['pack-1']);
-    expect(mocks.state.selectedUpdateIds).toEqual(['m1']);
     expect(mocks.state.folderTreeUi.checkedFolderKeys).toEqual(['folder-1']);
     expect(mocks.actions.setPackSelect).not.toHaveBeenCalled();
-    expect(mocks.actions.setUpdateSelect).not.toHaveBeenCalled();
     expect(mocks.actions.setFolderCheck).not.toHaveBeenCalled();
   });
 });

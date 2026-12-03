@@ -62,7 +62,7 @@ function makeFsRoot(): LocalMod {
     manifest: null, updateKeys: [], nexusModIds: [],
     fileTree: [dir('cat-mods', 'Mods', [dir('n-docs', 'Docs', [file('f-a', 'a.txt')]), dir('n-pics', 'Pics')])],
     fileCount: 2, totalSize: 3, rootFolder: '', source: 'folder-zip', uniqueId: '',
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z',
   };
 }
@@ -74,7 +74,7 @@ function makeIndexMod(): LocalMod {
     manifest: { Name: 'Alpha Mod', Author: 'T', Version: '1.0.0', Description: '', UpdateKeys: ['Nexus:2400'], UniqueID: 'alpha' },
     updateKeys: ['Nexus:2400'], nexusModIds: [2400], fileTree: [], fileCount: 1, totalSize: 3,
     rootFolder: 'Alpha', source: 'folder-zip', uniqueId: 'alpha', treeRootId: 'n-docs',
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z',
   };
 }

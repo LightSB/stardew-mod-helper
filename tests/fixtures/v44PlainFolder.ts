@@ -1,4 +1,4 @@
-/** 【v44】全量解压 / 重复报告 / 文件夹搜索共用夹具；JSZip 仅作测试 oracle。 */
+/** 【v44】全量解压 / 文件夹搜索共用夹具；JSZip 仅作测试 oracle。 */
 import JSZip from 'jszip';
 import type { ZipEntryHandle } from '../../src/services/zipBackend';
 import type { LocalMod } from '../../src/types/workspace';
@@ -62,10 +62,6 @@ export function makeV44Mod(id: string, overrides: Partial<LocalMod> = {}): Local
     rootFolder: id,
     source: 'folder-zip',
     uniqueId: `v44.${id}`,
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
     addedAt: '2024-01-01T00:00:00Z',
     manifestFoundPath: 'manifest.json',
     manifestDepth: 0,
@@ -95,10 +91,6 @@ export function makePlainFolder(
     rootFolder: 'PlainFolder',
     source: 'folder-zip',
     uniqueId: '',
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
     addedAt: '2024-01-01T00:00:00Z',
     manifestFoundPath: '',
     manifestDepth: -1,

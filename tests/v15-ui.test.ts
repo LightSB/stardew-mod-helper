@@ -116,10 +116,10 @@ function makeMod(overrides: Partial<LocalMod> = {}): LocalMod {
     rootFolder: 'A',
     source: 'folder-zip',
     uniqueId: 'a.mod',
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: '2024-01-01T00:00:00Z',
     groupPath: 'Mods',
     ...overrides,

@@ -36,10 +36,10 @@ function makeRaw(index: number): LocalMod {
     rootFolder: `QAMod${index}`,
     source: 'folder-zip',
     uniqueId: `qa-uid-${index}`,
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: '2024-06-01T00:00:00Z',
     sourcePath: `QA/M${index}/`,
   };

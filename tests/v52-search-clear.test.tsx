@@ -23,15 +23,15 @@ const mocks = vi.hoisted(() => {
     userName: null as string | null, keyMessage: '', idsInput: '', mods: [],
     loadingIds: [], loadErrors: {}, selectedFiles: {}, includeChinese: {}, history: [],
     theme: 'light' as const, fontMode: 'system' as const, tab: 'workspace' as const,
-    localMods: [] as LocalMod[], selectedPackIds: [] as string[], selectedUpdateIds: [] as string[],
-    librarySort: 'name' as const,
+    localMods: [] as LocalMod[], selectedPackIds: [] as string[], 
+    
     folderTreeUi: {
       checkedFolderKeys: [] as string[], expandMode: 'default' as const, expandedOverrides: {} as Record<string, boolean>,
     },
     librarySearch: { query: '' }, explorer: { modId: null as string | null, path: [] as string[] },
-    checkingIds: [] as string[], uploadProgress: null, packProgress: null,
+    uploadProgress: null, packProgress: null,
     libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [],
-    dedupeLog: [] as unknown[],
+    
     fmNav: {
       path: [] as Array<{ modId: string; nodeId: string | null }>,
       returnPath: null as Array<{ modId: string; nodeId: string | null }> | null,
@@ -43,17 +43,17 @@ const mocks = vi.hoisted(() => {
     setLibraryQuery: vi.fn((query: string) => { state.librarySearch = { query }; bump(); }),
     selectByIds: vi.fn(),
     clearPackSelection: vi.fn(() => { state.selectedPackIds = []; bump(); pushToast('已清空 1 个勾选'); }),
-    setLibrarySort: vi.fn(), clearDedupeLog: vi.fn(), clearParseIssues: vi.fn(),
-    clearLocalLibrary: vi.fn(), exportLibrary: vi.fn(), copyOutdatedIds: vi.fn(async () => undefined),
+    clearParseIssues: vi.fn(),
+    clearLocalLibrary: vi.fn(), exportLibrary: vi.fn(), 
     setFolderExpandMode: vi.fn(), toggleFolderExpand: vi.fn(), setFolderCheck: vi.fn(),
-    checkUpdates: vi.fn(async () => undefined), setSearchScrollY: vi.fn(), setLibraryScrollY: vi.fn(),
+    setSearchScrollY: vi.fn(), setLibraryScrollY: vi.fn(),
     fmNavigate: vi.fn(), fmToggleSelect: vi.fn(), fmCopy: vi.fn(), fmCut: vi.fn(),
     fmClearClipboard: vi.fn(), fmPaste: vi.fn(async () => ({ ok: true, count: 0 })),
     fmMove: vi.fn(async () => ({ ok: true, count: 0 })),
     fmCompress: vi.fn(async () => undefined),
     pickFilesIntoNode: vi.fn(async () => undefined), addFolderIntoNode: vi.fn(),
-    appendNameSuffixToAll: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
-    appendNameSuffixToSelected: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
+    
+    
   };
   return {
     state, actions, pushToast, bump,
@@ -87,7 +87,7 @@ function makeMod(id: string, rootFolder: string, nexusModIds: number[]): LocalMo
     updateKeys: [], nexusModIds,
     fileTree: [{ nodeId: `f-${id}`, name: 'manifest.json', kind: 'file', children: [], data: new Blob(['{}']), size: 2 }],
     fileCount: 1, totalSize: 2, rootFolder, source: 'folder-zip', uniqueId: id,
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z', sourcePath: `${rootFolder}/`,
   };
 }
@@ -98,14 +98,12 @@ let container: HTMLDivElement | null = null;
 function resetState(): void {
   mocks.state.localMods = [makeMod('m1', 'Alpha', [2400])];
   mocks.state.selectedPackIds = [];
-  mocks.state.selectedUpdateIds = [];
   mocks.state.folderTreeUi = {
     checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {},
   };
   mocks.state.fmSelectedNodeKeys = [];
   mocks.state.librarySearch = { query: '' };
   mocks.state.fmNav = { path: [], returnPath: null, scrollY: 0 };
-  mocks.state.dedupeLog = [];
   vi.clearAllMocks();
 }
 
@@ -150,7 +148,7 @@ describe('v52 · UI 减项', () => {
     expect(document.querySelector('[aria-label="按 ID 勾选模组"]')).toBeNull();
     const bar = document.querySelector('.fm-task-bar')!;
     // 【v56/BugFix】常态栏去除「粘贴/删除」：7 → 5 格。
-    expect(bar.querySelectorAll('button')).toHaveLength(5);
+    expect(bar.querySelectorAll('button')).toHaveLength(4);
     expect(bar.textContent).not.toContain('搜索');
     await click(byLabel('更多操作'));
     expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('按 ID 勾选');
@@ -181,14 +179,12 @@ describe('v52 · 顶部清空联动', () => {
   it('③ 清空文本与打包勾选同清，其余四套逐项不变', async () => {
     mocks.state.librarySearch = { query: '2400' };
     mocks.state.selectedPackIds = ['m1'];
-    mocks.state.selectedUpdateIds = ['u1'];
     mocks.state.folderTreeUi = {
       checkedFolderKeys: ['folder:Alpha'], expandMode: 'default', expandedOverrides: {},
     };
     mocks.state.fmSelectedNodeKeys = ['m1::f-m1'];
     await render();
     const before = {
-      update: [...mocks.state.selectedUpdateIds],
       folder: [...mocks.state.folderTreeUi.checkedFolderKeys],
       fm: [...mocks.state.fmSelectedNodeKeys],
     };
@@ -196,7 +192,6 @@ describe('v52 · 顶部清空联动', () => {
     expect(mocks.state.librarySearch.query).toBe('');
     expect(mocks.state.selectedPackIds).toEqual([]);
     expect(mocks.actions.clearPackSelection).toHaveBeenCalledTimes(1);
-    expect(mocks.state.selectedUpdateIds).toEqual(before.update);
     expect(mocks.state.folderTreeUi.checkedFolderKeys).toEqual(before.folder);
     expect(mocks.state.fmSelectedNodeKeys).toEqual(before.fm);
   });

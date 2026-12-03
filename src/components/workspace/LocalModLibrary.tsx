@@ -1,25 +1,20 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { APP_CONFIG } from '../../config';
 import { useApp } from '../../hooks/useAppState';
 import { useRestoreScroll } from '../../hooks/useRestoreScroll';
-import { useToast } from '../../hooks/useToast';
 import type { ExportFormat } from '../../services/exportService';
-import type { BatchSuffixSummary, FolderTreeUiState, LocalMod, SortMode } from '../../types/workspace';
-import { isRealMod } from '../../types/workspace';
+import type { FolderTreeUiState } from '../../types/workspace';
 import { formatFileSize } from '../../utils/format';
 import {
   buildFolderTree,
   collectDescendantKeys,
   getFolderCheckStateByModIds,
-  resolveCheckModIds,
   resolveCheckedModIdSet,
   type FolderTreeNode,
 } from '../../utils/folderTree';
-import { compareNodesBySort, nextSortMode } from '../../utils/librarySort';
-import { collectOutdatedModIds } from '../../utils/outdatedMods';
+import { compareNodesBySort } from '../../utils/librarySort';
 import EmptyState from '../ui/EmptyState';
 import Skeleton from '../ui/Skeleton';
-import BatchSuffixDialog from './BatchSuffixDialog';
 import FileTreeExplorer from './FileTreeExplorer';
 import FolderTreeNodeRow from './FolderTreeNodeRow';
 import LibraryActionsMenu from './LibraryActionsMenu';
@@ -35,92 +30,41 @@ const DEFAULT_FOLDER_TREE_UI: FolderTreeUiState = {
   expandedOverrides: {},
 };
 
-/** 分段①：上传 + 范围检测 + 四态排序 + 真实层级文件夹树 + 模组卡片。 */
+/** 上传 + 固定 A–Z 真实层级文件夹树 + 模组卡片。 */
 export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
   const { state, actions } = useApp();
   // 【v15/R1】关闭浏览后回到进入前的列表位置；浏览态下 enabled=false，不消费存档。
   useRestoreScroll(state.libraryScrollY, state.explorer.modId === null, () =>
     actions.setLibraryScrollY(0),
   );
-  const { pushToast } = useToast();
-  // 【v52/T02】按 ID 勾选卡片与 showIds 局部态已移除；APP_CONFIG.storageKeys.showIds 常量保留兼容。
   const [exportFormat, setExportFormat] = useState<ExportFormat>('md');
-  const [batchSuffixOpen, setBatchSuffixOpen] = useState(false);
-  /** 【v14】两个入口共用同一弹窗，仅作用范围不同；全改入口保持原行为。 */
-  const [batchScope, setBatchScope] = useState<'all' | 'selected'>('all');
-  /** 【v23】检测开始瞬间记录分母；APPLY_UPDATE_RESULT 会逐条缩短 checkingIds。 */
-  const checkingTotalRef = useRef(0);
 
-  const handleBatchSuffix = async (suffix: string): Promise<BatchSuffixSummary> => {
-    const summary = batchScope === 'selected'
-      ? await actions.appendNameSuffixToSelected(suffix)
-      : await actions.appendNameSuffixToAll(suffix);
-    pushToast(
-      `已更新 ${summary.updated} 个，跳过 ${summary.skipped + summary.failed} 个（其中失败 ${summary.failed} 个）`,
-      summary.failed > 0 ? 'info' : 'success',
-    );
-    return summary;
-  };
-
-  const batchMods = useMemo<LocalMod[]>(
-    () => (batchScope === 'selected'
-      ? state.localMods.filter((mod) => isRealMod(mod) && state.selectedPackIds.includes(mod.id))
-      : state.localMods.filter(isRealMod)),
-    [batchScope, state.localMods, state.selectedPackIds],
-  );
-  const batchSampleName = batchMods.length > 0
-    ? String(batchMods[0].name ?? '').trim()
-    : '';
-
-  const sort: SortMode = state.librarySort ?? 'name';
   const folderTreeUi: FolderTreeUiState = state.folderTreeUi ?? DEFAULT_FOLDER_TREE_UI;
-
-  /** 【v23】树结构只随本地模组变化重建；排序/勾选/折叠仅改变展示与范围。 */
   const tree = useMemo(() => buildFolderTree(state.localMods), [state.localMods]);
   const checkedKeys = useMemo(
     () => new Set(folderTreeUi.checkedFolderKeys),
     [folderTreeUi.checkedFolderKeys],
   );
-  const targetLocalIds = useMemo(
-    () => resolveCheckModIds(tree, checkedKeys),
-    [tree, checkedKeys],
-  );
-  /** 【v26/A2】检测与文件夹勾选框的点击语义只认 checkedFolderKeys 解析出的实际模组。 */
+  /** 【v26/A2】文件夹勾选框只认 checkedFolderKeys 解析出的实际模组。 */
   const folderCheckedModIds = useMemo(
     () => resolveCheckedModIdSet(tree, checkedKeys),
     [tree, checkedKeys],
   );
-  /**
-   * 【v33】展示用三态集合 = 文件夹勾选解析集 ∪ 打包选中集。
-   * 仅用于复选框显示，不参与检测范围，也不写回任何勾选状态。
-   */
+  /** 【v33】展示用集合 = 文件夹勾选解析集 ∪ 打包选中集。 */
   const checkedModIds = useMemo(
     () => new Set<string>([...folderCheckedModIds, ...state.selectedPackIds]),
     [folderCheckedModIds, state.selectedPackIds],
   );
-  /** 【v33】同一文件夹内置顶的模组集合，排序键仍由 FolderTreeNodeRow 内部处理。 */
-  const pinnedModIds = useMemo(
-    () => new Set<string>(state.selectedPackIds),
-    [state.selectedPackIds],
-  );
   const rootNodes = useMemo(
-    () => [...tree.roots].sort((a, b) => compareNodesBySort(a, b, sort)),
-    [tree.roots, sort],
+    () => [...tree.roots].sort((a, b) => compareNodesBySort(a, b)),
+    [tree.roots],
   );
 
   const handleToggleFolderCheck = (node: FolderTreeNode): void => {
-    // 已全选（覆盖完整）时点击 = 清空整棵子树；否则 = 全选整棵子树。
     const fullyChecked = getFolderCheckStateByModIds(node, folderCheckedModIds) === 'checked';
     actions.setFolderCheck(collectDescendantKeys(node), !fullyChecked);
   };
 
-  const checking = state.checkingIds.length > 0;
-  // 【v44】检测分母只算真实模组：普通文件夹虽在库中可见，但不参与版本检测。
-  const realModCount = state.localMods.filter(isRealMod).length;
-  const total = checkingTotalRef.current > 0
-    ? checkingTotalRef.current
-    : Math.max(1, state.checkingIds.length);
-  const done = Math.min(total, Math.max(0, total - state.checkingIds.length));
   const totalSize = state.localMods.reduce((sum, mod) => sum + mod.totalSize, 0);
   const overSoftLimit = totalSize > APP_CONFIG.librarySoftLimitBytes;
 
@@ -175,25 +119,7 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
           ) : (
             <>
               {state.localMods.length > 0 && (
-                <div className="mt-3 grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    className="primary-btn h-11 w-full truncate whitespace-nowrap px-2 text-[11px]"
-                    disabled={checking}
-                    aria-label={checking ? undefined : checkedKeys.size > 0 ? `检测所选（${checkedKeys.size}）` : '检测全部'}
-                    onClick={() => {
-                      checkingTotalRef.current = checkedKeys.size === 0
-                        ? realModCount
-                        : targetLocalIds.length;
-                      if (checkedKeys.size === 0) {
-                        void actions.checkUpdates(false);
-                      } else {
-                        void actions.checkUpdates(false, targetLocalIds);
-                      }
-                    }}
-                  >
-                    {checking ? `检测中 ${done}/${total}` : checkedKeys.size > 0 ? `检测所选（${checkedKeys.size}）` : '检测全部'}
-                  </button>
+                <div className="mt-3 grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     className="secondary-btn h-11 w-full truncate whitespace-nowrap px-2 text-[11px]"
@@ -203,27 +129,10 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                     打包所选
                   </button>
                   <LibraryActionsMenu
-                    sort={sort}
                     exportFormat={exportFormat}
-                    onToggleSort={() => actions.setLibrarySort(nextSortMode(sort))}
                     onExportFormatChange={(format) => setExportFormat(format)}
                     onExport={(format) => actions.exportLibrary(format)}
                     onClear={() => actions.clearLocalLibrary()}
-                    onBatchAppendSuffix={() => {
-                      setBatchScope('all');
-                      setBatchSuffixOpen(true);
-                    }}
-                    batchSuffixDisabled={state.localMods.length === 0}
-                    onBatchAppendSuffixSelected={() => {
-                      setBatchScope('selected');
-                      setBatchSuffixOpen(true);
-                    }}
-                    selectedCount={state.selectedPackIds.length}
-                    selectedSuffixDisabled={
-                      state.localMods.length === 0 || state.selectedPackIds.length === 0
-                    }
-                    onCopyOutdatedIds={() => void actions.copyOutdatedIds()}
-                    outdatedCount={collectOutdatedModIds(state.localMods).length}
                   />
                 </div>
               )}
@@ -245,10 +154,8 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                       key={node.key}
                       node={node}
                       depth={0}
-                      sort={sort}
                       checkedKeys={checkedKeys}
                       checkedModIds={checkedModIds}
-                      pinnedModIds={pinnedModIds}
                       expandMode={folderTreeUi.expandMode}
                       expandedOverrides={folderTreeUi.expandedOverrides}
                       onToggleCheck={handleToggleFolderCheck}
@@ -259,10 +166,8 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                     <FolderTreeNodeRow
                       node={tree.ungrouped}
                       depth={0}
-                      sort={sort}
                       checkedKeys={checkedKeys}
                       checkedModIds={checkedModIds}
-                      pinnedModIds={pinnedModIds}
                       expandMode={folderTreeUi.expandMode}
                       expandedOverrides={folderTreeUi.expandedOverrides}
                       onToggleCheck={handleToggleFolderCheck}
@@ -270,17 +175,6 @@ export default function LocalModLibrary({ onGoPack }: LocalModLibraryProps) {
                     />
                   )}
                 </div>
-              )}
-
-              {batchSuffixOpen && (
-                <BatchSuffixDialog
-                  mods={batchMods}
-                  total={batchMods.length}
-                  scope={batchScope}
-                  sampleName={batchSampleName}
-                  onCancel={() => setBatchSuffixOpen(false)}
-                  onConfirm={handleBatchSuffix}
-                />
               )}
             </>
           )}

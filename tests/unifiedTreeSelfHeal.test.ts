@@ -60,12 +60,12 @@ function indexMod(
     rootFolder: sourcePath.split('/').pop() ?? '',
     source: 'folder-zip',
     uniqueId: id,
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
+    
+    
+    
     note: `note-${id}`,
     originalName: `orig-${id}`,
-    lastCheckedAt: '2024-02-01T00:00:00Z',
+    
     addedAt: '2024-01-01T00:00:00Z',
     sourcePath,
     treeRootId: 'stale-root-id',

@@ -30,13 +30,13 @@ const mocks = vi.hoisted(() => {
     userName: null as string | null, keyMessage: '', idsInput: '', mods: [],
     loadingIds: [], loadErrors: {}, selectedFiles: {}, includeChinese: {}, history: [],
     theme: 'light' as const, fontMode: 'system' as const, tab: 'workspace' as const,
-    localMods: [] as LocalMod[], selectedPackIds: [] as string[], selectedUpdateIds: [] as string[],
-    librarySort: 'name' as const,
+    localMods: [] as LocalMod[], selectedPackIds: [] as string[], 
+    
     folderTreeUi: { checkedFolderKeys: [] as string[], expandMode: 'default' as const, expandedOverrides: {} },
     librarySearch: { query: '' }, explorer: { modId: null as string | null, path: [] as string[] },
-    checkingIds: [] as string[], uploadProgress: null, packProgress: null,
+    uploadProgress: null, packProgress: null,
     libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [],
-    dedupeLog: [],
+    
     fmNav: { path: [] as Array<{ modId: string; nodeId: string | null }>, returnPath: [] as Array<{ modId: string; nodeId: string | null }>, scrollY: 0 },
     fmSelectedNodeKeys: [] as string[], fmClipboard: null as unknown,
   };
@@ -49,20 +49,20 @@ const mocks = vi.hoisted(() => {
     openFolder: vi.fn(), closeFolder: vi.fn(), navigateInto: vi.fn(), navigateUp: vi.fn(),
     uploadFolderZip: vi.fn(async () => undefined), uploadSingleZips: vi.fn(async () => undefined),
     togglePackSelect: vi.fn(), setPackSelect: vi.fn(), clearPackSelection: vi.fn(),
-    removeLocalMod: vi.fn(), checkUpdates: vi.fn(async () => undefined),
-    checkOneUpdate: vi.fn(async () => undefined), packSelected: vi.fn(async () => undefined),
+    removeLocalMod: vi.fn(), 
+    packSelected: vi.fn(async () => undefined),
     setProgress: vi.fn(), toggleModSelect: vi.fn(), setModSelect: vi.fn(),
-    copySelectedModLinks: vi.fn(async () => undefined), copyOutdatedIds: vi.fn(async () => undefined),
-    goOutdatedToDownload: vi.fn(async () => undefined), toggleUpdateSelect: vi.fn(),
-    setUpdateSelect: vi.fn(), setLibrarySort: vi.fn(), setFolderCheck: vi.fn(), clearFolderCheck: vi.fn(),
+    copySelectedModLinks: vi.fn(async () => undefined), 
+    
+    setFolderCheck: vi.fn(), clearFolderCheck: vi.fn(),
     setFolderExpandMode: vi.fn(), toggleFolderExpand: vi.fn(),
     pickFilesIntoNode: vi.fn(async () => undefined), addFolderIntoNode: vi.fn(),
     renameNode: vi.fn(), deleteNode: vi.fn(),
     writeManifest: vi.fn(async () => ({ ok: true })), writeTextFile: vi.fn(async () => ({ ok: true })),
-    appendNameSuffixToAll: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
-    appendNameSuffixToSelected: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
+    
+    
     exportLibrary: vi.fn(), hydrateLibrary: vi.fn(async () => undefined), clearParseIssues: vi.fn(),
-    clearDedupeLog: vi.fn(),
+    
     fmToggleSelect: vi.fn(), clearFMSelection: vi.fn(), fmCopy: vi.fn(), fmCut: vi.fn(),
     fmClearClipboard: vi.fn(), fmPaste: vi.fn(async () => ({ ok: true, count: 0 })),
     fmMove: vi.fn(async () => ({ ok: true, count: 0 })),
@@ -162,8 +162,8 @@ function makeMod(): LocalMod {
       fileNode('f5', 'data.xnb', 'application/octet-stream', 'binary'),
     ],
     fileCount: 5, totalSize: 1024, rootFolder: 'AlphaMod', groupPath: 'Mods', source: 'folder-zip',
-    uniqueId: 'alpha', updateStatus: 'latest', updateInfo: null, checkError: '', note: '',
-    degraded: false, lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z',
+    uniqueId: 'alpha', note: '',
+    degraded: false, addedAt: '2024-01-01T00:00:00Z',
   };
 }
 
@@ -184,13 +184,11 @@ beforeEach(() => {
   const mod = makeMod();
   mocks.state.localMods = [mod];
   mocks.state.selectedPackIds = [];
-  mocks.state.selectedUpdateIds = [];
   mocks.state.folderTreeUi = { checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {} };
   mocks.state.librarySearch = { query: '' };
   mocks.state.fmNav = { path: [{ modId: 'm1', nodeId: null }], returnPath: [], scrollY: 0 };
   mocks.state.fmSelectedNodeKeys = [];
   mocks.state.fmClipboard = null;
-  mocks.state.dedupeLog = [];
 });
 
 afterEach(async () => {
@@ -415,13 +413,13 @@ describe('v46 · 任务栏入口与打包所选文案', () => {
   // 【v56/BugFix】底部粘贴/删除格已移除；保留 5 个底栏入口 + 右上角「更多操作」。
   it('5 个底栏入口齐全、粘贴/删除不再渲染，「打包所选」textContent 逐字不变', async () => {
     await render();
-    for (const label of ['选择', '排序', '上传', '打包所选', '压缩所选', '更多操作']) {
+    for (const label of ['选择', '上传', '打包所选', '压缩所选', '更多操作']) {
       expect(allByLabel(label).length, `任务栏入口 ${label}`).toBeGreaterThan(0);
     }
     const bar = document.querySelector('.fm-task-bar')!;
     expect(bar.querySelector('[aria-label="粘贴到此处"]')).toBeNull();
     expect(bar.querySelector('[aria-label="删除"]')).toBeNull();
-    expect(bar.querySelectorAll('button')).toHaveLength(5);
+    expect(bar.querySelectorAll('button')).toHaveLength(4);
     const packButton = Array.from(document.querySelectorAll('button')).find(
       (button) => button.textContent?.trim() === '打包所选',
     );
@@ -449,13 +447,6 @@ describe('v46 · 任务栏入口与打包所选文案', () => {
     expect(byLabel('搜索模组库')).toBeTruthy();
     expect(byLabel('收起搜索')).toBeTruthy();
   });
-
-  it('排序入口走 nextSortMode（name → status）', async () => {
-    await render();
-    mocks.actions.setLibrarySort.mockClear();
-    await click(allByLabel('排序')[0]);
-    expect(mocks.actions.setLibrarySort).toHaveBeenCalledWith('status');
-  });
 });
 
 describe('v46 · 五套勾选严格隔离', () => {
@@ -472,15 +463,13 @@ describe('v46 · 五套勾选严格隔离', () => {
     await flush();
     expect(mocks.actions.fmCompress).toHaveBeenCalledWith([{ modId: 'm1', nodeId: 'f1' }]);
     expect(mocks.actions.setPackSelect).not.toHaveBeenCalled();
-    expect(mocks.actions.setUpdateSelect).not.toHaveBeenCalled();
     expect(mocks.actions.setFolderCheck).not.toHaveBeenCalled();
     expect(mocks.actions.setModSelect).not.toHaveBeenCalled();
     expect(mocks.state.selectedPackIds).toEqual([]);
-    expect(mocks.state.selectedUpdateIds).toEqual([]);
     expect(mocks.state.folderTreeUi.checkedFolderKeys).toEqual([]);
   });
 
-  it('打包所选只读 onGoPack，不写 fmSelectedNodeKeys / selectedUpdateIds / checkedFolderKeys', async () => {
+  it('打包所选只读 onGoPack，不写 fmSelectedNodeKeys / checkedFolderKeys', async () => {
     mocks.state.fmSelectedNodeKeys = ['m1::f1'];
     await render();
     mocks.actions.fmToggleSelect.mockClear();
@@ -490,7 +479,6 @@ describe('v46 · 五套勾选严格隔离', () => {
     await click(packButton);
     expect(onGoPack).toHaveBeenCalled();
     expect(mocks.actions.fmToggleSelect).not.toHaveBeenCalled();
-    expect(mocks.state.selectedUpdateIds).toEqual([]);
     expect(mocks.state.folderTreeUi.checkedFolderKeys).toEqual([]);
   });
 

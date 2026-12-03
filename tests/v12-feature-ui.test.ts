@@ -8,28 +8,26 @@ import { join } from 'node:path';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import BatchSuffixDialog from '../src/components/workspace/BatchSuffixDialog';
 import FileTreeExplorer from '../src/components/workspace/FileTreeExplorer';
 import ImagePreviewDialog from '../src/components/workspace/ImagePreviewDialog';
 import LibraryActionsMenu, { type LibraryActionsMenuProps } from '../src/components/workspace/LibraryActionsMenu';
 import LocalModCard from '../src/components/workspace/LocalModCard';
 import LocalModLibrary from '../src/components/workspace/LocalModLibrary';
 import ManifestEditDialog from '../src/components/workspace/ManifestEditDialog';
-import type { FSTreeNode, LocalMod, SortMode, WriteManifestResult } from '../src/types/workspace';
+import type { FSTreeNode, LocalMod, WriteManifestResult } from '../src/types/workspace';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const mocks = vi.hoisted(() => ({
   pushToast: vi.fn(),
   writeManifest: vi.fn(async (_modId: string, _nodeId: string, _text: string): Promise<WriteManifestResult> => ({ ok: true, mod: null as unknown as LocalMod })),
-  appendNameSuffixToAll: vi.fn(async () => ({ total: 1, updated: 1, skipped: 0, failed: 0 })),
+  
   translateText: vi.fn(),
   state: {
     apiKey: '', keyStatus: 'unset', tier: 'standard',
-    selectedPackIds: [] as string[], checkingIds: [] as string[],
+    selectedPackIds: [] as string[], 
     // 【v21】排序与待更新勾选均提升为全局会话态；mock 需随组件契约一起补齐。
-    selectedUpdateIds: [] as string[],
-    librarySort: 'name' as SortMode,
+    
     localMods: [] as LocalMod[], libraryHydrated: true,
     explorer: { modId: null as string | null, path: [] as string[] },
     uploadProgress: null,
@@ -43,13 +41,12 @@ vi.mock('../src/hooks/useAppState', () => ({
       closeFolder: vi.fn(), navigateInto: vi.fn(), navigateUp: vi.fn(),
       addFolderIntoNode: vi.fn(), pickFilesIntoNode: vi.fn(),
       renameNode: vi.fn(), deleteNode: vi.fn(),
-      openFolder: vi.fn(), togglePackSelect: vi.fn(), checkOneUpdate: vi.fn(),
-      removeLocalMod: vi.fn(), checkUpdates: vi.fn(), clearLocalLibrary: vi.fn(),
+      openFolder: vi.fn(), togglePackSelect: vi.fn(), 
+      removeLocalMod: vi.fn(), clearLocalLibrary: vi.fn(),
       exportLibrary: vi.fn(), uploadFolderZip: vi.fn(), uploadSingleZips: vi.fn(),
       // 【v21】排序改为全局 action；mock 写回 state，触发后续 render 读取新排序。
-      setLibrarySort: vi.fn((sort: SortMode) => { mocks.state.librarySort = sort; }),
       writeManifest: mocks.writeManifest,
-      appendNameSuffixToAll: mocks.appendNameSuffixToAll,
+      
     },
   }),
 }));
@@ -133,8 +130,8 @@ function makeMod(overrides: Partial<LocalMod> = {}): LocalMod {
       data: blob, size: blob.size, mime: 'application/json',
     }],
     fileCount: 2, totalSize: 4096, rootFolder: 'CP', source: 'folder-zip',
-    uniqueId: 'english.mod', updateStatus: 'latest', updateInfo: null, checkError: '',
-    lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z', groupPath: 'Mods',
+    uniqueId: 'english.mod', 
+    addedAt: '2024-01-01T00:00:00Z', groupPath: 'Mods',
     ...overrides,
   };
 }
@@ -143,8 +140,6 @@ beforeEach(() => {
   mocks.pushToast.mockClear();
   mocks.writeManifest.mockReset();
   mocks.writeManifest.mockResolvedValue({ ok: true, mod: makeMod() });
-  mocks.appendNameSuffixToAll.mockReset();
-  mocks.appendNameSuffixToAll.mockResolvedValue({ total: 6, updated: 6, skipped: 0, failed: 0 });
   mocks.translateText.mockReset();
   mocks.translateText.mockResolvedValue({
     text: '（译文）English Mod', sourceLang: 'en', targetLang: 'zh-CN',
@@ -152,9 +147,6 @@ beforeEach(() => {
   });
   mocks.state.localMods = [];
   mocks.state.selectedPackIds = [];
-  mocks.state.selectedUpdateIds = [];
-  mocks.state.librarySort = 'name';
-  mocks.state.checkingIds = [];
   mocks.state.explorer = { modId: null, path: [] };
 });
 
@@ -400,7 +392,7 @@ describe('R2 · FileTreeExplorer 四路分流', () => {
 
 function menuProps(overrides: Partial<LibraryActionsMenuProps> = {}): LibraryActionsMenuProps {
   return {
-    sort: 'name', exportFormat: 'md', showIds: false, onToggleSort: vi.fn(), onToggleIds: vi.fn(),
+    exportFormat: 'md', showIds: false, onToggleIds: vi.fn(),
     onExportFormatChange: vi.fn(), onExport: vi.fn(), onClear: vi.fn(),
     ...overrides,
   };
@@ -435,22 +427,6 @@ describe('R3 · LibraryActionsMenu 定位与竖排', () => {
     expect(document.querySelector('[role="menu"]')).not.toBeNull();
     await unmount(mounted);
   });
-
-  it('D4-2 批量行可选：传入回调才渲染；点击回调且菜单关闭', async () => {
-    const onBatchAppendSuffix = vi.fn();
-    const props = menuProps({ onBatchAppendSuffix });
-    const mounted = mount(React.createElement(LibraryActionsMenu, props));
-    await render(mounted, React.createElement(LibraryActionsMenu, props));
-    await openMenu(mounted);
-    const row = byText(mounted, '[role="menuitem"]', '批量追加名称后缀');
-    expect(row.className).toContain('tap-target');
-    expect(row.textContent).toContain('追加到全部本地模组');
-    await click(mounted, row);
-    expect(onBatchAppendSuffix).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('[role="menu"]')).toBeNull();
-    await unmount(mounted);
-  });
-
   it('D4-3 fixed 锚定按钮 rect、宽度用 dvw 且视口夹紧（320px）', async () => {
     const originalWidth = window.innerWidth;
     const originalHeight = window.innerHeight;
@@ -582,116 +558,4 @@ describe('R1/R4a · LocalModCard 完整路径与写入本地', () => {
 });
 
 /* =========================================================== R4b 批量弹窗 */
-
-describe('R4b · BatchSuffixDialog', () => {
-  it('D6-1 N/M 实时预览 + trim + 二次确认', async () => {
-    const mods = [makeMod({ id: 'a', name: 'Alpha' }), makeMod({ id: 'b', name: 'Beta 汉化版' })];
-    const onConfirm = vi.fn(async () => ({ total: 2, updated: 1, skipped: 1, failed: 0 }));
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    const mounted = mount(React.createElement(BatchSuffixDialog, {
-      mods, total: 2, scope: 'all', onCancel: vi.fn(), onConfirm,
-    }));
-    await render(mounted, React.createElement(BatchSuffixDialog, {
-      mods, total: 2, scope: 'all', onCancel: vi.fn(), onConfirm,
-    }));
-    expect(document.body.textContent).toContain('全部 2 个');
-    await change(mounted, byLabel(mounted, '后缀文本'), '  汉化版  ');
-    expect(document.body.textContent).toContain('预计更新 1 个，预计跳过 1 个');
-    await click(mounted, byLabel(mounted, '确认批量追加后缀'));
-    expect(confirmSpy.mock.calls[0][0]).toContain('全部 2 个');
-    expect(confirmSpy.mock.calls[0][0]).toContain('预计跳过 1 个');
-    expect(onConfirm).toHaveBeenCalledWith('汉化版');
-    await unmount(mounted);
-  });
-
-  it('D6-2 空/纯空白输入不写入，就地提示', async () => {
-    const onConfirm = vi.fn(async () => ({ total: 1, updated: 0, skipped: 0, failed: 0 }));
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    const mounted = mount(React.createElement(BatchSuffixDialog, {
-      mods: [makeMod()], total: 1, scope: 'all', onCancel: vi.fn(), onConfirm,
-    }));
-    await render(mounted, React.createElement(BatchSuffixDialog, {
-      mods: [makeMod()], total: 1, scope: 'all', onCancel: vi.fn(), onConfirm,
-    }));
-    await click(mounted, byLabel(mounted, '确认批量追加后缀'));
-    expect(byText(mounted, '[role="alert"]', '请输入后缀文本')).not.toBeNull();
-    await change(mounted, byLabel(mounted, '后缀文本'), '   ');
-    await click(mounted, byLabel(mounted, '确认批量追加后缀'));
-    expect(onConfirm).not.toHaveBeenCalled();
-    expect(confirmSpy).not.toHaveBeenCalled();
-    await unmount(mounted);
-  });
-});
-
 /* ================================================== R1/R4b 本地库集成 */
-
-describe('R1/R4b · LocalModLibrary 平铺与批量入口', () => {
-  it('D7-1 6 个同父模组平铺渲染，无折叠头，排序统一', async () => {
-    mocks.state.localMods = Array.from({ length: 6 }, (_, index) => makeMod({
-      id: `m${index}`,
-      name: `Mod ${String.fromCharCode(70 - index)}`,
-      updateStatus: index === 3 ? 'outdated' : 'latest',
-    }));
-    const mounted = mount(React.createElement(LocalModLibrary, { onGoPack: vi.fn() }));
-    await render(mounted, React.createElement(LocalModLibrary, { onGoPack: vi.fn() }));
-    expect(document.querySelectorAll('article[aria-label^="本地模组 "]')).toHaveLength(6);
-    expect(document.body.textContent).not.toContain('个子模组');
-    expect(document.querySelector('[aria-label*="展开 Mods"]')).toBeNull();
-
-    await openMenu(mounted);
-    await click(mounted, byText(mounted, '[role="menuitem"]', '排序切换'));
-    // 【v21】排序已提升为全局 state；mock 写回后需重渲染让 useMemo 依据 librarySort 重排。
-    await render(mounted, React.createElement(LocalModLibrary, { onGoPack: vi.fn() }));
-    const names = Array.from(document.querySelectorAll('article[aria-label^="本地模组 "]'))
-      .map((article) => article.getAttribute('aria-label'));
-    expect(names[0]).toContain('Mod C');
-    await unmount(mounted);
-  });
-
-  it('D7-2 菜单入口 → 批量弹窗 → 汇总 Toast', async () => {
-    mocks.state.localMods = [makeMod()];
-    const mounted = mount(React.createElement(LocalModLibrary, { onGoPack: vi.fn() }));
-    await render(mounted, React.createElement(LocalModLibrary, { onGoPack: vi.fn() }));
-    await openMenu(mounted);
-    await click(mounted, byText(mounted, '[role="menuitem"]', '批量追加名称后缀'));
-    expect(document.querySelector('[aria-label="批量追加名称后缀"]')).not.toBeNull();
-    await change(mounted, byLabel(mounted, '后缀文本'), '汉化版');
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
-    await click(mounted, byLabel(mounted, '确认批量追加后缀'));
-    expect(mocks.appendNameSuffixToAll).toHaveBeenCalledWith('汉化版');
-    expect(mocks.pushToast).toHaveBeenCalledWith(
-      '已更新 6 个，跳过 0 个（其中失败 0 个）', 'success',
-    );
-    await unmount(mounted);
-  });
-
-  it('D7-3 QA 补强：平铺死代码清零，状态排序作用于全部卡片（无组内/组外两段）', async () => {
-    const source = readFileSync(
-      join(process.cwd(), 'src/components/workspace/LocalModLibrary.tsx'), 'utf-8',
-    );
-    expect(source).not.toMatch(/ModGroup|expandedGroups|groups-flat/);
-    // v23：unitKeyOf 拉平渲染改为真实层级树；卡片仍由 LocalModCard 统一渲染。
-    expect(source).toContain('buildFolderTree(state.localMods)');
-    expect(source).toContain('FolderTreeNodeRow');
-    const rowSource = readFileSync(
-      join(process.cwd(), 'src/components/workspace/FolderTreeNodeRow.tsx'), 'utf-8',
-    );
-    expect(rowSource).toContain('<LocalModCard key={mod.id} mod={mod} depth={depth + 1} />');
-
-    mocks.state.localMods = [
-      makeMod({ id: 'a', name: 'Alpha', updateStatus: 'latest' }),
-      makeMod({ id: 'b', name: 'Beta', updateStatus: 'outdated' }),
-      makeMod({ id: 'c', name: 'Charlie', updateStatus: 'latest' }),
-    ];
-    const mounted = mount(React.createElement(LocalModLibrary, { onGoPack: vi.fn() }));
-    await render(mounted, React.createElement(LocalModLibrary, { onGoPack: vi.fn() }));
-    await openMenu(mounted);
-    await click(mounted, byText(mounted, '[role="menuitem"]', '排序切换'));
-    // 【v21】mock setLibrarySort 写回 state.librarySort，重渲染触发 status 优先排序。
-    await render(mounted, React.createElement(LocalModLibrary, { onGoPack: vi.fn() }));
-    const names = Array.from(document.querySelectorAll('article[aria-label^="本地模组 "]'))
-      .map((article) => article.getAttribute('aria-label')!.replace('本地模组 ', ''));
-    expect(names).toEqual(['Beta', 'Alpha', 'Charlie']);
-    await unmount(mounted);
-  });
-});

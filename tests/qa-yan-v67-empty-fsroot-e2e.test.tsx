@@ -87,11 +87,11 @@ function makeIndex(index: number): LocalMod {
     sourcePath: path,
     treeRootId: null,
     manifestNodeId: null,
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
+    
+    
+    
     note: `qa-note-${index + 1}`,
-    lastCheckedAt: '2024-03-01T00:00:00Z',
+    
     addedAt: '2024-01-01T00:00:00Z',
   };
 }
@@ -129,10 +129,10 @@ function makeEmptyFsRoot(): LocalMod {
     rootFolder: '',
     source: 'folder-zip',
     uniqueId: '',
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: '2024-01-01T00:00:00Z',
   };
 }

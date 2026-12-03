@@ -34,10 +34,10 @@ function makeMod(id: string, overrides: Partial<LocalMod> = {}): LocalMod {
     rootFolder: '',
     source: 'folder-zip',
     uniqueId: '',
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: '2024-01-01T00:00:00Z',
     ...overrides,
   };
@@ -198,9 +198,9 @@ describe('显示口径修正 · 虚拟节点默认按名称排序', () => {
 
   it('文件夹在前、名称升序，非 name 模式退化为按名称且不改动原数组', () => {
     const expected = ['alpha', 'zeta', 'a.json', 'b.json'];
-    expect([...nodes].sort((a, b) => compareVirtualNodesBySort(a, b, 'name')).map((n) => n.name))
+    expect([...nodes].sort((a, b) => compareVirtualNodesBySort(a, b)).map((n) => n.name))
       .toEqual(expected);
-    expect([...nodes].sort((a, b) => compareVirtualNodesBySort(a, b, 'modId')).map((n) => n.name))
+    expect([...nodes].sort((a, b) => compareVirtualNodesBySort(a, b)).map((n) => n.name))
       .toEqual(expected);
     expect(nodes.map((n) => n.name)).toEqual(['zeta', 'b.json', 'alpha', 'a.json']);
   });

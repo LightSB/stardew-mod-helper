@@ -25,11 +25,11 @@ import { makeFile, makeMeta, makeParsedMod } from './fixtures';
 vi.mock('../src/hooks/useAppState', () => ({
   useApp: () => ({
     state: {
-      selectedPackIds: [], checkingIds: [], selectedFiles: {}, includeChinese: {},
+      selectedPackIds: [], selectedFiles: {}, includeChinese: {},
       keyStatus: 'valid', tier: 'standard',
     },
     actions: {
-      togglePackSelect: vi.fn(), openFolder: vi.fn(), checkOneUpdate: vi.fn(),
+      togglePackSelect: vi.fn(), openFolder: vi.fn(), 
       removeLocalMod: vi.fn(), selectFile: vi.fn(), toggleChinese: vi.fn(), download: vi.fn(),
     },
   }),
@@ -119,8 +119,8 @@ function makeLocalMod(overrides: Partial<LocalMod> = {}): LocalMod {
     },
     updateKeys: ['Nexus:1915'], nexusModIds: [1915], fileTree: [], fileCount: 2,
     totalSize: 2 * 1024 * 1024, rootFolder: 'ContentPatcher', source: 'folder-zip',
-    uniqueId: 'ContentPatcher', updateStatus: 'latest', updateInfo: null,
-    checkError: '', lastCheckedAt: '2024-01-01T00:00:00Z',
+    uniqueId: 'ContentPatcher', 
+    
     addedAt: '2024-01-01T00:00:00Z', ...overrides,
   };
 }

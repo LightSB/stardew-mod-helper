@@ -25,13 +25,13 @@ import { buildFolderTree } from '../src/utils/folderTree';
 const mocks = vi.hoisted(() => ({
   state: {
     apiKey: '', keyStatus: 'valid' as const, tier: 'standard' as const,
-    selectedPackIds: [] as string[], selectedUpdateIds: [] as string[], checkingIds: [] as string[],
+    selectedPackIds: [] as string[], 
     localMods: [] as LocalMod[], librarySearch: { query: '' },
     explorer: { modId: null as string | null, path: [] as string[] },
     librarySearchScrollY: 0,
   },
   actions: {
-    togglePackSelect: vi.fn(), checkOneUpdate: vi.fn(async () => undefined),
+    togglePackSelect: vi.fn(), 
     openFolder: vi.fn(), removeLocalMod: vi.fn(), writeManifest: vi.fn(async () => ({ ok: true })),
     setSearchScrollY: vi.fn(), setLibraryQuery: vi.fn(), selectByIds: vi.fn(),
     setPackSelect: vi.fn(),
@@ -53,7 +53,7 @@ function makeMod(overrides: Partial<LocalMod> = {}): LocalMod {
     id: 'm1', name: 'Alpha Mod', author: 'Tester', version: '1.0.0', description: '',
     manifest: null, updateKeys: [], nexusModIds: [], fileTree: [], fileCount: 2, totalSize: 1024,
     rootFolder: 'AlphaFolder', groupPath: 'Mods/功能', source: 'folder-zip', uniqueId: '',
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z', ...overrides,
   };
 }
@@ -106,8 +106,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.state.localMods = [];
   mocks.state.selectedPackIds = [];
-  mocks.state.selectedUpdateIds = [];
-  mocks.state.checkingIds = [];
   mocks.state.librarySearch = { query: '' };
   mocks.state.explorer = { modId: null, path: [] };
 });

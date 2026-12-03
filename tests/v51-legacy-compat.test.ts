@@ -19,8 +19,8 @@ function legacyMod(overrides: Partial<LocalMod> = {}): LocalMod {
     id: 'legacy-1', name: '前置', author: '', version: '1.0.0', description: '',
     manifest: null, updateKeys: [], nexusModIds: [], fileTree: [file('inside.txt')],
     fileCount: 1, totalSize: 10, rootFolder: '前置', source: 'folder-zip',
-    uniqueId: '', updateStatus: 'latest', updateInfo: null, checkError: '',
-    lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z',
+    uniqueId: '', 
+    addedAt: '2024-01-01T00:00:00Z',
     ...overrides,
   };
 }
@@ -30,11 +30,11 @@ function baseState(): AppState {
     apiKey: '', keyStatus: 'unset', tier: 'standard', userName: null, keyMessage: '',
     idsInput: '', mods: [], loadingIds: [], loadErrors: {}, selectedFiles: {},
     includeChinese: {}, history: [], theme: 'light', fontMode: 'system', tab: 'workspace',
-    localMods: [], selectedPackIds: [], selectedUpdateIds: [], librarySort: 'name',
+    localMods: [], selectedPackIds: [], 
     folderTreeUi: { checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {} },
-    librarySearch: { query: '' }, explorer: { modId: null, path: [] }, checkingIds: [],
+    librarySearch: { query: '' }, explorer: { modId: null, path: [] }, 
     uploadProgress: null, packProgress: null, libraryHydrated: false,
-    libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [], dedupeLog: [],
+    libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [], 
     fmNav: { path: [], returnPath: null, scrollY: 0 }, fmClipboard: null,
     fmSelectedNodeKeys: [],
   } as AppState;

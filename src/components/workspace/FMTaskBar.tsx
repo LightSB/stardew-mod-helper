@@ -34,7 +34,6 @@ export interface FMTaskBarProps {
   canPaste: boolean;
   canCompress: boolean;
   onSelect: () => void;
-  onSort: () => void;
   /** 【v52/T02】已弃用：底部搜索格不再渲染，保留 prop 兼容旧调用点。 */
   onSearch?: () => void;
   onUpload: () => void;
@@ -124,7 +123,6 @@ export default function FMTaskBar({
   multiSelectMode,
   canCompress,
   onSelect,
-  onSort,
   onUpload,
   onPack,
   onCompress,
@@ -214,9 +212,6 @@ export default function FMTaskBar({
     <div className={BAR_CLASS} aria-label="文件管理任务栏">
       <TaskButton label="选择" onClick={onSelect}>
         <SelectIcon className="h-5 w-5" />
-      </TaskButton>
-      <TaskButton label="排序" onClick={onSort}>
-        <SortIcon className="h-5 w-5" />
       </TaskButton>
       <TaskButton label="上传" onClick={onUpload}>
         <UploadIcon className="h-5 w-5" />

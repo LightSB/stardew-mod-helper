@@ -96,7 +96,7 @@ function oldRoot(): LocalMod {
       ], size: 16,
     }],
     fileCount: 1, totalSize: 16, rootFolder: '', source: 'folder-zip', uniqueId: '',
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z', note: '', importKey: 'qy-old-import',
   };
 }
@@ -106,8 +106,8 @@ function liveIndex(id: string, path: string): LocalMod {
     id, role: 'mod', name: id, author: '', version: '', description: '', manifest: null,
     updateKeys: [], nexusModIds: [], fileTree: [], fileCount: 1, totalSize: 16,
     rootFolder: path.split('/').pop(), source: 'folder-zip', uniqueId: id, sourcePath: path,
-    treeRootId: null, manifestNodeId: null, updateStatus: 'latest', updateInfo: null,
-    checkError: '', note: `qa-${id}`, lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z',
+    treeRootId: null, manifestNodeId: null, 
+    note: `qa-${id}`, addedAt: '2024-01-01T00:00:00Z',
   };
 }
 

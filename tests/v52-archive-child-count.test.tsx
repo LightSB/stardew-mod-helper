@@ -22,15 +22,15 @@ const mocks = vi.hoisted(() => {
     userName: null as string | null, keyMessage: '', idsInput: '', mods: [],
     loadingIds: [], loadErrors: {}, selectedFiles: {}, includeChinese: {}, history: [],
     theme: 'light' as const, fontMode: 'system' as const, tab: 'workspace' as const,
-    localMods: [] as LocalMod[], selectedPackIds: [] as string[], selectedUpdateIds: [] as string[],
-    librarySort: 'name' as const,
+    localMods: [] as LocalMod[], selectedPackIds: [] as string[], 
+    
     folderTreeUi: {
       checkedFolderKeys: [] as string[], expandMode: 'default' as const, expandedOverrides: {} as Record<string, boolean>,
     },
     librarySearch: { query: '' }, explorer: { modId: null as string | null, path: [] as string[] },
-    checkingIds: [] as string[], uploadProgress: null, packProgress: null,
+    uploadProgress: null, packProgress: null,
     libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [],
-    dedupeLog: [] as unknown[],
+    
     fmNav: {
       path: [] as Array<{ modId: string; nodeId: string | null }>,
       returnPath: null as Array<{ modId: string; nodeId: string | null }> | null,
@@ -39,18 +39,18 @@ const mocks = vi.hoisted(() => {
     fmSelectedNodeKeys: [] as string[], fmClipboard: null as unknown,
   };
   const actions = {
-    setLibraryQuery: vi.fn(), setLibrarySort: vi.fn(), selectByIds: vi.fn(),
-    clearPackSelection: vi.fn(), clearDedupeLog: vi.fn(), clearParseIssues: vi.fn(),
-    clearLocalLibrary: vi.fn(), exportLibrary: vi.fn(), copyOutdatedIds: vi.fn(async () => undefined),
+    setLibraryQuery: vi.fn(), selectByIds: vi.fn(),
+    clearPackSelection: vi.fn(), clearParseIssues: vi.fn(),
+    clearLocalLibrary: vi.fn(), exportLibrary: vi.fn(), 
     setFolderExpandMode: vi.fn(), toggleFolderExpand: vi.fn(), setFolderCheck: vi.fn(),
-    checkUpdates: vi.fn(async () => undefined), setSearchScrollY: vi.fn(), setLibraryScrollY: vi.fn(),
+    setSearchScrollY: vi.fn(), setLibraryScrollY: vi.fn(),
     fmNavigate: vi.fn(), fmToggleSelect: vi.fn(), fmCopy: vi.fn(), fmCut: vi.fn(),
     fmClearClipboard: vi.fn(), fmPaste: vi.fn(async () => ({ ok: true, count: 0 })),
     fmMove: vi.fn(async () => ({ ok: true, count: 0 })),
     fmCompress: vi.fn(async () => undefined),
     pickFilesIntoNode: vi.fn(async () => undefined), addFolderIntoNode: vi.fn(),
-    appendNameSuffixToAll: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
-    appendNameSuffixToSelected: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
+    
+    
   };
   return {
     state, actions, bump,
@@ -88,8 +88,8 @@ function makeMod(id: string, rootFolder: string, files: FSTreeNode[], sourcePath
   return {
     id, name: rootFolder, author: 'T', version: '1', description: '', manifest: null,
     updateKeys: [], nexusModIds: [], fileTree: files, fileCount: files.length, totalSize: 2 * files.length,
-    rootFolder, source: 'folder-zip', uniqueId: id, updateStatus: 'latest', updateInfo: null,
-    checkError: '', lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z', sourcePath,
+    rootFolder, source: 'folder-zip', uniqueId: id, 
+    addedAt: '2024-01-01T00:00:00Z', sourcePath,
   };
 }
 

@@ -27,10 +27,10 @@ function makeMod(overrides: Partial<LocalMod> = {}): LocalMod {
     rootFolder: '',
     source: 'folder-zip',
     uniqueId: '',
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: '2024-01-01T00:00:00Z',
     ...overrides,
   };

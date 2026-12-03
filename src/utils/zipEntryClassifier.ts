@@ -1,5 +1,5 @@
 /**
- * 【v44】孤儿条目归集 / 散文件聚合 / 双预算闸门 / 重复分类的纯逻辑层。
+ * 【v44】孤儿条目归集 / 散文件聚合 / 双预算闸门的纯逻辑层。
  *
  * 只消费 zipService 提供的不透明 entry handle 与 Blob，不触碰 zip.js API；
  * 所有内存峰值约束（禁止整包 arrayBuffer / Blob 常驻）由调用方与 zipBackend 共同保证。
@@ -7,9 +7,6 @@
 import { ZipBudgetError, type ZipEntryHandle } from '../services/zipBackend';
 import type { FlatFileItem, LocalMod, ModSource } from '../types/workspace';
 import { buildTreeFromPaths, computeStats, guessMime, makeNodeId } from './fsTree';
-
-// 重复分类实现在 modDedupe（复用其 key / 版本比较的唯一来源）；此处保留设计文档约定的出口。
-export { classifyDedupe, modLogPath } from './modDedupe';
 
 /** 散文件虚拟文件夹固定根路径。 */
 export const ROOT_FOLDER_KEY = '__root__/';
@@ -249,12 +246,8 @@ export async function buildPlainFolderMod(
     rootFolder: displayName,
     source: options.source ?? 'folder-zip',
     uniqueId: '',
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
     note: '',
     degraded: false,
-    lastCheckedAt: null,
     addedAt: new Date().toISOString(),
     manifestFoundPath: '',
     manifestDepth: -1,
@@ -266,5 +259,3 @@ export async function buildPlainFolderMod(
     sourcePathMaterialized: true,
   };
 }
-
-// 重复分类实现见 modDedupe.ts（本文件顶部再导出），避免两个 utils 形成循环依赖。

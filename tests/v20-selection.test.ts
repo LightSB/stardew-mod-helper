@@ -11,7 +11,6 @@ import {
 } from '../src/hooks/workspaceReducer';
 import type { AppState } from '../src/types/domain';
 import type { LocalMod } from '../src/types/workspace';
-import { collectOutdatedModIds } from '../src/utils/outdatedMods';
 import { isModKey, modIdFromKey, modKey, splitSelection } from '../src/utils/selectionKeys';
 
 const UUID_A = 'b3f2c1d4-aaaa-4bbb-8ccc-000000000001';
@@ -42,29 +41,6 @@ function baseState(selectedPackIds: string[] = []): AppState {
   } as AppState;
 }
 
-function localMod(modId: number, status: LocalMod['updateStatus']): LocalMod {
-  return {
-    id: `local-${modId}`,
-    name: `Mod ${modId}`,
-    author: 'Tester',
-    version: '1.0.0',
-    description: '',
-    manifest: null,
-    updateKeys: [],
-    nexusModIds: [modId],
-    fileTree: [],
-    fileCount: 1,
-    totalSize: 0,
-    rootFolder: '',
-    source: 'folder-zip',
-    uniqueId: `mod.${modId}`,
-    updateStatus: status,
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
-    addedAt: '2024-01-01T00:00:00Z',
-  };
-}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -94,21 +70,6 @@ describe('v20 · selectionKeys 命名空间编解码', () => {
     expect(persistableSelection(undefined)).toEqual([]);
   });
 });
-
-describe('v20 · collectOutdatedModIds 统一口径', () => {
-  it('O1 只取 outdated 的主 nexusModId，去重保序、过滤非法值', () => {
-    const mods: LocalMod[] = [
-      localMod(1915, 'outdated'),
-      localMod(1915, 'outdated'),
-      { ...localMod(2400, 'outdated'), nexusModIds: [2400, 9999] },
-      localMod(3000, 'latest'),
-      { ...localMod(0, 'outdated') },
-    ];
-    expect(collectOutdatedModIds(mods)).toEqual([1915, 2400]);
-    expect(collectOutdatedModIds([])).toEqual([]);
-  });
-});
-
 describe('v20 · reducer 新分支的命名空间隔离', () => {
   it('R1 TOGGLE_MOD_SELECT 只增删 mod: 项，UUID 打包勾选不受影响', () => {
     const initial = baseState([UUID_A, UUID_B]);

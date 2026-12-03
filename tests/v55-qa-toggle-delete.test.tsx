@@ -26,16 +26,16 @@ const mocks = vi.hoisted(() => {
     userName: null as string | null, keyMessage: '', idsInput: '', mods: [],
     loadingIds: [], loadErrors: {}, selectedFiles: {}, includeChinese: {}, history: [],
     theme: 'light' as const, fontMode: 'system' as const, tab: 'workspace' as const,
-    localMods: [] as LocalMod[], selectedPackIds: [] as string[], selectedUpdateIds: [] as string[],
-    librarySort: 'name' as const,
+    localMods: [] as LocalMod[], selectedPackIds: [] as string[], 
+    
     folderTreeUi: {
       checkedFolderKeys: [] as string[], expandMode: 'default' as const,
       expandedOverrides: {} as Record<string, boolean>,
     },
     librarySearch: { query: '' }, explorer: { modId: null as string | null, path: [] as string[] },
-    checkingIds: [] as string[], uploadProgress: null, packProgress: null,
+    uploadProgress: null, packProgress: null,
     libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [],
-    dedupeLog: [] as unknown[],
+    
     fmNav: {
       path: [] as Array<{ modId: string; nodeId: string | null }>,
       returnPath: null as Array<{ modId: string; nodeId: string | null }> | null,
@@ -62,21 +62,13 @@ const mocks = vi.hoisted(() => {
       bump();
     }),
     clearPackSelection: vi.fn(() => { state.selectedPackIds = []; bump(); }),
-    removeLocalMod: vi.fn(), checkUpdates: vi.fn(async () => undefined),
-    checkOneUpdate: vi.fn(async () => undefined), packSelected: vi.fn(async () => undefined),
+    removeLocalMod: vi.fn(), 
+    packSelected: vi.fn(async () => undefined),
     setProgress: vi.fn(), toggleModSelect: vi.fn(), setModSelect: vi.fn(),
-    copySelectedModLinks: vi.fn(async () => undefined), copyOutdatedIds: vi.fn(async () => undefined),
-    goOutdatedToDownload: vi.fn(async () => undefined), toggleUpdateSelect: vi.fn(),
-    setUpdateSelect: vi.fn((ids: string[], selected: boolean) => {
-      if (selected) {
-        state.selectedUpdateIds = Array.from(new Set([...state.selectedUpdateIds, ...ids]));
-      } else {
-        const removing = new Set(ids);
-        state.selectedUpdateIds = state.selectedUpdateIds.filter((id) => !removing.has(id));
-      }
-      bump();
-    }),
-    setLibrarySort: vi.fn(),
+    copySelectedModLinks: vi.fn(async () => undefined), 
+    
+    
+    
     setFolderCheck: vi.fn((keys: string[], selected: boolean) => {
       const set = new Set(state.folderTreeUi.checkedFolderKeys);
       keys.forEach((k) => { if (selected) { set.add(k); } else { set.delete(k); } });
@@ -91,10 +83,10 @@ const mocks = vi.hoisted(() => {
     pickFilesIntoNode: vi.fn(async () => undefined), addFolderIntoNode: vi.fn(),
     renameNode: vi.fn(), deleteNode: vi.fn(),
     writeManifest: vi.fn(async () => ({ ok: true })), writeTextFile: vi.fn(async () => ({ ok: true })),
-    appendNameSuffixToAll: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
-    appendNameSuffixToSelected: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
+    
+    
     exportLibrary: vi.fn(), hydrateLibrary: vi.fn(async () => undefined), clearParseIssues: vi.fn(),
-    clearDedupeLog: vi.fn(),
+    
     fmToggleSelect: vi.fn(),
     setFMSelection: vi.fn((keys: string[], selected: boolean) => {
       const set = new Set(state.fmSelectedNodeKeys);
@@ -138,7 +130,7 @@ function makeMod(id: string, name: string, nexusId: number): LocalMod {
     updateKeys: [], nexusModIds: [nexusId],
     fileTree: [{ nodeId: `d-${id}`, name: 'Docs', kind: 'dir', size: 0, children: [] }],
     fileCount: 1, totalSize: 2, rootFolder: name, source: 'folder-zip', uniqueId: id,
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z', sourcePath: `${name}/`,
   };
 }
@@ -176,13 +168,10 @@ beforeEach(() => {
     makeMod('m1', 'Alpha', 2400), makeMod('m2', 'Beta', 2401), makeMod('m3', 'Gamma', 2402),
   ];
   mocks.state.selectedPackIds = [];
-  mocks.state.selectedUpdateIds = [];
   mocks.state.librarySearch = { query: '' };
-  mocks.state.librarySort = 'name';
   mocks.state.fmNav = { path: [], returnPath: null, scrollY: 0 };
   mocks.state.fmSelectedNodeKeys = [];
   mocks.state.folderTreeUi = { checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {} };
-  mocks.state.dedupeLog = [];
   vi.clearAllMocks();
 });
 afterEach(async () => { await cleanup(); vi.restoreAllMocks(); });
@@ -202,7 +191,6 @@ describe('v55/T02 · toggle 作用域镜像（页面层）', () => {
     expect(mocks.actions.setPackSelect).not.toHaveBeenCalled();
     expect(mocks.actions.clearPackSelection).not.toHaveBeenCalled();
     expect(mocks.actions.clearFolderCheck).not.toHaveBeenCalled();
-    expect(mocks.actions.setUpdateSelect).not.toHaveBeenCalled();
   });
 
   it('搜索态全选后再点「清空勾选」→ 只清命中集，保留命中集外的历史第一套勾选', async () => {

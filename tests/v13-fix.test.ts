@@ -12,12 +12,10 @@ import JSZip from 'jszip';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import BatchSuffixDialog from '../src/components/workspace/BatchSuffixDialog';
 import FileTreeExplorer from '../src/components/workspace/FileTreeExplorer';
 import ImagePreviewDialog from '../src/components/workspace/ImagePreviewDialog';
 import LibraryActionsMenu, {
   type LibraryActionsMenuProps,
-  type SortMode,
 } from '../src/components/workspace/LibraryActionsMenu';
 import ManifestEditDialog from '../src/components/workspace/ManifestEditDialog';
 import type { ExportFormat } from '../src/services/exportService';
@@ -81,10 +79,8 @@ function inBlurredCard(element: React.ReactElement): React.ReactElement {
 
 function menuProps(overrides: Partial<LibraryActionsMenuProps> = {}): LibraryActionsMenuProps {
   return {
-    sort: 'name' as SortMode,
     exportFormat: 'md' as ExportFormat,
     showIds: false,
-    onToggleSort: vi.fn(),
     onToggleIds: vi.fn(),
     onExportFormatChange: vi.fn(),
     onExport: vi.fn(),
@@ -278,13 +274,6 @@ describe('V13 · Portal 到 body（fixed 相对视口）', () => {
           onClose: vi.fn(), onDownload: vi.fn(), onDelete: vi.fn(),
         }),
       },
-      {
-        label: '批量追加名称后缀',
-        element: React.createElement(BatchSuffixDialog, {
-          mods: [], total: 0, scope: 'all', onCancel: vi.fn(),
-          onConfirm: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
-        }),
-      },
     ];
 
     for (const { label, element } of cases) {
@@ -471,45 +460,6 @@ describe('V13 · QA 补强：菜单 scroll/resize 重算与 menuRef 外部点击
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
   });
-
-  it('V13-13 完整 mousedown+click 序列：菜单行/格式按钮/面板内部都不误关，外部 mousedown 仍关闭', async () => {
-    const props = menuProps();
-    const element = inBlurredCard(React.createElement(LibraryActionsMenu, props));
-    const mounted = mount(element);
-    await render(mounted, element);
-    await click(mounted, document.querySelector('[aria-label="更多操作"]')!);
-    const menu = document.querySelector('[role="menu"]') as HTMLElement;
-
-    // 【v52/A2】「按 ID 勾选」行已移除；改用「排序切换」行验证同一 mousedown+click 序列不误关菜单。
-    const sortRow = Array.from(document.querySelectorAll('[role="menuitem"]'))
-      .find((item) => item.querySelector('.whitespace-nowrap')?.textContent === '排序切换')!;
-    await act(async () => {
-      sortRow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-      sortRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    expect(props.onToggleSort).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('[role="menu"]')).not.toBeNull();
-
-    const jsonButton = document.querySelector('[aria-label="导出格式 JSON"]')!;
-    await act(async () => {
-      jsonButton.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-      jsonButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    expect(props.onExportFormatChange).toHaveBeenCalledWith('json');
-    expect(document.querySelector('[role="menu"]')).not.toBeNull();
-
-    await click(mounted, menu); // target === menuRef 自身
-    expect(document.querySelector('[role="menu"]')).not.toBeNull();
-
-    const outside = document.createElement('div');
-    document.body.appendChild(outside);
-    await act(async () => {
-      outside.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-    });
-    expect(document.querySelector('[role="menu"]')).toBeNull();
-    outside.remove();
-    await unmount(mounted);
-  });
 });
 
 /* ==================================== QA 补强 · 推断 MIME 下载与文案 */
@@ -544,27 +494,5 @@ describe('V13 · QA 补强：downloadBlobFile 推断 MIME 与批量后缀文案'
     expect(revokeSpy).not.toHaveBeenCalled();
     vi.advanceTimersByTime(29000);
     expect(revokeSpy).toHaveBeenCalledWith('blob:v13-preview');
-  });
-
-  it('V13-15 批量后缀弹窗文案明确修改 manifest.json 中的 Name，二次确认消息同步', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    const element = React.createElement(BatchSuffixDialog, {
-      mods: [], total: 3, scope: 'all', onCancel: vi.fn(),
-      onConfirm: vi.fn(async () => ({ total: 3, updated: 3, skipped: 0, failed: 0 })),
-    });
-    const mounted = mount(element);
-    await render(mounted, element);
-    const dialog = document.querySelector('[role="dialog"][aria-label="批量追加名称后缀"]')!;
-    expect(dialog.textContent).toContain('manifest.json 中的 Name');
-    expect(dialog.parentElement).toBe(document.body);
-
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-    await act(async () => {
-      setter?.call(document.querySelector('[aria-label="后缀文本"]'), '汉化版');
-      document.querySelector('[aria-label="后缀文本"]')!.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await click(mounted, document.querySelector('[aria-label="确认批量追加后缀"]')!);
-    expect(confirmSpy.mock.calls[0][0]).toContain('manifest.json 中的名称');
-    await unmount(mounted);
   });
 });

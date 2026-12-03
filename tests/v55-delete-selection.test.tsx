@@ -56,7 +56,7 @@ function makeMod(id: string): LocalMod {
       { nodeId: 'f1', name: 'a.txt', kind: 'file', size: 1, children: [], data: new Blob(['a']) },
     ] }],
     fileCount: 1, totalSize: 1, rootFolder: id, source: 'folder-zip', uniqueId: id,
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z',
   };
 }
@@ -114,7 +114,7 @@ describe('v58/T03 · 底栏删除/移动入口（仅多选态恢复）', () => {
     );
     expect(document.querySelector('[aria-label="删除"]')).toBeNull();
     expect(document.querySelector('[aria-label="移动"]')).toBeNull();
-    expect(document.querySelectorAll('.fm-task-btn')).toHaveLength(5);
+    expect(document.querySelectorAll('.fm-task-btn')).toHaveLength(4);
   });
 
   it('多选态渲染「删除 / 移动」两格；空勾选走 onDisabledHint', async () => {

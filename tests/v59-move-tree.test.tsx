@@ -42,8 +42,8 @@ function makeMod(id: string, fileTree: FSTreeNode[]): LocalMod {
   return {
     id, name: id, author: 'T', version: '1', description: '', manifest: null,
     updateKeys: [], nexusModIds: [], fileTree, fileCount: 1, totalSize: 1,
-    rootFolder: id, source: 'folder-zip', uniqueId: id, updateStatus: 'latest',
-    updateInfo: null, checkError: '', lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z',
+    rootFolder: id, source: 'folder-zip', uniqueId: id, 
+    addedAt: '2024-01-01T00:00:00Z',
     sourcePath: 'CP/AutoDoor/',
   };
 }

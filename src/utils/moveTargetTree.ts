@@ -6,8 +6,8 @@
  * 其后逐级为真实目录节点，navRef === ref（都是真实 modId::nodeId）。
  * 终点 nodeId 就是用户所选目录节点 id，因此移动后必然在该目录可见。
  */
-import type { FMPath, LocalMod, NodeRef, SortMode, VirtualNode } from '../types/workspace';
-import { compareVirtualNodesBySort, decorateVirtualNodesForSort } from './librarySort';
+import type { FMPath, LocalMod, NodeRef, VirtualNode } from '../types/workspace';
+import { compareVirtualNodesBySort } from './librarySort';
 import { isSystemEntry } from './systemEntry';
 import { isInSubtree, listVirtualChildren, pathDisplayNames } from './virtualFS';
 
@@ -26,10 +26,9 @@ export interface MoveTargetEntry {
   blocked: boolean;
 }
 
-/** 挂载点层排序：与主列表同口径，避免「看起来不一样」。 */
-function sortVirtualNodes(list: VirtualNode[], mods: LocalMod[], sort: SortMode): VirtualNode[] {
-  const decorated = decorateVirtualNodesForSort(list, mods, null, false);
-  return [...decorated].sort((left, right) => compareVirtualNodesBySort(left, right, sort));
+/** 挂载点层固定按名称 A–Z，与主列表同口径。 */
+function sortVirtualNodes(list: VirtualNode[]): VirtualNode[] {
+  return [...list].sort((left, right) => compareVirtualNodesBySort(left, right));
 }
 
 /** 任一源是否命中该目标子树（多选时 any）；只做真实路径判定。 */
@@ -54,14 +53,12 @@ function entryFromVirtual(node: VirtualNode, sources: NodeRef[], mods: LocalMod[
 export function listMoveRootEntries(
   mods: LocalMod[],
   sources: NodeRef[] = [],
-  sort: SortMode = 'name',
+  _legacySort?: unknown,
   _legacyIndex?: unknown,
 ): MoveTargetEntry[] {
   const safeMods = Array.isArray(mods) ? mods : [];
   return sortVirtualNodes(
     listVirtualChildren([], safeMods).filter((node) => node.kind === 'dir' && !isSystemEntry(node.name)),
-    safeMods,
-    sort,
   ).map((node) => entryFromVirtual(node, sources, safeMods));
 }
 
@@ -71,15 +68,15 @@ export function listMoveChildren(
   cursor: MoveCursor,
   _legacyIndex?: unknown,
   sources: NodeRef[] = [],
-  sort: SortMode = 'name',
+  _legacySort?: unknown,
 ): MoveTargetEntry[] {
   const safeMods = Array.isArray(mods) ? mods : [];
   if (cursor.kind === 'root') {
-    return listMoveRootEntries(safeMods, sources, sort);
+    return listMoveRootEntries(safeMods, sources);
   }
   const list = listVirtualChildren(cursor.path, safeMods)
     .filter((node) => node.kind === 'dir' && !isSystemEntry(node.name));
-  return sortVirtualNodes(list, safeMods, sort)
+  return sortVirtualNodes(list)
     .map((node) => entryFromVirtual(node, sources, safeMods));
 }
 

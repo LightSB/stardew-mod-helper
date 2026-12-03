@@ -26,15 +26,15 @@ const mocks = vi.hoisted(() => {
     userName: null as string | null, keyMessage: '', idsInput: '', mods: [],
     loadingIds: [], loadErrors: {}, selectedFiles: {}, includeChinese: {}, history: [],
     theme: 'light' as const, fontMode: 'system' as const, tab: 'workspace' as const,
-    localMods: [] as LocalMod[], selectedPackIds: [] as string[], selectedUpdateIds: [] as string[],
-    librarySort: 'name' as const,
+    localMods: [] as LocalMod[], selectedPackIds: [] as string[], 
+    
     folderTreeUi: {
       checkedFolderKeys: [] as string[], expandMode: 'default' as const, expandedOverrides: {} as Record<string, boolean>,
     },
     librarySearch: { query: '' }, explorer: { modId: null as string | null, path: [] as string[] },
-    checkingIds: [] as string[], uploadProgress: null, packProgress: null,
+    uploadProgress: null, packProgress: null,
     libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [],
-    dedupeLog: [] as unknown[],
+    
     fmNav: {
       path: [] as Array<{ modId: string; nodeId: string | null }>,
       returnPath: null as Array<{ modId: string; nodeId: string | null }> | null,
@@ -44,11 +44,11 @@ const mocks = vi.hoisted(() => {
   };
   const actions = {
     setLibraryQuery: vi.fn((query: string) => { state.librarySearch = { query }; bump(); }),
-    setLibrarySort: vi.fn(), selectByIds: vi.fn(),
-    clearPackSelection: vi.fn(), clearDedupeLog: vi.fn(), clearParseIssues: vi.fn(),
+    selectByIds: vi.fn(),
+    clearPackSelection: vi.fn(), clearParseIssues: vi.fn(),
     clearLocalLibrary: vi.fn(), exportLibrary: vi.fn(),
-    copyOutdatedIds: vi.fn(async () => undefined), setFolderExpandMode: vi.fn(),
-    toggleFolderExpand: vi.fn(), setFolderCheck: vi.fn(), checkUpdates: vi.fn(async () => undefined),
+    setFolderExpandMode: vi.fn(),
+    toggleFolderExpand: vi.fn(), setFolderCheck: vi.fn(), 
     setSearchScrollY: vi.fn(), setLibraryScrollY: vi.fn(), fmNavigate: vi.fn(),
     fmToggleSelect: vi.fn(), fmCopy: vi.fn(), fmCut: vi.fn(), fmClearClipboard: vi.fn(),
     fmPaste: vi.fn(async () => ({ ok: true, count: 0 })),
@@ -65,8 +65,8 @@ const mocks = vi.hoisted(() => {
       }
       bump();
     }),
-    appendNameSuffixToAll: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
-    appendNameSuffixToSelected: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
+    
+    
   };
   return {
     state, actions, pushToast, bump,
@@ -100,7 +100,7 @@ function makeMod(id: string, name: string, nexusIds: number[]): LocalMod {
     updateKeys: [], nexusModIds: nexusIds,
     fileTree: [{ nodeId: `f-${id}`, name: 'manifest.json', kind: 'file', children: [], data: new Blob(['{}']), size: 2 }],
     fileCount: 1, totalSize: 2, rootFolder: name, source: 'folder-zip', uniqueId: id,
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z', sourcePath: `${name}/`,
   };
 }
@@ -148,12 +148,9 @@ beforeEach(() => {
     makeMod('m4', 'Delta', [2403]),
   ];
   mocks.state.selectedPackIds = [];
-  mocks.state.selectedUpdateIds = [];
   mocks.state.librarySearch = { query: '' };
-  mocks.state.librarySort = 'name';
   mocks.state.fmNav = { path: [], returnPath: null, scrollY: 0 };
   mocks.state.fmSelectedNodeKeys = [];
-  mocks.state.dedupeLog = [];
   vi.clearAllMocks();
 });
 afterEach(async () => {

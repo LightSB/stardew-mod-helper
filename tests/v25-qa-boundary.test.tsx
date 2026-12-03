@@ -19,7 +19,7 @@ import LibrarySearch from '../src/components/workspace/LibrarySearch';
 import { buildFolderTree } from '../src/utils/folderTree';
 import { parseIdListQuery, searchLibrary } from '../src/utils/librarySearch';
 import type { AppState } from '../src/types/domain';
-import type { FolderTreeUiState, LocalMod, SortMode } from '../src/types/workspace';
+import type { FolderTreeUiState, LocalMod } from '../src/types/workspace';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -37,14 +37,13 @@ const mocks = vi.hoisted(() => {
     history: [], theme: 'light', tab: 'workspace',
     localMods: [] as LocalMod[],
     selectedPackIds: [] as string[],
-    selectedUpdateIds: [] as string[],
-    librarySort: 'name' as SortMode,
+    
     folderTreeUi: {
       checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {},
     } as FolderTreeUiState,
     librarySearch: { query: '' },
     explorer: { modId: null as string | null, path: [] as string[] },
-    checkingIds: [] as string[],
+    
     uploadProgress: null, packProgress: null,
     libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [],
   };
@@ -52,7 +51,7 @@ const mocks = vi.hoisted(() => {
     setLibraryScrollY: vi.fn(), setSearchScrollY: vi.fn(),
     uploadFolderZip: vi.fn(async () => undefined), uploadSingleZips: vi.fn(async () => undefined),
     togglePackSelect: vi.fn(), setPackSelect: vi.fn(), removeLocalMod: vi.fn(),
-    checkUpdates: vi.fn(async () => undefined), checkOneUpdate: vi.fn(async () => undefined),
+    
     setLibraryQuery: vi.fn((query: string) => {
       state.librarySearch = { query };
       bump();
@@ -63,12 +62,12 @@ const mocks = vi.hoisted(() => {
     renameNode: vi.fn(), deleteNode: vi.fn(),
     writeManifest: vi.fn(async () => ({ ok: true, mod: null as unknown as LocalMod })),
     writeTextFile: vi.fn(async () => ({ ok: true, mod: null as unknown as LocalMod })),
-    appendNameSuffixToAll: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
-    appendNameSuffixToSelected: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
+    
+    
     exportLibrary: vi.fn(), clearLocalLibrary: vi.fn(),
-    copyOutdatedIds: vi.fn(async () => undefined),
-    toggleUpdateSelect: vi.fn(), setUpdateSelect: vi.fn(),
-    setLibrarySort: vi.fn(), setFolderCheck: vi.fn(), clearFolderCheck: vi.fn(),
+    
+    
+    setFolderCheck: vi.fn(), clearFolderCheck: vi.fn(),
     setFolderExpandMode: vi.fn(), toggleFolderExpand: vi.fn(),
     clearPackSelection: vi.fn(),
   };
@@ -103,8 +102,8 @@ function makeMod(id: string, nexusId: number, name: string, groupPath = ''): Loc
     id, name, author: 'Tester', version: '1.0.0', description: '',
     manifest: null, updateKeys: [], nexusModIds: [nexusId], fileTree: [],
     fileCount: 1, totalSize: 1024, rootFolder: name, groupPath,
-    source: 'folder-zip', uniqueId: id, updateStatus: 'latest', updateInfo: null,
-    checkError: '', lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z',
+    source: 'folder-zip', uniqueId: id, 
+    addedAt: '2024-01-01T00:00:00Z',
   };
 }
 

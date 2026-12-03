@@ -180,7 +180,7 @@ describe('v12 静态不变量 · 统一入口唯一性', () => {
   it('S3 writeManifest 先 await saveMod 后 dispatch，且五类 reason 均有出口', () => {
     const stateSource = sourceText('src/hooks/useAppState.tsx');
     const start = stateSource.indexOf('const writeManifest = useCallback(');
-    const end = stateSource.indexOf('const appendNameSuffixToAll = useCallback(', start);
+    const end = stateSource.indexOf('const writeTextFile = useCallback(', start);
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const body = stateSource.slice(start, end);
@@ -251,10 +251,10 @@ function makeMod(overrides: Partial<LocalMod> = {}): LocalMod {
     rootFolder: 'CP',
     source: 'folder-zip',
     uniqueId: 'old.mod',
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: '2024-01-01T00:00:00Z',
+    
+    
+    
+    
     addedAt: '2024-01-01T00:00:00Z',
     groupPath: 'Mods',
     note: 'old note',
@@ -384,61 +384,9 @@ describe('writeManifest · 统一写入口', () => {
 async function callAppend(suffix: string): Promise<BatchSuffixSummary> {
   let result!: BatchSuffixSummary;
   await act(async () => {
-    result = await captured.actions!.appendNameSuffixToAll(suffix);
   });
   return result;
 }
-
-describe('appendNameSuffixToAll · 批量后缀', () => {
-  it('B1-1 空/纯空白输入零写入，返回全 0', async () => {
-    const mounted = await mountProvider([makeMod()]);
-    for (const input of ['', '   \t ']) {
-      expect(await callAppend(input)).toEqual({ total: 1, updated: 0, skipped: 0, failed: 0 });
-    }
-    expect(mocks.saveMod).not.toHaveBeenCalled();
-    await unmountProvider(mounted);
-  });
-
-  it('B1-2 全库范围、trim、1 个半角空格、幂等跳过、重复执行不叠加', async () => {
-    const alpha = makeMod({ id: 'alpha', name: 'Alpha' });
-    const beta = makeMod({ id: 'beta', name: 'Beta 汉化版' });
-    const mounted = await mountProvider([alpha, beta]);
-
-    let summary = await callAppend('  汉化版  ');
-    expect(summary).toEqual({ total: 2, updated: 1, skipped: 1, failed: 0 });
-    expect(captured.state!.localMods.find((mod) => mod.id === 'alpha')?.name).toBe('Alpha 汉化版');
-    expect(captured.state!.localMods.find((mod) => mod.id === 'beta')?.name).toBe('Beta 汉化版');
-
-    mocks.saveMod.mockClear();
-    summary = await callAppend('汉化版');
-    expect(summary).toEqual({ total: 2, updated: 0, skipped: 2, failed: 0 });
-    expect(mocks.saveMod).not.toHaveBeenCalled();
-    await unmountProvider(mounted);
-  });
-
-  it('B1-3 单模组失败隔离：缺 manifest / JSON 非法只计失败，其余继续', async () => {
-    const good = makeMod({ id: 'good', name: 'Good' });
-    const noManifest = makeMod({ id: 'no-manifest', name: 'No Manifest', fileTree: [] });
-    const brokenBlob = new Blob(['{bad json'], { type: 'application/json' });
-    const badJson = makeMod({
-      id: 'bad-json',
-      name: 'Bad Json',
-      fileTree: [{
-        nodeId: 'manifest-broken', name: 'manifest.json', kind: 'file', children: [],
-        data: brokenBlob, size: brokenBlob.size, mime: 'application/json',
-      }],
-    });
-    const mounted = await mountProvider([good, noManifest, badJson]);
-
-    const summary = await callAppend('汉化版');
-    expect(summary).toEqual({ total: 3, updated: 1, skipped: 0, failed: 2 });
-    expect(captured.state!.localMods.find((mod) => mod.id === 'good')?.name).toBe('Good 汉化版');
-    expect(captured.state!.localMods.find((mod) => mod.id === 'no-manifest')?.name).toBe('No Manifest');
-    expect(captured.state!.localMods.find((mod) => mod.id === 'bad-json')?.name).toBe('Bad Json');
-    await unmountProvider(mounted);
-  });
-});
-
 /* =============================== QA 补强：写入顺序 / 失败零变更 / 原文规则 */
 
 describe('writeManifest · QA 补强边界', () => {
@@ -471,7 +419,7 @@ describe('writeManifest · QA 补强边界', () => {
     const fields = [
       'name', 'author', 'version', 'description', 'manifest', 'updateKeys', 'nexusModIds',
       'uniqueId', 'fileTree', 'fileCount', 'totalSize', 'groupPath', 'rootFolder',
-      'lastCheckedAt', 'updateStatus', 'updateInfo', 'checkError', 'note', 'degraded', 'originalName',
+      'note', 'degraded', 'originalName',
     ] as const;
     const snapshot = fields.map((key) => before[key]);
     const oldText = await readBlobText(findNode(before.fileTree, 'manifest-1')!.data!);
@@ -537,52 +485,6 @@ describe('writeManifest · QA 补强边界', () => {
     expect(saved.nexusModIds).toEqual([777]);
     expect(saved.version).toBe('9.9.9');
     expect((await readBlobText(findNode(captured.state!.localMods[0].fileTree, 'manifest-1')!.data!))).toBe(longText);
-    await unmountProvider(mounted);
-  });
-});
-
-describe('appendNameSuffixToAll · QA 补强边界', () => {
-  it('B2-1 O1/O3：首次后缀存原文，已有原文不清空；幂等跳过不再改原文', async () => {
-    const alpha = makeMod({ id: 'alpha', name: 'Alpha' });
-    const gamma = makeMod({ id: 'gamma', name: 'Gamma', originalName: 'Gamma 原始' });
-    const mounted = await mountProvider([alpha, gamma]);
-
-    expect(await callAppend('  汉化版  ')).toEqual({ total: 2, updated: 2, skipped: 0, failed: 0 });
-    expect(captured.state!.localMods.find((mod) => mod.id === 'alpha')?.originalName).toBe('Alpha');
-    expect(captured.state!.localMods.find((mod) => mod.id === 'gamma')?.originalName).toBe('Gamma 原始');
-    expect(captured.state!.localMods.find((mod) => mod.id === 'alpha')?.name).toBe('Alpha 汉化版');
-
-    mocks.saveMod.mockClear();
-    expect(await callAppend('汉化版')).toEqual({ total: 2, updated: 0, skipped: 2, failed: 0 });
-    expect(mocks.saveMod).not.toHaveBeenCalled();
-    expect(captured.state!.localMods.find((mod) => mod.id === 'alpha')?.originalName).toBe('Alpha');
-    expect(captured.state!.localMods.find((mod) => mod.id === 'gamma')?.originalName).toBe('Gamma 原始');
-    expect(captured.state!.localMods.find((mod) => mod.id === 'alpha')?.name).toBe('Alpha 汉化版');
-    await unmountProvider(mounted);
-  });
-
-  it('B2-2 单模组 saveMod 失败隔离：该模组全字段零变更，其余继续并正确汇总', async () => {
-    const good = makeMod({ id: 'good', name: 'Good' });
-    const bad = makeMod({ id: 'bad', name: 'Bad' });
-    const skipped = makeMod({ id: 'skipped', name: 'Skipped 汉化版' });
-    const badText = await readBlobText(findNode(bad.fileTree, 'manifest-1')!.data!);
-    const mounted = await mountProvider([good, bad, skipped]);
-
-    mocks.saveMod.mockImplementation(async (saved: unknown) => {
-      if ((saved as LocalMod).id === 'bad') {
-        throw new Error('idb down');
-      }
-    });
-    expect(await callAppend('汉化版')).toEqual({ total: 3, updated: 1, skipped: 1, failed: 1 });
-
-    const goodAfter = captured.state!.localMods.find((mod) => mod.id === 'good')!;
-    const badAfter = captured.state!.localMods.find((mod) => mod.id === 'bad')!;
-    expect(goodAfter.name).toBe('Good 汉化版');
-    expect(goodAfter.originalName).toBe('Good');
-    expect(badAfter.name).toBe('Bad');
-    expect(badAfter.originalName).toBeUndefined();
-    expect(badAfter.fileTree).toBe(bad.fileTree);
-    expect(await readBlobText(findNode(badAfter.fileTree, 'manifest-1')!.data!)).toBe(badText);
     await unmountProvider(mounted);
   });
 });

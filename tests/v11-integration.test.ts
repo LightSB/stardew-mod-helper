@@ -23,16 +23,16 @@ import { makeMeta, makeParsedMod } from './fixtures';
 const mocks = vi.hoisted(() => ({
   pushToast: vi.fn(),
   fetchChineseTranslations: vi.fn(),
-  checkUpdates: vi.fn(),
+  
   clearLocalLibrary: vi.fn(),
   exportLibrary: vi.fn(),
   openFolder: vi.fn(),
   removeLocalMod: vi.fn(),
-  checkOneUpdate: vi.fn(),
+  
   togglePackSelect: vi.fn(),
   state: {
     apiKey: 'test-key', keyStatus: 'valid', tier: 'standard',
-    selectedFiles: {}, includeChinese: {}, selectedPackIds: [], checkingIds: [],
+    selectedFiles: {}, includeChinese: {}, selectedPackIds: [], 
     localMods: [] as LocalMod[], libraryHydrated: true,
     explorer: { modId: null, path: [] }, uploadProgress: null,
   },
@@ -44,8 +44,8 @@ vi.mock('../src/hooks/useAppState', () => ({
     actions: {
       selectFile: vi.fn(), toggleChinese: vi.fn(), download: vi.fn(),
       togglePackSelect: mocks.togglePackSelect, openFolder: mocks.openFolder,
-      checkOneUpdate: mocks.checkOneUpdate, removeLocalMod: mocks.removeLocalMod,
-      checkUpdates: mocks.checkUpdates, clearLocalLibrary: mocks.clearLocalLibrary,
+      removeLocalMod: mocks.removeLocalMod,
+      clearLocalLibrary: mocks.clearLocalLibrary,
       exportLibrary: mocks.exportLibrary,
     },
   }),
@@ -143,8 +143,8 @@ function makeLocalMod(overrides: Partial<LocalMod> = {}): LocalMod {
     id: 'local-1', name: 'Content Patcher', author: 'Tester', version: '2.9.0',
     description: 'demo', manifest: null, updateKeys: ['Nexus:1915'], nexusModIds: [1915],
     fileTree: [], fileCount: 2, totalSize: 2 * 1024 * 1024, rootFolder: 'ContentPatcher',
-    source: 'folder-zip', uniqueId: 'ContentPatcher', updateStatus: 'latest',
-    updateInfo: null, checkError: '', lastCheckedAt: '2024-01-01T00:00:00Z',
+    source: 'folder-zip', uniqueId: 'ContentPatcher', 
+    
     addedAt: '2024-01-01T00:00:00Z', note: '', groupPath: '',
     ...overrides,
   };
@@ -153,7 +153,6 @@ function makeLocalMod(overrides: Partial<LocalMod> = {}): LocalMod {
 beforeEach(() => {
   mocks.pushToast.mockClear();
   mocks.fetchChineseTranslations.mockReset();
-  mocks.checkUpdates.mockClear();
   mocks.clearLocalLibrary.mockClear();
   mocks.exportLibrary.mockClear();
   mocks.state.selectedPackIds = [];

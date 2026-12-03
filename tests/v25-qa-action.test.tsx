@@ -36,8 +36,6 @@ const mocks = vi.hoisted(() => ({
   fetchFiles: vi.fn(async () => []),
   fetchModImages: vi.fn(async () => []),
   fetchGraphqlMod: vi.fn(async () => null),
-  detectAllUpdates: vi.fn(async () => ({})),
-  detectModUpdate: vi.fn(async () => ({ status: 'latest' })),
 }));
 
 vi.mock('../src/services/dbService', async (importOriginal) => {
@@ -64,15 +62,6 @@ vi.mock('../src/services/nexusApi', async (importOriginal) => {
     fetchGraphqlMod: (id: number, gameId: number, key: string) => mocks.fetchGraphqlMod(id, gameId, key),
   };
 });
-vi.mock('../src/services/updateService', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/services/updateService')>();
-  return {
-    ...actual,
-    detectAllUpdates: () => mocks.detectAllUpdates(),
-    detectModUpdate: () => mocks.detectModUpdate(),
-  };
-});
-
 interface Captured {
   actions: AppActions | null;
   state: AppState | null;
@@ -96,8 +85,8 @@ function localMod(id: string, nexusId: number): LocalMod {
     id, name: `Mod ${nexusId}`, author: 'Tester', version: '1.0.0', description: '',
     manifest: null, updateKeys: [], nexusModIds: [nexusId], fileTree: [],
     fileCount: 1, totalSize: 0, rootFolder: '', source: 'folder-zip',
-    uniqueId: `mod.${nexusId}`, updateStatus: 'latest', updateInfo: null,
-    checkError: '', lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z',
+    uniqueId: `mod.${nexusId}`, 
+    addedAt: '2024-01-01T00:00:00Z',
   };
 }
 async function mountProvider(mods: LocalMod[], selectedPackIds: string[] = []): Promise<void> {

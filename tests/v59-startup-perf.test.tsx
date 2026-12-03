@@ -32,10 +32,10 @@ function makeMod(index: number): LocalMod {
     rootFolder: `Mod${index}`,
     source: 'folder-zip',
     uniqueId: `uid-${index}`,
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: `2024-01-0${index + 1}T00:00:00Z`,
     sourcePath: `CP/Mod${index}/`,
   };

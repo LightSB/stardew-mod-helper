@@ -25,7 +25,6 @@ export interface LibraryHit {
   name: string;
   author: string;
   folderName: string;
-  updateStatus: string;
   fileCount: number;
   totalSize: number;
   selectable: boolean;
@@ -178,7 +177,6 @@ export function localModToHit(mod: LocalMod): LibraryHit {
     name: mod.name,
     author: mod.author,
     folderName: mod.rootFolder || mod.name,
-    updateStatus: mod.updateStatus,
     fileCount: mod.fileCount,
     totalSize: mod.totalSize,
     selectable: mod.fileCount > 0,

@@ -181,7 +181,7 @@ html[data-font='custom'] body {
     color: var(--chip-error-fg);
   }
 
-  /* 更新状态 unknown 用灰 chip，不需要新 CSS 变量 */
+  /* 中性灰 chip：条目类型 / 兜底标注，不需要新 CSS 变量 */
   .chip--muted { background: var(--app-surface-raised); color: var(--app-muted); }
 
   /* 进度条：brand 现有色阶，深色下自动协调 */

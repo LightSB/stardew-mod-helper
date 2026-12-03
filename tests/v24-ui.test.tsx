@@ -16,7 +16,7 @@ import StatusBar from '../src/components/StatusBar';
 import LocalModLibrary from '../src/components/workspace/LocalModLibrary';
 import { APP_CONFIG } from '../src/config';
 import type { AppState } from '../src/types/domain';
-import type { FolderTreeUiState, LocalMod, SortMode } from '../src/types/workspace';
+import type { FolderTreeUiState, LocalMod } from '../src/types/workspace';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -27,14 +27,13 @@ const mocks = vi.hoisted(() => ({
     history: [], theme: 'light', fontMode: 'system' as 'system' | 'custom', tab: 'workspace',
     localMods: [] as LocalMod[],
     selectedPackIds: [] as string[],
-    selectedUpdateIds: [] as string[],
-    librarySort: 'name' as SortMode,
+    
     folderTreeUi: {
       checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {},
     } as FolderTreeUiState,
     librarySearch: { query: '' },
     explorer: { modId: null as string | null, path: [] as string[] },
-    checkingIds: [] as string[],
+    
     uploadProgress: null, packProgress: null,
     libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [],
   },
@@ -42,19 +41,18 @@ const mocks = vi.hoisted(() => ({
     setLibraryScrollY: vi.fn(), setSearchScrollY: vi.fn(),
     uploadFolderZip: vi.fn(async () => undefined), uploadSingleZips: vi.fn(async () => undefined),
     togglePackSelect: vi.fn(), setPackSelect: vi.fn(), removeLocalMod: vi.fn(),
-    checkUpdates: vi.fn(async () => undefined), checkOneUpdate: vi.fn(async () => undefined),
+    
     setLibraryQuery: vi.fn(), openFolder: vi.fn(),
     navigateInto: vi.fn(), navigateUp: vi.fn(), closeFolder: vi.fn(),
     pickFilesIntoNode: vi.fn(async () => undefined), addFolderIntoNode: vi.fn(),
     renameNode: vi.fn(), deleteNode: vi.fn(),
     writeManifest: vi.fn(async () => ({ ok: true, mod: null as unknown as LocalMod })),
     writeTextFile: vi.fn(async () => ({ ok: true, mod: null as unknown as LocalMod })),
-    appendNameSuffixToAll: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
-    appendNameSuffixToSelected: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
+    
+    
     exportLibrary: vi.fn(), clearLocalLibrary: vi.fn(),
-    copyOutdatedIds: vi.fn(async () => undefined),
-    toggleUpdateSelect: vi.fn(), setUpdateSelect: vi.fn(),
-    setLibrarySort: vi.fn((_sort: SortMode) => undefined),
+    
+    
     setFolderCheck: vi.fn(), clearFolderCheck: vi.fn(),
     setFolderExpandMode: vi.fn(), toggleFolderExpand: vi.fn(),
     selectByIds: vi.fn(), clearPackSelection: vi.fn(),
@@ -78,8 +76,8 @@ function makeMod(id: string, groupPath: string, rootFolder: string): LocalMod {
     id, name: `Mod ${id}`, author: 'Tester', version: '1.0.0', description: '',
     manifest: null, updateKeys: [], nexusModIds: [Number(id.replace(/\D/g, '')) || 1],
     fileTree: [], fileCount: 1, totalSize: 0, rootFolder, groupPath,
-    source: 'folder-zip', uniqueId: id, updateStatus: 'latest', updateInfo: null,
-    checkError: '', lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z',
+    source: 'folder-zip', uniqueId: id, 
+    addedAt: '2024-01-01T00:00:00Z',
   };
 }
 
@@ -126,11 +124,8 @@ beforeEach(() => {
   localStorage.clear();
   mocks.state.localMods = [];
   mocks.state.selectedPackIds = [];
-  mocks.state.selectedUpdateIds = [];
-  mocks.state.librarySort = 'name';
   mocks.state.fontMode = 'system';
   mocks.state.theme = 'light';
-  mocks.state.checkingIds = [];
   mocks.state.folderTreeUi = { checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {} };
 });
 
@@ -182,40 +177,6 @@ describe('v24/R4 · 文件夹名完整显示', () => {
     expect(source).not.toMatch(/className="[^"]*break-words[^"]*truncate/);
   });
 });
-
-describe('v24/R5 · 检测按钮形状与短文案', () => {
-  it('U3 勾选后显示「检测所选（N）」，三按钮统一 h-11 + whitespace-nowrap', async () => {
-    mocks.state.localMods = [
-      makeMod('m1', 'Mods/A', 'Alpha'),
-      makeMod('m2', 'Mods/A', 'Beta'),
-    ];
-    mocks.state.folderTreeUi = {
-      checkedFolderKeys: ['folder:A'], expandMode: 'default', expandedOverrides: {},
-    };
-    await render(React.createElement(LocalModLibrary, { onGoPack: vi.fn() }));
-
-    const detect = byText('button', '检测所选（1）');
-    expect(detect.textContent).toBe('检测所选（1）');
-    expect(detect.getAttribute('aria-label')).toBe('检测所选（1）');
-    const pack = byText('button', '打包所选');
-    const more = byLabel('更多操作');
-    for (const button of [detect, pack, more]) {
-      expect(button.className).toContain('h-11');
-      expect(button.className).toContain('whitespace-nowrap');
-      expect(button.className).toContain('w-full');
-    }
-    expect(mocks.state.localMods.length).toBe(2);
-  });
-
-  it('U4 0 勾选显示「检测全部」，文案不含「个文件夹」', async () => {
-    mocks.state.localMods = [makeMod('m1', 'Mods/A', 'Alpha')];
-    await render(React.createElement(LocalModLibrary, { onGoPack: vi.fn() }));
-    const detect = byText('button', '检测全部');
-    expect(detect.textContent).toBe('检测全部');
-    expect(document.body.textContent).not.toContain('个文件夹');
-  });
-});
-
 describe('v24/R6 · StatusBar 字体按钮与 CSS 契约', () => {
   it('U5 字体按钮按 fontMode 切换 aria-label / aria-pressed 并调用 setFontMode', async () => {
     mocks.state.fontMode = 'system';

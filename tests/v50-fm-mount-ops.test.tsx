@@ -68,10 +68,10 @@ function makeMod(id: string, overrides: Partial<LocalMod> = {}): LocalMod {
     rootFolder: id,
     source: 'folder-zip',
     uniqueId: id,
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: '2024-01-01T00:00:00Z',
     ...overrides,
   };
@@ -169,7 +169,7 @@ describe('v50/T01 · 底栏 fixed 与层级', () => {
     const normal = document.querySelector('.fm-task-bar') as HTMLElement;
     expect(normal.className).toContain('fixed');
     expect(normal.className).toContain('z-30');
-    expect(normal.querySelectorAll('button')).toHaveLength(5);
+    expect(normal.querySelectorAll('button')).toHaveLength(4);
 
     await click(byLabel('选择'));
     const multi = document.querySelector('.fm-task-bar') as HTMLElement;

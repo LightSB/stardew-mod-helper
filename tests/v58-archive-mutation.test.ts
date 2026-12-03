@@ -35,10 +35,10 @@ function makeMod(id: string, sourcePath: string, fileTree: FSTreeNode[]): LocalM
     rootFolder: id,
     source: 'folder-zip',
     uniqueId: id,
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: '2024-01-01T00:00:00Z',
     sourcePath,
   };

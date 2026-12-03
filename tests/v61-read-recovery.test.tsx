@@ -44,8 +44,8 @@ function makeMod(id: string): LocalMod {
   return {
     id, name: id, author: 'T', version: '1', description: '', manifest: null,
     updateKeys: [], nexusModIds: [], fileTree: [], fileCount: 0, totalSize: 0,
-    rootFolder: id, source: 'folder-zip', uniqueId: id, updateStatus: 'latest',
-    updateInfo: null, checkError: '', lastCheckedAt: null,
+    rootFolder: id, source: 'folder-zip', uniqueId: id, 
+    
     addedAt: '2024-01-01T00:00:00Z',
   };
 }

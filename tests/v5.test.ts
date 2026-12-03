@@ -6,7 +6,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { APP_CONFIG } from '../src/config';
 import { clearTranslationCache, splitSegments, translateBatch, translateText, translationErrorMessage } from '../src/services/translationService';
-import { pickLatestFile } from '../src/services/updateService';
 import { findManifestPath } from '../src/services/zipService';
 import { TranslationError } from '../src/types/domain';
 import type { FSTreeNode } from '../src/types/workspace';
@@ -234,33 +233,3 @@ describe('C. findManifestPath —— 根优先 / 限深 / 跳系统目录', () =
 });
 
 /* ============================================================= D. pickLatestFile */
-
-describe('D. pickLatestFile —— 三级回退', () => {
-  it('D1 is_primary 优先，多个主文件取 uploaded_at 最新', () => {
-    const files = [
-      makeFile(1, 'new.zip', { uploaded_at: '2024-07-01T00:00:00Z' }),
-      makeFile(2, 'primary.zip', { is_primary: true, uploaded_at: '2024-01-01T00:00:00Z' }),
-      makeFile(3, 'other-primary.zip', { is_primary: true, uploaded_at: '2024-06-01T00:00:00Z' }),
-    ];
-    expect(pickLatestFile(files)?.file_id).toBe(3);
-  });
-
-  it('D2 无 primary 时 category=Main/Update 按时间取最新，忽略 Optional', () => {
-    const files = [
-      makeFile(1, 'main.zip', { category_name: 'Main', uploaded_at: '2024-06-01T00:00:00Z' }),
-      makeFile(2, 'update.zip', { category_name: 'UPDATE', uploaded_at: '2024-08-01T00:00:00Z' }),
-      makeFile(3, 'optional.zip', { category_name: 'Optional', uploaded_at: '2025-01-01T00:00:00Z' }),
-    ];
-    expect(pickLatestFile(files)?.file_id).toBe(2);
-  });
-
-  it('D3 无匹配回退首项；空数组 / 全假值返回 null', () => {
-    const files = [
-      makeFile(1, 'first.zip', { category_name: 'Optional' }),
-      makeFile(2, 'second.zip', { category_name: 'Optional' }),
-    ];
-    expect(pickLatestFile(files)?.file_id).toBe(1);
-    expect(pickLatestFile([])).toBeNull();
-    expect(pickLatestFile([null as never, undefined as never])).toBeNull();
-  });
-});

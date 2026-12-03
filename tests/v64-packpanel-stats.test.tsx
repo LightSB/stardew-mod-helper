@@ -36,8 +36,8 @@ function makeMod(id: string, name: string, extra: Partial<LocalMod> = {}): Local
   return {
     id, name, author: 'a', version: '1.0', description: '', manifest: null,
     updateKeys: [], nexusModIds: [], fileTree: [], fileCount: 0, totalSize: 0,
-    rootFolder: '', source: 'folder-zip', uniqueId: id, updateStatus: 'latest',
-    updateInfo: null, checkError: '', lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z',
+    rootFolder: '', source: 'folder-zip', uniqueId: id, 
+    addedAt: '2024-01-01T00:00:00Z',
     ...extra,
   };
 }

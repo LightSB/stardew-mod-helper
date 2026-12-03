@@ -76,7 +76,7 @@ describe('v30 · 浏览页空文件夹空态', () => {
       id: 'empty-mod', name: 'Empty Mod', author: '', version: '1.0.0', description: '',
       manifest: null, updateKeys: [], nexusModIds: [], fileTree: [], fileCount: 0, totalSize: 0,
       rootFolder: 'EmptyFolder', groupPath: 'Mods', source: 'folder-zip', uniqueId: '',
-      updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+      
       addedAt: '2024-01-01T00:00:00Z',
     }];
     mocks.state.explorer = { modId: 'empty-mod', path: [] };

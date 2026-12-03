@@ -22,10 +22,6 @@ const mocks = vi.hoisted(() => ({
   fetchFiles: vi.fn(async () => []),
   fetchModImages: vi.fn(async () => []),
   fetchGraphqlMod: vi.fn(async () => null),
-  detectAllUpdates: vi.fn(async () => ({})),
-  detectModUpdate: vi.fn(async () => ({
-    status: 'latest' as const, updateInfo: null, checkError: '', note: '', degraded: false,
-  })),
   loadAllMods: vi.fn(async () => [] as LocalMod[]),
   loadMeta: vi.fn(async () => undefined as unknown),
   saveMeta: vi.fn(async () => undefined),
@@ -45,14 +41,6 @@ vi.mock('../src/services/nexusApi', async (importOriginal) => {
     fetchFiles: () => mocks.fetchFiles(),
     fetchModImages: () => mocks.fetchModImages(),
     fetchGraphqlMod: () => mocks.fetchGraphqlMod(),
-  };
-});
-vi.mock('../src/services/updateService', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/services/updateService')>();
-  return {
-    ...actual,
-    detectAllUpdates: (...args: unknown[]) => mocks.detectAllUpdates(...(args as [])),
-    detectModUpdate: (...args: unknown[]) => mocks.detectModUpdate(...(args as [])),
   };
 });
 vi.mock('../src/services/dbService', async (importOriginal) => {
@@ -78,8 +66,8 @@ function makeMod(overrides: Partial<LocalMod> = {}): LocalMod {
     id: 'm1', name: 'Mod', version: '1.0.0', author: '', description: '',
     manifest: { Name: 'Mod', Author: '', Version: '1.0.0', Description: '', UpdateKeys: [], UniqueID: 'm' },
     updateKeys: [], nexusModIds: [1915], fileTree: [], fileCount: 1, totalSize: 1,
-    rootFolder: 'Mod', source: 'folder-zip', uniqueId: 'm', updateStatus: 'latest',
-    updateInfo: null, checkError: '', lastCheckedAt: '2026-01-01T00:00:00Z',
+    rootFolder: 'Mod', source: 'folder-zip', uniqueId: 'm', 
+    
     addedAt: '2026-01-01T00:00:00Z', ...overrides,
   };
 }
@@ -159,7 +147,6 @@ beforeEach(() => {
     valid: true, tier: 'standard', userName: 'Tester', message: 'ok',
   });
   mocks.loadAllMods.mockResolvedValue([]);
-  mocks.detectAllUpdates.mockResolvedValue({});
   mocks.blobToBytes.mockResolvedValue(new Uint8Array());
 });
 
@@ -168,38 +155,6 @@ afterEach(async () => {
   document.body.innerHTML = '';
   localStorage.clear();
 });
-
-describe('v37/A6 · in-flight 去重', () => {
-  it('并发 checkUpdates 只发一轮；完成后可再次触发', async () => {
-    await mountProvider([makeMod()]);
-    expect(captured.state!.keyStatus).toBe('valid');
-
-    let release!: () => void;
-    mocks.detectAllUpdates.mockImplementation(() => new Promise((resolve) => {
-      release = () => resolve({});
-    }));
-
-    // 同步 act 启动，避免 async act 等待 pending 的 in-flight Promise 而超时。
-    let first!: Promise<void>;
-    let second!: Promise<void>;
-    act(() => {
-      first = captured.actions!.checkUpdates(false);
-      second = captured.actions!.checkUpdates(false);
-    });
-    expect(mocks.detectAllUpdates).toHaveBeenCalledTimes(1);
-    expect(first).toBe(second);
-
-    // 释放第一次 in-flight，并等待其 finally 清空锁。
-    release();
-    await act(async () => { await Promise.all([first, second]); });
-
-    // 首次完成后重置 mock 为立即 resolve，验证上一轮结束后可再次触发。
-    mocks.detectAllUpdates.mockResolvedValue({});
-    await act(async () => { await captured.actions!.checkUpdates(false); });
-    expect(mocks.detectAllUpdates).toHaveBeenCalledTimes(2);
-  });
-});
-
 describe('v37/A8 · 添加文件失败提示', () => {
   it('blobToBytes 失败时不抛、有可读 toast', async () => {
     await mountProvider([makeMod()]);

@@ -123,8 +123,8 @@ function emptyFsRoot(): LocalMod {
     name: '全部文件',
     author: '', version: '', description: '', manifest: null,
     updateKeys: [], nexusModIds: [], fileTree: [], fileCount: 0, totalSize: 0,
-    rootFolder: '', source: 'folder-zip', uniqueId: '', updateStatus: 'latest',
-    updateInfo: null, checkError: '', lastCheckedAt: null, addedAt: '2023-12-31T00:00:00Z',
+    rootFolder: '', source: 'folder-zip', uniqueId: '', 
+    addedAt: '2023-12-31T00:00:00Z',
     note: '', degraded: false, importKey: 'qy-broken-import',
   };
 }

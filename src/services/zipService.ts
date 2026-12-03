@@ -41,7 +41,7 @@ import {
   mergeByPath,
 } from '../utils/unifiedTreeMigration';
 import { isImportPersistable } from '../utils/unifiedTreeSelfHeal';
-import { extractNexusModIds } from './updateService';
+import { extractNexusModIds } from '../utils/nexusIds';
 
 // v18：判定源下沉到 utils/manifestJsonc 后保持旧导入路径兼容。
 export { parseManifestObject } from '../utils/manifestJsonc';
@@ -279,12 +279,8 @@ export async function buildModFromLocation(
     rootFolder,
     source,
     uniqueId: manifest.UniqueID,
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
     note: '',
     degraded: false,
-    lastCheckedAt: null,
     addedAt,
     manifestFoundPath: relativeManifest,
     manifestDepth: 0,
@@ -308,7 +304,7 @@ export async function buildModFromLocation(
  * 「整包解压 Blob + items + slices」降为「Blob 存储中的压缩数据 + 当前组 Blob」。
  *
  * 坏 manifest / 加密包进 skipped，已成功模组照常返回（失败隔离）；只读不改用户文件。
- * 进度阶段与文案、recognizedFolders / groups / duplicateNames 口径与旧版完全一致。
+ * 进度阶段与文案、recognizedFolders / groups 口径与旧版完全一致。
  */
 export async function parseModsZip(
   file: File,
@@ -320,7 +316,6 @@ export async function parseModsZip(
     fsRoot: null,
     indexMods: [],
     skipped: [],
-    duplicateNames: [],
     recognizedFolders: [],
     groups: [],
   };
@@ -567,23 +562,6 @@ export async function parseModsZip(
         parentName: parentPath.split('/').filter((segment) => segment.length > 0).pop() ?? parentPath,
         childIds,
       }));
-
-      const seenIds = new Set<string>();
-      const seenNames = new Set<string>();
-      for (const mod of outcome.mods) {
-        if (!isRealMod(mod)) {
-          continue;
-        }
-        const duplicateById = mod.uniqueId.length > 0 && seenIds.has(mod.uniqueId);
-        const duplicateByName = seenNames.has(mod.name);
-        if (duplicateById || duplicateByName) {
-          outcome.duplicateNames.push(mod.name);
-        }
-        if (mod.uniqueId.length > 0) {
-          seenIds.add(mod.uniqueId);
-        }
-        seenNames.add(mod.name);
-      }
     });
   } catch (error) {
     // 【v40/共享约定】原生错误一律不外泄：预算错误单独分类，其余走既有中文兜底。

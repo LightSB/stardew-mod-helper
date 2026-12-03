@@ -25,16 +25,16 @@ const mocks = vi.hoisted(() => {
     userName: null as string | null, keyMessage: '', idsInput: '', mods: [],
     loadingIds: [], loadErrors: {}, selectedFiles: {}, includeChinese: {}, history: [],
     theme: 'light' as const, fontMode: 'system' as const, tab: 'workspace' as const,
-    localMods: [] as LocalMod[], selectedPackIds: [] as string[], selectedUpdateIds: [] as string[],
-    librarySort: 'name' as const,
+    localMods: [] as LocalMod[], selectedPackIds: [] as string[], 
+    
     folderTreeUi: {
       checkedFolderKeys: [] as string[], expandMode: 'default' as const,
       expandedOverrides: {} as Record<string, boolean>,
     },
     librarySearch: { query: '' }, explorer: { modId: null as string | null, path: [] as string[] },
-    checkingIds: [] as string[], uploadProgress: null, packProgress: null,
+    uploadProgress: null, packProgress: null,
     libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [],
-    dedupeLog: [] as unknown[],
+    
     fmNav: {
       path: [] as Array<{ modId: string; nodeId: string | null }>,
       returnPath: null as Array<{ modId: string; nodeId: string | null }> | null,
@@ -51,21 +51,21 @@ const mocks = vi.hoisted(() => {
     openFolder: vi.fn(), closeFolder: vi.fn(), navigateInto: vi.fn(), navigateUp: vi.fn(),
     uploadFolderZip: vi.fn(async () => undefined), uploadSingleZips: vi.fn(async () => undefined),
     togglePackSelect: vi.fn(), setPackSelect: vi.fn(), clearPackSelection: vi.fn(),
-    removeLocalMod: vi.fn(), checkUpdates: vi.fn(async () => undefined),
-    checkOneUpdate: vi.fn(async () => undefined), packSelected: vi.fn(async () => undefined),
+    removeLocalMod: vi.fn(), 
+    packSelected: vi.fn(async () => undefined),
     setProgress: vi.fn(), toggleModSelect: vi.fn(), setModSelect: vi.fn(),
-    copySelectedModLinks: vi.fn(async () => undefined), copyOutdatedIds: vi.fn(async () => undefined),
-    goOutdatedToDownload: vi.fn(async () => undefined), toggleUpdateSelect: vi.fn(),
-    setUpdateSelect: vi.fn(), setLibrarySort: vi.fn(),
+    copySelectedModLinks: vi.fn(async () => undefined), 
+    
+    
     setFolderCheck: vi.fn(), clearFolderCheck: vi.fn(), setFolderExpandMode: vi.fn(),
     toggleFolderExpand: vi.fn(),
     pickFilesIntoNode: vi.fn(async () => undefined), addFolderIntoNode: vi.fn(),
     renameNode: vi.fn(), deleteNode: vi.fn(),
     writeManifest: vi.fn(async () => ({ ok: true })), writeTextFile: vi.fn(async () => ({ ok: true })),
-    appendNameSuffixToAll: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
-    appendNameSuffixToSelected: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
+    
+    
     exportLibrary: vi.fn(), hydrateLibrary: vi.fn(async () => undefined), clearParseIssues: vi.fn(),
-    clearDedupeLog: vi.fn(), fmToggleSelect: vi.fn(),
+    fmToggleSelect: vi.fn(),
     setFMSelection: vi.fn((keys: string[], selected: boolean) => {
       const set = new Set(state.fmSelectedNodeKeys);
       keys.forEach((key) => { if (selected) { set.add(key); } else { set.delete(key); } });
@@ -111,7 +111,7 @@ function makeFsRoot(): LocalMod {
     manifest: null, updateKeys: [], nexusModIds: [],
     fileTree: [dir('cat-mods', 'Mods', [dir('n-docs', 'Docs'), dir('n-pics', 'Pics')])],
     fileCount: 2, totalSize: 0, rootFolder: '', source: 'folder-zip', uniqueId: '',
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z',
   };
 }
@@ -122,7 +122,7 @@ function makeIndexMod(): LocalMod {
     manifest: { Name: 'Alpha Mod', Author: 'T', Version: '1.0.0', Description: '', UpdateKeys: ['Nexus:2400'], UniqueID: 'alpha' },
     updateKeys: ['Nexus:2400'], nexusModIds: [2400], fileTree: [], fileCount: 1, totalSize: 0,
     rootFolder: 'Alpha', source: 'folder-zip', uniqueId: 'alpha', treeRootId: 'n-docs',
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z',
   };
 }
@@ -172,14 +172,12 @@ async function enterMultiSelect(): Promise<void> {
 beforeEach(() => {
   mocks.state.localMods = [makeFsRoot(), makeIndexMod()];
   mocks.state.selectedPackIds = [];
-  mocks.state.selectedUpdateIds = [];
   mocks.state.librarySearch = { query: '' };
   mocks.state.fmNav = {
     path: [{ modId: FS_ROOT_ID, nodeId: 'cat-mods' }], returnPath: null, scrollY: 0,
   };
   mocks.state.fmSelectedNodeKeys = [`${FS_ROOT_ID}::n-docs`];
   mocks.state.folderTreeUi = { checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {} };
-  mocks.state.dedupeLog = [];
   vi.clearAllMocks();
 });
 afterEach(async () => {
@@ -188,14 +186,13 @@ afterEach(async () => {
 });
 
 describe('v66/T02-A · FMTaskBar 多选底栏重命名格契约', () => {
-  it('传入 onRename 才渲染；常态 5 格不变', async () => {
+  it('传入 onRename 才渲染；常态 4 格不变', async () => {
     await renderTaskBar({ onRename: vi.fn() });
     expect(byLabel('重命名')).toBeTruthy();
     await cleanup();
     await renderTaskBar({ multiSelectMode: false, onRename: vi.fn() });
     expect(document.querySelector('[aria-label="重命名"]')).toBeNull();
     expect(allByLabel('选择')).toHaveLength(1);
-    expect(allByLabel('排序')).toHaveLength(1);
     expect(allByLabel('上传')).toHaveLength(1);
     expect(allByLabel('打包所选')).toHaveLength(1);
     expect(allByLabel('压缩所选')).toHaveLength(1);
@@ -226,7 +223,6 @@ describe('v66/T02-B · FileManagerPage 重命名入口与拒绝路径', () => {
     // 绝不改卡片显示名 / manifest / 检测字段。
     expect(mocks.actions.writeManifest).not.toHaveBeenCalled();
     expect(mocks.actions.writeTextFile).not.toHaveBeenCalled();
-    expect(mocks.actions.appendNameSuffixToSelected).not.toHaveBeenCalled();
   });
 
   it('0 项：提示先勾选，不弹 prompt、不写库', async () => {

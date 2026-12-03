@@ -59,10 +59,10 @@ function makeMod(id: string, overrides: Partial<LocalMod> = {}): LocalMod {
     rootFolder: id,
     source: 'folder-zip',
     uniqueId: '',
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: '2024-01-01T00:00:00Z',
     ...overrides,
   };
@@ -165,16 +165,14 @@ describe('v38 · 多包导入逐包落库', () => {
     expect(captured.state!.uploadProgress?.resultText).toBe('3 个模组与文件夹');
   });
 
-  it('四套勾选隔离：上传后 selectedPackIds 不被 mod:/selectedUpdateIds/checkedFolderKeys 污染', async () => {
+  it('三套勾选隔离：上传后 selectedPackIds 不被 mod:/checkedFolderKeys 污染', async () => {
     await mountProvider([]);
     await act(async () => {
       captured.actions!.setModSelect([123], true);
-      captured.actions!.setUpdateSelect(['some-local-id'], true);
       captured.actions!.setFolderCheck(['folder:Pack'], true);
     });
     const before = {
       pack: [...captured.state!.selectedPackIds],
-      update: [...captured.state!.selectedUpdateIds],
       folder: [...captured.state!.folderTreeUi.checkedFolderKeys],
     };
 
@@ -189,10 +187,9 @@ describe('v38 · 多包导入逐包落库', () => {
 
     // selectedPackIds（含 splitSelection 统一管理的 mod: 键）整体不变，未被上传流程改写。
     expect(captured.state!.selectedPackIds).toEqual(before.pack);
-    // 另外两套勾选完全不变。
-    expect(captured.state!.selectedUpdateIds).toEqual(before.update);
+    // 文件夹勾选完全不变。
     expect(captured.state!.folderTreeUi.checkedFolderKeys).toEqual(before.folder);
-    // 【v44 更新】纯追加导入不再回写 selectedPackIds；勾选四套依旧零污染。
+    // 【v44 更新】纯追加导入不再回写 selectedPackIds；勾选三套依旧零污染。
     const packMetaCalls = mocks.saveMeta.mock.calls.filter(([key]) => key === 'selectedPackIds');
     expect(packMetaCalls).toHaveLength(0);
   });

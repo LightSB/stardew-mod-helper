@@ -10,12 +10,6 @@ import { folderBackground } from '../../utils/folderBackground';
 import { formatFileSize, formatModFullPath } from '../../utils/format';
 import { findNode, findPathByNodeId, readBlobText } from '../../utils/fsTree';
 
-/** 【R69/Q9】两态 chip：首检前由 lastCheckedAt===null 派生中性文本，不引入第三态枚举。 */
-const statusMeta = {
-  latest: { label: '已是最新版', className: 'chip chip--main' },
-  outdated: { label: '有新版本', className: 'chip chip--version' },
-} as const;
-
 interface LocalModCardProps {
   mod: LocalMod;
   /** 【v29】树内卡片所处层级；不传时保持原 app-card 外观，兼容树外调用。 */
@@ -25,19 +19,13 @@ interface LocalModCardProps {
 /**
  * 【v10.2 · 仅布局】名称+翻译按钮 → 原文件夹名 → 文件数/大小 → 状态行(状态/版本/ID) → 操作行。
  * R64/Q8：名称译文仅本会话局部 state，不 dispatch、不 saveMod、不写 manifest。
- * 勾选 / 翻译 / 检测 / 跳转 / 移除 handler 一律原样绑定；statusMeta 不白屏兜底保留。
+ * 勾选 / 翻译 / 跳转 / 移除 handler 一律原样绑定。
  */
 export default function LocalModCard({ mod, depth }: LocalModCardProps) {
   const { state, actions } = useApp();
   const { pushToast } = useToast();
   const selected = state.selectedPackIds.includes(mod.id);
-  const updateSelected = Array.isArray(state.selectedUpdateIds) && state.selectedUpdateIds.includes(mod.id);
-  const checking = state.checkingIds.includes(mod.id);
-  const status = statusMeta[mod.updateStatus] ?? statusMeta.latest;
-  /** 【v37/A3】降级结果绝不显示「已是最新版」，只显示「检测未完成」。 */
-  const detectionIncomplete = mod.degraded === true && mod.updateStatus !== 'outdated';
   const primaryModId = Array.isArray(mod.nexusModIds) ? (mod.nexusModIds[0] ?? null) : null;
-  const noteText = typeof mod.note === 'string' && mod.note.length > 0 ? mod.note : '';
   const versionText = typeof mod.version === 'string' && mod.version.trim().length > 0
     ? mod.version.trim()
     : '';
@@ -176,11 +164,7 @@ export default function LocalModCard({ mod, depth }: LocalModCardProps) {
           aria-label={`进入浏览 ${mod.name}`}
         >
           <span
-            className={`line-clamp-3 block break-words text-[13px] font-semibold text-[var(--app-text)] ${
-              updateSelected
-                ? 'rounded border border-brand-500/40 bg-brand-500/5 px-1.5 py-0.5'
-                : ''
-            }`}
+            className="line-clamp-3 block break-words text-[13px] font-semibold text-[var(--app-text)]"
             style={{ userSelect: 'text' }}
           >
             {displayingTranslated ? nameTranslated : mod.name}
@@ -253,29 +237,8 @@ export default function LocalModCard({ mod, depth }: LocalModCardProps) {
         <span>{mod.fileCount} 个文件 · {formatFileSize(mod.totalSize / 1024)}</span>
       </div>
 
-      {/* 状态行三段式：状态 chip / 当前版本 / ID 始终同一行；前两者收缩截断，ID shrink-0 固定最右 */}
+      {/* 状态行：当前版本与 N 网 ID 同一行 */}
       <div className="mt-2 flex flex-nowrap items-center gap-1">
-        {mod.lastCheckedAt !== null && (
-          <span
-            data-testid="update-status-chip"
-            className={`min-w-0 truncate ${
-              detectionIncomplete
-                ? 'chip chip--muted'
-                : (status?.className ?? statusMeta.latest.className)
-            }`}
-          >
-            {detectionIncomplete ? '检测未完成' : (status?.label ?? statusMeta.latest.label)}
-            {mod.updateStatus === 'outdated' && mod.updateInfo ? ` v${mod.updateInfo.version}` : ''}
-          </span>
-        )}
-        {checking && (
-          <span className="chip chip--muted shrink-0" role="status">
-            <svg viewBox="0 0 24 24" className="h-3 w-3 animate-spin" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-              <path d="M12 3a9 9 0 1 0 9 9" strokeLinecap="round" />
-            </svg>
-            检测中
-          </span>
-        )}
         <span className="chip chip--muted min-w-0 truncate">
           {versionText ? `当前版本 v${versionText}` : '当前版本 —'}
         </span>
@@ -293,30 +256,15 @@ export default function LocalModCard({ mod, depth }: LocalModCardProps) {
         )}
       </div>
 
-      {/* 温和降级注记：仅 note 非空时一行浅色小字 */}
-      {noteText.length > 0 && (
-        <p className="mt-2 text-[11px] leading-relaxed text-[var(--app-muted)]">{noteText}</p>
-      )}
-
-      {/* 操作行：3 个按钮等宽横排、文字不换行（handler 全部保持原样） */}
+      {/* 操作行：N 网主页 / 移除 */}
       <div className="mt-3 flex gap-2">
-        {mod.isPlainFolder !== true && (
-          <button
-            type="button"
-            className="secondary-btn min-w-0 flex-1 whitespace-nowrap text-xs"
-            disabled={checking}
-            onClick={() => void actions.checkOneUpdate(mod.id)}
-          >
-            更新检测
-          </button>
-        )}
         {primaryModId !== null && (
           <button
             type="button"
             className="secondary-btn min-w-0 flex-1 whitespace-nowrap text-xs"
             onClick={() => openModPage(primaryModId)}
           >
-            {mod.updateStatus === 'outdated' ? '查看新版本' : '打开 N 网'}
+            打开 N 网
           </button>
         )}
         <button

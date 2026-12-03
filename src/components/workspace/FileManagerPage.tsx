@@ -5,7 +5,7 @@
  * 数据层零改动：虚拟根树、8 个 FM action、saveMods、packTreeToZip 全部复用；
  * 点击分派与 7 项操作文案逐字保留；五套勾选严格隔离——FM 只写 fmSelectedNodeKeys。
  */
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useApp } from '../../hooks/useAppState';
 import useFMGesture from '../../hooks/useFMGesture';
 import useUnifiedSelection from '../../hooks/useUnifiedSelection';
@@ -13,7 +13,6 @@ import { useRestoreScroll } from '../../hooks/useRestoreScroll';
 import { useToast } from '../../hooks/useToast';
 import type { ExportFormat } from '../../services/exportService';
 import type {
-  BatchSuffixSummary,
   DeepNodeHit,
   FMPath,
   FSTreeNode,
@@ -22,16 +21,7 @@ import type {
   NodeRef,
   VirtualNode,
 } from '../../types/workspace';
-import { isRealMod } from '../../types/workspace';
 import { downloadBlobFile, resolveBlobMime } from '../../utils/download';
-import {
-  buildFolderTree,
-  collectDescendantKeys,
-  getFolderCheckStateByModIds,
-  resolveCheckModIds,
-  resolveCheckedModIdSet,
-  type FolderTreeNode,
-} from '../../utils/folderTree';
 import { formatFileSize } from '../../utils/format';
 import {
   deleteNode as deleteFSTreeNode,
@@ -50,14 +40,7 @@ import {
   searchLibrary,
   searchLibraryByIds,
 } from '../../utils/librarySearch';
-import {
-  compareNodesBySort,
-  compareVirtualNodesBySort,
-  decorateVirtualNodesForSort,
-  nextSortMode,
-  SORT_LABELS,
-} from '../../utils/librarySort';
-import { collectOutdatedModIds } from '../../utils/outdatedMods';
+import { compareVirtualNodesBySort } from '../../utils/librarySort';
 import { classifyDeleteTargets, type DeleteClassification } from '../../utils/fmDeleteTargets';
 import { inspectLibrary, NEEDS_REIMPORT_NOTE } from '../../utils/unifiedTreeSelfHeal';
 import {
@@ -72,16 +55,13 @@ import {
 import { FS_ROOT_ID } from '../../config';
 import EmptyState from '../ui/EmptyState';
 import Portal from '../ui/Portal';
-import BatchSuffixDialog from './BatchSuffixDialog';
 import Breadcrumb from './Breadcrumb';
-import DedupeReportPage from './DedupeReportPage';
 import FMImportDialog from './FMImportDialog';
 import FMNavBar from './FMNavBar';
 import FMNodeRow from './FMNodeRow';
 import FMSearchBar from './FMSearchBar';
 import FMTaskBar from './FMTaskBar';
 import FMMoreMenu from './FMMoreMenu';
-import FolderTreeNodeRow from './FolderTreeNodeRow';
 import ImagePreviewDialog from './ImagePreviewDialog';
 import JsonEditDialog from './JsonEditDialog';
 import LibrarySearch from './LibrarySearch';
@@ -179,11 +159,6 @@ function staleSelectionKeys(keys: string[], mods: LocalMod[], visibleKeys: Reado
 const MANIFEST_BASENAME = /^manifest\.json$/i;
 const JSON_BASENAME = (name: string): boolean => name.toLowerCase().endsWith('.json');
 const READ_FAILURE = '文件内容读取失败，请稍后重试或重新上传该模组';
-const DEFAULT_FOLDER_TREE_UI = {
-  checkedFolderKeys: [] as string[],
-  expandMode: 'default' as const,
-  expandedOverrides: {} as Record<string, boolean>,
-};
 
 /** 【v67/T04】坏态下统一拦截的破坏性入口标签。 */
 const DESTRUCTIVE_LABELS = new Set([
@@ -277,9 +252,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     };
   }, [baseHealth, mods, state.libraryHealth]);
   const destructiveBlocked = health.needsHeal || health.needsReimport;
-  // 【v59/T05/P1】非紧急派生延后一帧：首帧只渲染当前层列表，folderTree / outdated / batch
-  // 在浏览器空闲帧补齐。archiveIndex 与 children 仍走紧急 mods（归档视图零回退）。
-  const deferredMods = useDeferredValue(mods);
   // 【v58/T05 序3】modById Map：selectedRefs / 搜索命中过滤从 O(n×m) 降为 O(1) 查表。
   const modById = useMemo(() => {
     const map = new Map<string, LocalMod>();
@@ -324,15 +296,12 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       .filter((mod): mod is LocalMod => mod !== undefined && mod.fileCount > 0)
       .map((mod) => mod.id);
   }, [searchMode, idModeIds, mods, query, modById]);
-  const sort = state.librarySort ?? 'name';
   // 【v61/T04】单一真实树：不再有归档视图 / 投影索引 / view 翻转修正。
   const effectivePath: FMPath = path;
-  const children = useMemo(() => {
-    const list = listVirtualChildren(path, mods);
-    // 【v52/T03】渲染派生排序键（浅拷贝，不写 state）；缺键/老夹具由比较器回退名称排序。
-    const decorated = decorateVirtualNodesForSort(list, mods, null, false);
-    return [...decorated].sort((a, b) => compareVirtualNodesBySort(a, b, sort));
-  }, [path, mods, sort]);
+  const children = useMemo(
+    () => [...listVirtualChildren(path, mods)].sort((a, b) => compareVirtualNodesBySort(a, b)),
+    [path, mods],
+  );
 
   /**
    * 【v61/T04】操作作用域仍严格限定「当前可见层」（勾选语义零改）：
@@ -375,9 +344,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const selection = useUnifiedSelection();
   const multiSelectMode = selection.phase === 'selecting';
   const unifiedCount = selection.count('all');
-  const updateCount = selection.count('update');
 
-  // 【v46】UI 会话态：刷新即失，不进 WorkspaceState，不碰五套勾选。
+  // 【v46】UI 会话态：刷新即失，不进 WorkspaceState，不碰勾选数据。
   // 【v57/BugFix】长按节点菜单已整体移除，menuNode 会话态不再存在。
   const [searchExpanded, setSearchExpanded] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -394,7 +362,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   /** 【v48/T02】⋯ 菜单唯一受控真值：不进 WorkspaceState，锚点即导航栏 ⋯。 */
   const [moreOpen, setMoreOpen] = useState(false);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
-  const checkingTotalRef = useRef(0);
   const [manifestEdit, setManifestEdit] = useState<EditState | null>(null);
   const [jsonEdit, setJsonEdit] = useState<EditState | null>(null);
   const [imageNode, setImageNode] = useState<FSTreeNode | null>(null);
@@ -405,13 +372,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const [movePickerOpen, setMovePickerOpen] = useState(false);
   /** 【v59/T03/P0-4】提交期防重入：多点几次不会叠乘第二轮事务。 */
   const moveSubmittingRef = useRef(false);
-  const [folderCheckOpen, setFolderCheckOpen] = useState(false);
-  // 【v52/T02】按 ID 勾选卡片与 showIds 局部态已移除；存储键常量保留兼容。
-  // 【v52/T04】重复报告全屏页唯一真值（会话态，不持久化）。
-  const [reportPageOpen, setReportPageOpen] = useState(false);
   const [exportFormat, setExportFormat] = useState<ExportFormat>('md');
-  const [batchSuffixOpen, setBatchSuffixOpen] = useState(false);
-  const [batchScope, setBatchScope] = useState<'all' | 'selected'>('all');
 
   // 【v47/T01】「检查更新」手动入口的结果提示；真实检查由 main.tsx 监听 DOM 事件执行。
   useEffect(() => {
@@ -432,16 +393,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     window.dispatchEvent(new CustomEvent('sdmh:check-update'));
   };
 
-  /**
-   * 【v52/T03】底栏「排序」与 ⋯「排序切换」共用的唯一入口：
-   * 一次 dispatch + 可见 toast；文案取 SORT_LABELS 唯一来源。
-   */
-  const handleToggleSort = (): void => {
-    const next = nextSortMode(sort);
-    actions.setLibrarySort(next);
-    pushToast(`已切换排序：${SORT_LABELS[next]}`, 'info');
-  };
-
   /** 【v52/T02】顶部「清空」仅在打包勾选非 0 时联动清空，避免空勾选噪音（Q8）。 */
   const handleSearchClear = (): void => {
     if (state.selectedPackIds.length > 0) {
@@ -449,66 +400,10 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
     }
   };
 
-  /* ===== 既有功能入口所需派生数据（与 LocalModLibrary 同口径） ===== */
-  const folderTreeUi = state.folderTreeUi ?? DEFAULT_FOLDER_TREE_UI;
-  const tree = useMemo(() => buildFolderTree(deferredMods), [deferredMods]);
-  const checkedKeys = useMemo(() => new Set(folderTreeUi.checkedFolderKeys ?? []), [folderTreeUi.checkedFolderKeys]);
-  const targetLocalIds = useMemo(() => resolveCheckModIds(tree, checkedKeys), [tree, checkedKeys]);
-  const folderCheckedModIds = useMemo(() => resolveCheckedModIdSet(tree, checkedKeys), [tree, checkedKeys]);
-  const checkedModIds = useMemo(
-    () => new Set<string>([...folderCheckedModIds, ...state.selectedPackIds]),
-    [folderCheckedModIds, state.selectedPackIds],
-  );
-  const pinnedModIds = useMemo(() => new Set<string>(state.selectedPackIds), [state.selectedPackIds]);
-  const rootNodes = useMemo(
-    () => [...tree.roots].sort((a, b) => compareNodesBySort(a, b, sort)),
-    [tree.roots, sort],
-  );
-  const realModCount = useMemo(() => mods.filter(isRealMod).length, [mods]);
-  const outdatedCount = useMemo(() => collectOutdatedModIds(deferredMods).length, [deferredMods]);
   const totalSizeBytes = useMemo(
     () => mods.reduce((sum, mod) => sum + (Number(mod.totalSize) || 0), 0),
     [mods],
   );
-  const checking = state.checkingIds.length > 0;
-  const checkingTotal = checkingTotalRef.current > 0 ? checkingTotalRef.current : Math.max(1, state.checkingIds.length);
-  const checkingDone = Math.min(checkingTotal, Math.max(0, checkingTotal - state.checkingIds.length));
-  const batchMods = useMemo<LocalMod[]>(
-    () => (batchScope === 'selected'
-      ? deferredMods.filter((mod) => isRealMod(mod) && state.selectedPackIds.includes(mod.id))
-      : deferredMods.filter(isRealMod)),
-    [batchScope, deferredMods, state.selectedPackIds],
-  );
-
-  const handleBatchSuffix = async (suffix: string): Promise<BatchSuffixSummary> => {
-    const summary = batchScope === 'selected'
-      ? await actions.appendNameSuffixToSelected(suffix)
-      : await actions.appendNameSuffixToAll(suffix);
-    pushToast(
-      `已更新 ${summary.updated} 个，跳过 ${summary.skipped + summary.failed} 个（其中失败 ${summary.failed} 个）`,
-      summary.failed > 0 ? 'info' : 'success',
-    );
-    return summary;
-  };
-
-  const handleToggleFolderCheck = (node: FolderTreeNode): void => {
-    const fullyChecked = getFolderCheckStateByModIds(node, folderCheckedModIds) === 'checked';
-    actions.setFolderCheck(collectDescendantKeys(node), !fullyChecked);
-  };
-
-  const doCheckAll = (): void => {
-    checkingTotalRef.current = realModCount;
-    void actions.checkUpdates(false);
-  };
-
-  const doCheckSelected = (): void => {
-    if (checkedKeys.size === 0) {
-      setFolderCheckOpen(true);
-      return;
-    }
-    checkingTotalRef.current = targetLocalIds.length;
-    void actions.checkUpdates(false, targetLocalIds);
-  };
 
   /* ===== 第五套勾选与 FM 操作（统一门面 node 作用域） ===== */
   const nodeKey = (ref: NodeRef) => fromLegacyKey('node', refToKey(ref));
@@ -1174,27 +1069,10 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         open={moreOpen}
         onOpenChange={setMoreOpen}
         anchorRef={moreBtnRef}
-        sort={sort}
         exportFormat={exportFormat}
-        onToggleSort={handleToggleSort}
         onExportFormatChange={setExportFormat}
         onExport={(format) => actions.exportLibrary(format)}
         onClear={() => actions.clearLocalLibrary()}
-        onBatchAppendSuffix={() => { setBatchScope('all'); setBatchSuffixOpen(true); }}
-        batchSuffixDisabled={mods.length === 0 || destructiveBlocked}
-        onBatchAppendSuffixSelected={() => { setBatchScope('selected'); setBatchSuffixOpen(true); }}
-        selectedCount={state.selectedPackIds.length}
-        selectedSuffixDisabled={mods.length === 0 || state.selectedPackIds.length === 0 || destructiveBlocked}
-        onCopyOutdatedIds={() => void actions.copyOutdatedIds()}
-        outdatedCount={outdatedCount}
-        dedupeEntries={state.dedupeLog ?? []}
-        onClearDedupe={actions.clearDedupeLog}
-        onOpenReportPage={() => setReportPageOpen(true)}
-        onCheckAll={doCheckAll}
-        onCheckSelected={doCheckSelected}
-        checkedFolderCount={checkedKeys.size}
-        checkAllBusy={checking}
-        checkAllSubtitle={checking ? `检测中 ${checkingDone}/${checkingTotal}` : undefined}
         onCheckUpdate={handleCheckUpdate}
         onCloseBrowse={handleCloseBrowse}
         canCloseBrowse={browsing}
@@ -1206,7 +1084,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         onClearAllSelection={() => selection.clear('all')}
         canClearAllSelection={unifiedCount > 0}
         selectionCount={unifiedCount}
-        updateCount={updateCount}
       />
 
       <div className="fm-body">
@@ -1267,9 +1144,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
             <ParseIssuesPanel issues={state.lastParseIssues} onClose={actions.clearParseIssues} />
           </div>
         )}
-        {/* 【v54/T04】重复报告常驻卡已移除；唯一入口为 ⋯ 菜单 onOpenReportPage。
-            DedupeReportPanel.tsx 保留零改兼容壳，供旧测试直接挂载。 */}
-
         {/* 隐藏 file input：由「更多操作 → 添加文件」唤起，沿用既有 pickFilesIntoNode。 */}
         <input
           ref={fileInput}
@@ -1291,7 +1165,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           <>
             <LibrarySearch
               embedded
-              sort={sort}
               onGoPack={onGoPack}
               onOpenMod={(id) => {
                 // 【v64/T04】索引记录按 treeRootId 直接落到真实分类树节点；无索引时兼容旧挂载点。
@@ -1376,18 +1249,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           共 {mods.length} 个模组与文件夹 · {formatFileSize(totalSizeBytes / 1024)}
           {selectedRefs.length > 0 ? ` · 已选 ${selectedRefs.length} 项` : ''}
           {unifiedCount > 0 ? ` · 全部勾选 ${unifiedCount} 项` : ''}
-          {updateCount > 0 ? ` · 待更新 ${updateCount}` : ''}
         </p>
       </div>
-
-      {/* 【v52/T04】唯一全屏记事本实例：常驻卡与 ⋯ 菜单两入口共用同一开关。 */}
-      {reportPageOpen && (
-        <DedupeReportPage
-          entries={state.dedupeLog ?? []}
-          onClose={() => setReportPageOpen(false)}
-          onClearDedupe={actions.clearDedupeLog}
-        />
-      )}
 
       {/* ===== 复用既有弹窗：唯一写入口 writeManifest / writeTextFile ===== */}
       {manifestEdit && (
@@ -1467,76 +1330,8 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         <MoveTargetTree
           sources={moveBatchRefs.length > 0 ? moveBatchRefs : (moveSource ? [moveSource] : [])}
           mods={mods}
-          sort={sort}
           onConfirm={onMovePicked}
           onCancel={closeMovePicker}
-        />
-      )}
-
-      {/* 文件夹勾选面板：检测范围口径与 LocalModLibrary 完全一致 */}
-      {folderCheckOpen && (
-        <section className="app-card p-4" aria-label="检测范围">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-[var(--app-text)]">选择检测范围</h3>
-            <button type="button" className="secondary-btn text-xs" onClick={() => setFolderCheckOpen(false)}>关闭</button>
-          </div>
-          <ul className="mt-3 space-y-3">
-            {rootNodes.map((node) => (
-              <FolderTreeNodeRow
-                key={node.key}
-                node={node}
-                depth={0}
-                sort={sort}
-                checkedKeys={checkedKeys}
-                checkedModIds={checkedModIds}
-                pinnedModIds={pinnedModIds}
-                expandMode={folderTreeUi.expandMode}
-                expandedOverrides={folderTreeUi.expandedOverrides}
-                onToggleCheck={handleToggleFolderCheck}
-                onToggleExpand={(key) => actions.toggleFolderExpand(key)}
-              />
-            ))}
-            {tree.ungrouped.subtreeModIds.length > 0 && (
-              <FolderTreeNodeRow
-                node={tree.ungrouped}
-                depth={0}
-                sort={sort}
-                checkedKeys={checkedKeys}
-                checkedModIds={checkedModIds}
-                pinnedModIds={pinnedModIds}
-                expandMode={folderTreeUi.expandMode}
-                expandedOverrides={folderTreeUi.expandedOverrides}
-                onToggleCheck={handleToggleFolderCheck}
-                onToggleExpand={(key) => actions.toggleFolderExpand(key)}
-              />
-            )}
-          </ul>
-          <button
-            type="button"
-            className="primary-btn mt-3 w-full text-xs"
-            onClick={() => {
-              if (targetLocalIds.length === 0) {
-                pushToast('请先勾选文件夹', 'error');
-                return;
-              }
-              checkingTotalRef.current = targetLocalIds.length;
-              void actions.checkUpdates(false, targetLocalIds);
-              setFolderCheckOpen(false);
-            }}
-          >
-            检测所选（{checkedKeys.size}）
-          </button>
-        </section>
-      )}
-
-      {batchSuffixOpen && (
-        <BatchSuffixDialog
-          mods={batchMods}
-          total={batchMods.length}
-          scope={batchScope}
-          sampleName={batchMods.length > 0 ? String(batchMods[0].name ?? '').trim() : ''}
-          onCancel={() => setBatchSuffixOpen(false)}
-          onConfirm={handleBatchSuffix}
         />
       )}
 
@@ -1566,7 +1361,6 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
             selection.enter('node');
           }
         }}
-        onSort={handleToggleSort}
         onSearch={() => setSearchExpanded(true)}
         onUpload={() => setImportOpen(true)}
         onPack={onGoPack}

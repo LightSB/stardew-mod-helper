@@ -8,11 +8,6 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { APP_CONFIG } from '../src/config';
 import { request } from '../src/services/nexusApi';
-import {
-  decideUpdateStatus,
-  detectModUpdate,
-  UPDATE_MESSAGES,
-} from '../src/services/updateService';
 import type { LocalMod } from '../src/types/workspace';
 import { clearLegacyStorage, type KeyedStorage } from '../src/utils/legacyStorageCleanup';
 
@@ -23,8 +18,8 @@ function makeMod(overrides: Partial<LocalMod> = {}): LocalMod {
     id: 'm1', name: 'Mod', version: '1.0.0', author: '', description: '',
     manifest: { Name: 'Mod', Author: '', Version: '1.0.0', Description: '', UpdateKeys: [], UniqueID: 'm' },
     updateKeys: [], nexusModIds: [1915], fileTree: [], fileCount: 1, totalSize: 1,
-    rootFolder: 'Mod', source: 'folder-zip', uniqueId: 'm', updateStatus: 'latest',
-    updateInfo: null, checkError: '', lastCheckedAt: '2026-01-01T00:00:00Z',
+    rootFolder: 'Mod', source: 'folder-zip', uniqueId: 'm', 
+    
     addedAt: '2026-01-01T00:00:00Z', ...overrides,
   };
 }
@@ -106,37 +101,6 @@ describe('v37/A2 · v1 请求超时与外部 signal', () => {
     });
   });
 });
-
-describe('v37/A3+A4 · 降级文案', () => {
-  const local = makeMod();
-  const info = {
-    modId: 1915, version: '1.0.0', uploadedAt: '2026-01-01T00:00:00Z', fileId: 1,
-  };
-
-  it('部分失败用 partial，全部失败用 incomplete，正常 latest 无注记', () => {
-    expect(decideUpdateStatus(local, [info], [999])).toMatchObject({
-      status: 'latest', note: UPDATE_MESSAGES.partial, degraded: true,
-    });
-    expect(decideUpdateStatus(local, [], [])).toMatchObject({
-      status: 'latest', note: UPDATE_MESSAGES.incomplete, degraded: true,
-    });
-    expect(decideUpdateStatus(local, [info], [])).toMatchObject({
-      status: 'latest', note: '', degraded: false,
-    });
-  });
-
-  it('全部请求失败（模拟 429）返回「检测未完成」，原始错误不进文案', async () => {
-    const result = await detectModUpdate(
-      makeMod(), 'key', APP_CONFIG.gameId,
-      async () => { throw new Error('HTTP 429 rate limited secret'); },
-    );
-    expect(result.status).toBe('latest');
-    expect(result.degraded).toBe(true);
-    expect(result.note).toBe(UPDATE_MESSAGES.incomplete);
-    expect(result.note).not.toMatch(/429|secret|Error/i);
-  });
-});
-
 describe('v37/A5 + B1 · 下载通道与死代码', () => {
   it('打包与库导出统一走 downloadBlobFile，不再自建 1 秒 objectURL', () => {
     const app = read('src/hooks/useAppState.tsx');

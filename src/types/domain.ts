@@ -1,5 +1,4 @@
 import type { Mod, ModFile, ModImage } from './nexus';
-import type { DedupeLogEntry } from './dedupeLog';
 // 引入 v4 工作区类型
 import type {
   ExplorerState,
@@ -11,7 +10,6 @@ import type {
   LocalMod,
   ProgressInfo,
   SkippedItem,
-  SortMode,
 } from './workspace';
 
 export type PremiumTier = 'premium' | 'standard';
@@ -205,15 +203,10 @@ export interface AppState {
   // ↓↓↓ v4 工作区字段↓↓↓
   localMods: LocalMod[];
   selectedPackIds: string[];
-  /** 【v21】待更新勾选（LocalMod.id UUID），与打包/下载页勾选三态隔离。 */
-  selectedUpdateIds: string[];
-  /** 【v23】本地库排序，检测有 outdated 时自动切 status。 */
-  librarySort: SortMode;
-  /** 【v23】文件夹树会话态，与三套既有勾选完全隔离。 */
+  /** 【v23】文件夹树会话态，与两套既有勾选完全隔离。 */
   folderTreeUi: FolderTreeUiState;
   librarySearch: LibrarySearchState;
   explorer: ExplorerState;
-  checkingIds: string[];
   uploadProgress: ProgressInfo | null;
   packProgress: ProgressInfo | null;
   /** 防止 hydrate 前渲染空库闪烁 */
@@ -228,8 +221,6 @@ export interface AppState {
   librarySearchScrollY: number;
   /** 【v16/R2】最近一次上传的解析失败清单；纯会话内存，绝不持久化 */
   lastParseIssues: SkippedItem[];
-  /** 【v44】最近一次导入的重复报告；纯会话内存，绝不持久化。 */
-  dedupeLog: DedupeLogEntry[];
   /** 【v45】FM 导航会话态；第五套命名空间，绝不持久化。 */
   fmNav: FMNavState;
   /** 【v45】FM 单一剪贴板；会话内存，HYDRATE_LIBRARY 重置。 */

@@ -163,7 +163,7 @@ describe('v38 · 分组逐批解压（行为回归）', () => {
     expect(asyncNames).toHaveLength(4);
   });
 
-  it('结果口径不变：多模组 / 父子归属 / 坏 manifest 隔离 / groups / duplicateNames', async () => {
+  it('结果口径不变：多模组 / 父子归属 / 坏 manifest 隔离 / groups', async () => {
     const file = await zipToFile({
       'Pack/Alpha/manifest.json': manifest('Alpha', 'alpha.mod'),
       'Pack/Alpha/content/a.txt': 'A',
@@ -188,7 +188,6 @@ describe('v38 · 分组逐批解压（行为回归）', () => {
     expect(outcome.groups[0].childIds.sort()).toEqual(
       outcome.mods.filter((mod) => mod.isPlainFolder !== true).map((mod) => mod.id).sort(),
     );
-    expect(outcome.duplicateNames).toEqual([]);
 
     // 每个模组 fileTree 仅含自身子树（路径已 strip），父层散文件不混入。
     const alpha = outcome.mods.find((mod) => mod.name === 'Alpha')!;

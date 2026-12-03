@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useApp } from '../../hooks/useAppState';
 import { useRestoreScroll } from '../../hooks/useRestoreScroll';
-import type { LocalMod, SortMode } from '../../types/workspace';
+import type { LocalMod } from '../../types/workspace';
 import { folderBackground } from '../../utils/folderBackground';
 import { formatFileSize } from '../../utils/format';
 import {
@@ -23,7 +23,7 @@ import {
   searchLibraryByIds,
   type LibraryHit,
 } from '../../utils/librarySearch';
-import { compareModsBySort, compareNodesBySort } from '../../utils/librarySort';
+import { compareModsBySort, compareNodesBySort, compareText } from '../../utils/librarySort';
 import EmptyState from '../ui/EmptyState';
 import FileTreeExplorer from './FileTreeExplorer';
 
@@ -33,14 +33,10 @@ interface LibrarySearchProps {
   embedded?: boolean;
   /** 【v45】嵌入时由 FM 接管「浏览模组」，实现关闭浏览回原位；不传则沿用 openFolder。 */
   onOpenMod?: (id: string) => void;
-  /** 【v52/T03】命中树排序模式；缺省 'name' 与旧 localeCompare 顺序逐字一致。 */
-  sort?: SortMode;
 }
 
 interface SearchTreeRowProps {
   node: FolderTreeNode;
-  /** 【v52/T03】命中树排序模式，递归透传。 */
-  sort: SortMode;
   /** 【v29】与本地库共用 6 档层级配色；根调用传 0。 */
   depth?: number;
   checkedModIds: ReadonlySet<string>;
@@ -125,18 +121,13 @@ function SearchModRow({ mod, depth, checked, onToggle, onOpen }: SearchModRowPro
   );
 }
 
-/**
- * 【v52/T03】命中树排序：'name' 沿用旧 modFolderLabel / 节点名 localeCompare 保证零回归；
- * 其余三态复用既有比较器，末级仍以展示名打破平局。
- */
-function compareSearchMods(a: LocalMod, b: LocalMod, sort: SortMode): number {
-  const byLabel = modFolderLabel(a).localeCompare(modFolderLabel(b), 'zh-CN');
-  return sort === 'name' ? byLabel : compareModsBySort(a, b, sort) || byLabel;
+/** 命中树固定按展示名 A–Z；末级以展示名打破平局。 */
+function compareSearchMods(a: LocalMod, b: LocalMod): number {
+  return compareText(modFolderLabel(a), modFolderLabel(b)) || compareModsBySort(a, b);
 }
 
-function compareSearchNodes(a: FolderTreeNode, b: FolderTreeNode, sort: SortMode): number {
-  const byLabel = a.name.localeCompare(b.name, 'zh-CN');
-  return sort === 'name' ? byLabel : compareNodesBySort(a, b, sort) || byLabel;
+function compareSearchNodes(a: FolderTreeNode, b: FolderTreeNode): number {
+  return compareText(a.name, b.name) || compareNodesBySort(a, b);
 }
 
 /**
@@ -145,7 +136,6 @@ function compareSearchNodes(a: FolderTreeNode, b: FolderTreeNode, sort: SortMode
  */
 function SearchTreeRow({
   node,
-  sort,
   depth = 0,
   checkedModIds,
   expanded,
@@ -158,8 +148,8 @@ function SearchTreeRow({
   const checkState = getFolderCheckStateByModIds(node, checkedModIds);
   const isOpen = expanded.has(node.key);
   const stats = subtreeStats(node);
-  const children = [...node.children].sort((a, b) => compareSearchNodes(a, b, sort));
-  const mods = [...node.mods].sort((a, b) => compareSearchMods(a, b, sort));
+  const children = [...node.children].sort((a, b) => compareSearchNodes(a, b));
+  const mods = [...node.mods].sort((a, b) => compareSearchMods(a, b));
   const isLeafModFolder =
     node.key !== UNGROUPED_FOLDER_KEY && node.children.length === 0 && mods.length === 1;
 
@@ -237,7 +227,6 @@ function SearchTreeRow({
             <SearchTreeRow
               key={child.key}
               node={child}
-              sort={sort}
               depth={depth + 1}
               checkedModIds={checkedModIds}
               expanded={expanded}
@@ -268,7 +257,6 @@ export default function LibrarySearch({
   onGoPack,
   embedded = false,
   onOpenMod,
-  sort = 'name',
 }: LibrarySearchProps) {
   const { state, actions } = useApp();
 
@@ -316,12 +304,10 @@ export default function LibrarySearch({
     return buildFolderTree(hitMods);
   }, [hits, state.localMods]);
 
-  // 【v52/T03】命中树顶层也要响应 sort；'name' 保持旧插入序（hits 顺序）逐字不变。
+  // 命中树顶层固定按名称 A–Z。
   const rootNodes = useMemo(
-    () => (sort === 'name'
-      ? tree.roots
-      : [...tree.roots].sort((a, b) => compareSearchNodes(a, b, sort))),
-    [tree.roots, sort],
+    () => [...tree.roots].sort((a, b) => compareSearchNodes(a, b)),
+    [tree.roots],
   );
 
   const checkedModIds = useMemo(
@@ -407,7 +393,6 @@ export default function LibrarySearch({
               <SearchTreeRow
                 key={node.key}
                 node={node}
-                sort={sort}
                 depth={0}
                 checkedModIds={checkedModIds}
                 expanded={expanded}
@@ -420,7 +405,6 @@ export default function LibrarySearch({
             {hasUngrouped && (
               <SearchTreeRow
                 node={tree.ungrouped}
-                sort={sort}
                 depth={0}
                 checkedModIds={checkedModIds}
                 expanded={expanded}

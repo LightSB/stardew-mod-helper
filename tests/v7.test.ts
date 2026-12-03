@@ -16,10 +16,7 @@ import type { ModImage } from '../src/types/nexus';
 import { extractAboutModDescription } from '../src/utils/aboutMod';
 import { buildImageFilename, downloadImageByUrl } from '../src/utils/download';
 import { formatAuthors, formatModAuthor } from '../src/utils/format';
-import {
-  normalizeLocalMod,
-  normalizeUpdateStatus,
-} from '../src/utils/normalizeLocalMod';
+import { normalizeLocalMod } from '../src/utils/normalizeLocalMod';
 import { extractPrecisePrerequisites } from '../src/utils/precisePrerequisites';
 import { parseRequirementsTable } from '../src/utils/requirementsTable';
 import type { LocalMod } from '../src/types/workspace';
@@ -77,16 +74,6 @@ afterEach(() => {
 });
 
 /* ==================================================== 需求0：防御性归一化 */
-describe('需求0 · normalizeUpdateStatus', () => {
-  it('0-1 更新状态：仅 outdated 原样保留，其余（含脏值）一律 latest', () => {
-    expect(normalizeUpdateStatus('outdated')).toBe('outdated');
-    for (const dirty of ['latest', 'unknown', null, undefined, 123, {}, 'OUTDATED']) {
-      expect(normalizeUpdateStatus(dirty)).toBe('latest');
-    }
-  });
-
-});
-
 describe('需求0 · normalizeLocalMod', () => {
 
 

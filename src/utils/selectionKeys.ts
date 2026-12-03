@@ -64,17 +64,16 @@ export function splitSelection(ids: string[]): SelectionSplit {
 
 /* ======================== 【v48/T01】统一勾选命名空间 ========================
  * 仅追加纯函数，上方 v20 既有导出一字不改。
- * 五个前缀彼此隔离；磁盘格式零变化：local:* ↔ 裸 UUID，nexus:* ↔ mod:<n>。
+ * 四个前缀彼此隔离；磁盘格式零变化：local:* ↔ 裸 UUID，nexus:* ↔ mod:<n>。
  */
 
-/** 统一勾选作用域（五命名空间）。 */
-export type UnifiedScope = 'local' | 'nexus' | 'update' | 'folder' | 'node';
+/** 统一勾选作用域（四命名空间）。 */
+export type UnifiedScope = 'local' | 'nexus' | 'folder' | 'node';
 
 /** 统一勾选键：作用域前缀 + 底层字段原值。 */
 export type UnifiedKey =
   | `local:${string}`
   | `nexus:${string}`
-  | `update:${string}`
   | `folder:${string}`
   | `node:${string}`;
 
@@ -85,12 +84,12 @@ export interface DecodedSelectionKey {
 }
 
 /** 作用域白名单；非法前缀一律拒绝。 */
-const UNIFIED_SCOPES: readonly UnifiedScope[] = ['local', 'nexus', 'update', 'folder', 'node'];
+const UNIFIED_SCOPES: readonly UnifiedScope[] = ['local', 'nexus', 'folder', 'node'];
 
 /** 文件夹旧键自带的前缀；编解码时只保留一份，避免 folder:folder:xxx。 */
 const FOLDER_KEY_PREFIX = 'folder:';
 
-/** 统一键 → 底层字段旧键。node:* 去掉前缀即 refToKey；local/update 原样。 */
+/** 统一键 → 底层字段旧键。node:* 去掉前缀即 refToKey；local 原样。 */
 export function toLegacyKey(key: UnifiedKey): string {
   const decoded = decodeSelectionKey(key);
   if (!decoded) {

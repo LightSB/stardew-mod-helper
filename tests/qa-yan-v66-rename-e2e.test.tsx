@@ -61,7 +61,7 @@ function makeFsRoot(): LocalMod {
       dir('sibling', 'OtherMod'),
     ])],
     fileCount: 2, totalSize: 6, rootFolder: '', source: 'folder-zip', uniqueId: '',
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z',
   };
 }
@@ -72,7 +72,7 @@ function makeIndexMod(): LocalMod {
     manifest: { Name: 'CheckCompatibility Mod', Author: 'T', Version: '1.0.0', Description: '', UpdateKeys: ['Nexus:2400'], UniqueID: 'compat' },
     updateKeys: ['Nexus:2400'], nexusModIds: [2400], fileTree: [], fileCount: 2, totalSize: 6,
     rootFolder: '前置', source: 'folder-zip', uniqueId: 'compat', treeRootId: 'tree-root',
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z',
   };
 }

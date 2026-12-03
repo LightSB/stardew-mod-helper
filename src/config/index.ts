@@ -117,8 +117,6 @@ export const APP_CONFIG = {
     lastIds: 'sdmh.lastIds',
     /** 【v24】按 ID 勾选面板展开态 */
     showIds: 'sdmh.showIds',
-    /** 【v24】本地库排序模式 */
-    librarySort: 'sdmh.librarySort',
     /** 【v35】本地库文件夹树展开态（只存 expandMode + expandedOverrides，不存勾选） */
     folderExpandUi: 'sdmh.folderExpandUi',
     /** 【v24】全局字体模式 */

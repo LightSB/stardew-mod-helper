@@ -18,13 +18,9 @@ import {
   protectSdvTerms,
   translationErrorMessage,
 } from '../src/services/translationService';
-import {
-  decideUpdateStatus,
-  UPDATE_MESSAGES,
-} from '../src/services/updateService';
 import { findAllManifestLocations, splitTreeByManifests } from '../src/services/zipService';
 import { TranslationError, type PrecisePrerequisite } from '../src/types/domain';
-import type { FlatFileItem, UpdateInfo } from '../src/types/workspace';
+import type { FlatFileItem } from '../src/types/workspace';
 import { extractPrecisePrerequisites } from '../src/utils/precisePrerequisites';
 
 const ROOT = process.cwd();
@@ -56,10 +52,7 @@ function flatItem(path: string, text = '{}'): FlatFileItem {
 function pathsOf(items: FlatFileItem[]): string[] {
   return items.map((item) => item.path);
 }
-function makeUpdateInfo(overrides: Partial<UpdateInfo> = {}): UpdateInfo {
-  return { modId: 1915, version: '1.0.0', uploadedAt: '2024-01-01T00:00:00Z', fileId: 1, ...overrides };
-}
-const LOCAL = { version: '1.0.0', lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z' };
+const LOCAL = { version: '1.0.0', addedAt: '2024-01-01T00:00:00Z' };
 
 /* ============================================================ A. 精确前置（R66 / R65） */
 describe('A. precisePrerequisites —— 精确前置（Requirements BBCode 严格命中）', () => {
@@ -246,52 +239,6 @@ describe('B. findAllManifestLocations / splitTreeByManifests —— 全局 manif
 });
 
 /* ============================================================ C. 两态判定（R69，纯函数） */
-describe('C. decideUpdateStatus —— 两态判定（只有 latest / outdated）', () => {
-  it('C-1 本地版本 < 线上 → outdated + updateInfo；取最大版本', () => {
-    const result = decideUpdateStatus(LOCAL, [
-      makeUpdateInfo({ version: '1.0.5' }),
-      makeUpdateInfo({ version: '1.2.0', fileId: 9 }),
-    ]);
-    expect(result.status).toBe('outdated');
-    expect(result.updateInfo?.version).toBe('1.2.0');
-    expect(result.checkError).toBe('');
-    expect(result.note).toBe('');
-    expect(result.degraded).toBe(false);
-  });
-
-  it('C-2 版本相等 / 本地更高 → latest + note:空，无「本地较新」噪声，绝无第三态', () => {
-    const equal = decideUpdateStatus(LOCAL, [makeUpdateInfo({ version: '1.0.0' })]);
-    expect(equal.status).toBe('latest');
-    expect(equal.note).toBe('');
-    expect(equal.checkError).toBe('');
-
-    const higher = decideUpdateStatus({ ...LOCAL, version: '2.0.0' }, [makeUpdateInfo({ version: '1.0.0' })]);
-    expect(higher.status).toBe('latest');
-    expect(higher.note).toBe('');
-    expect(JSON.stringify(higher)).not.toMatch(/较新|unknown|无法检测/);
-  });
-
-  it('C-3 latest 为空 / 全失败 → latest + degraded:true + 温和 note，checkError 与 note 同步', () => {
-    for (const latest of [[], undefined]) {
-      const result = decideUpdateStatus(LOCAL, latest as never, [1915]);
-      expect(result.status).toBe('latest');
-      expect(result.updateInfo).toBeNull();
-      expect(result.degraded).toBe(true);
-      // 【v37/A4】带 failedIds 的全失败用「部分检测未完成」，checkError 与 note 同步。
-      expect(result.note).toBe(UPDATE_MESSAGES.partial);
-      expect(result.checkError).toBe(result.note);
-    }
-  });
-
-  it('C-4 UPDATE_MESSAGES 为温和版，禁用词零残留', () => {
-    const text = Object.values(UPDATE_MESSAGES).join('|');
-    expect(text).toContain('暂未获取到线上版本');
-    for (const banned of ['无法检测', '暂无可下载文件', '未找到可用文件', '缺少 manifest', '检测失败', '本地版本较新']) {
-      expect(text).not.toContain(banned);
-    }
-  });
-});
-
 /* ============================================================ D. 术语校正（R71，纯函数） */
 describe('D. protectSdvTerms / applySdvGlossary —— Wiki 术语校正纯函数', () => {
   it('D-1 命中英文专名 → 占位符 + tokens（Junimo / Sprinkler / Fish Pond）', () => {
@@ -368,12 +315,6 @@ describe('D. protectSdvTerms / applySdvGlossary —— Wiki 术语校正纯函�
 /* ============================================================ G. 全局安全静态回归 */
 describe('G. 全局安全与禁用词静态回归', () => {
   const allSrc = collectSrcText(join(ROOT, 'src'));
-
-  it('G-1 updateService 零 download_link.json / getDownloadLink 调用（非 Premium 铁律）', () => {
-    const update = readSrc('src/services/updateService.ts');
-    expect(update).not.toMatch(/download_link|getDownloadLink|downloadLink/i);
-  });
-
   it('G-2 src 全局禁用词零残留（FileList 下载页空态文案除外，不算检测禁用词）', () => {
     for (const banned of [
       '无法检测',
@@ -388,20 +329,6 @@ describe('G. 全局安全与禁用词静态回归', () => {
     // FileList.tsx 的「该模组暂无可下载文件」为下载页文件列表空态，合理保留
     expect(readSrc('src/components/FileList.tsx')).toContain('该模组暂无可下载文件');
   });
-
-  it('G-3 UpdateStatus 收敛两态、TranslationMode 无 ios、第三态文案零残留（静态）', () => {
-    expect(readSrc('src/types/workspace.ts')).toMatch(/export type UpdateStatus = 'latest' \| 'outdated';/);
-    expect(readSrc('src/types/workspace.ts')).not.toMatch(/'unknown'/);
-    expect(readSrc('src/types/domain.ts')).toMatch(/export type TranslationMode = 'online' \| 'original';/);
-    const card = readSrc('src/components/workspace/LocalModCard.tsx');
-    // 只断言实际的 iOS 引导标识不存在（注释中的「不提供系统翻译引导」为正向说明，不算引导）
-    expect(card).not.toMatch(/handleIosTranslate|iosHint|TranslationMode\s*=\s*'ios'|mode\s*===\s*'ios'/i);
-    // 只检查没有 status 字面量 'unknown'（类型注解 err: unknown 是合法 TS，不算第三态）
-    expect(card).not.toMatch(/['"]unknown['"]/);
-    expect(card).toContain("label: '已是最新版'");
-    expect(card).toContain("label: '有新版本'");
-  });
-
   it('G-4 启动校验静态契约：一次性空依赖 effect + autoValidatedOnceRef + validatedKeyRef 去重/清空', () => {
     const src = readSrc('src/hooks/useAppState.tsx');
     expect(src).toContain('const autoValidatedOnceRef = useRef(false)');

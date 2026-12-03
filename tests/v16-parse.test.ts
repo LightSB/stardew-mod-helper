@@ -102,7 +102,7 @@ describe('v16/R2-b · lastParseIssues 会话态（reducer）', () => {
   it('初值为 [] 且保持初始态精确 15 键（v4/v15 精确键集断言不变），写入/清空/水合重置', () => {
     const initial = createWorkspaceInitialState();
     expect(initial.lastParseIssues).toEqual([]);
-    expect(Object.keys(initial)).toHaveLength(12);
+    expect(Object.keys(initial)).toHaveLength(9);
     expect(Object.prototype.propertyIsEnumerable.call(initial, 'lastParseIssues')).toBe(false);
 
     const issues: SkippedItem[] = [

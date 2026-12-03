@@ -71,12 +71,12 @@ function makeMod(): LocalMod {
     groupPath: 'Mods',
     source: 'folder-zip',
     uniqueId: 'alpha.mod',
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
+    
+    
+    
     note: '',
     degraded: false,
-    lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z',
   };
 }
@@ -140,7 +140,6 @@ describe('v40 · 唯一 native 边界与打包产物口径', () => {
     expect(outcome.recognizedFolders.sort()).toEqual(['Alpha', 'Beta', 'Broken']);
     expect(outcome.groups).toHaveLength(1);
     expect(outcome.groups[0]).toMatchObject({ parentPath: 'Pack', parentName: 'Pack' });
-    expect(outcome.duplicateNames).toEqual([]);
 
     expect(phases).toContain('reading');
     expect(phases).toContain('manifest');

@@ -80,10 +80,10 @@ function makeLocalMod(overrides: Partial<LocalMod> = {}): LocalMod {
     rootFolder: 'DemoFolder',
     source: 'folder-zip',
     uniqueId: 'demo.mod',
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: '2024-01-01T00:00:00Z',
     ...overrides,
   };
@@ -442,7 +442,7 @@ describe('G. exportService——库清单字段完整性 / 转义 / 空库', () 
   it('G2 旧模组缺新字段 → 空串兜底，三种格式均不出现 undefined/null 字面量', () => {
     const legacy = {
       id: 'legacy', name: 'Old Mod', fileCount: 1, totalSize: 10,
-      rootFolder: 'Old', updateStatus: 'unknown', source: 'folder-zip',
+      rootFolder: 'Old', source: 'folder-zip',
       addedAt: '2023-01-01T00:00:00Z',
     } as unknown as LocalMod;
     const rows = buildLibraryExportData([legacy]);
@@ -537,23 +537,6 @@ function allSourceFiles(dir = SRC_ROOT): string[] {
 }
 
 describe('I. 安全回归——删除项零残留 / 更新链只读 files.json / SW 唯一注册', () => {
-  it('I1 更新检测源码只经 fetchFiles 读 files.json，不触达 download_link.json', () => {
-    const update = readFileSync(join(SRC_ROOT, 'services/updateService.ts'), 'utf8');
-    const scheduler = readFileSync(join(SRC_ROOT, 'services/updateScheduler.ts'), 'utf8');
-    expect(update).toContain('createSnapshotProvider');
-    expect(scheduler).toContain('fetchFiles');
-    expect(update).not.toMatch(/downloadLink|download_link/);
-    expect(scheduler).not.toMatch(/downloadLink|download_link/);
-    const config = readFileSync(join(SRC_ROOT, 'config/index.ts'), 'utf8');
-    expect(config).toContain('files: (modId: number)');
-    // download_link 仅作为 premium 直链端点存在，调用点必须位于 premium 守卫之后
-    const download = readFileSync(join(SRC_ROOT, 'services/downloadService.ts'), 'utf8');
-    const guardIndex = download.indexOf("plan.tier === 'premium'");
-    const callIndex = download.indexOf('getDownloadLink(');
-    expect(guardIndex).toBeGreaterThan(-1);
-    expect(callIndex).toBeGreaterThan(guardIndex);
-  });
-
   it('I2 SW：useRegisterSW / UpdatePrompt 源码 0 处；registerSW 调用仅 main.tsx 一处', () => {
     const files = allSourceFiles();
     const texts = files.map((path) => ({ path, text: readFileSync(path, 'utf8') }));

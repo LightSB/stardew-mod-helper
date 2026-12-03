@@ -34,12 +34,12 @@ const mocks = vi.hoisted(() => {
     userName: null as string | null, keyMessage: '', idsInput: '', mods: [],
     loadingIds: [], loadErrors: {}, selectedFiles: {}, includeChinese: {}, history: [],
     theme: 'light' as const, fontMode: 'system' as const, tab: 'workspace' as const,
-    localMods: [] as LocalMod[], selectedPackIds: [] as string[], selectedUpdateIds: [] as string[],
-    librarySort: 'name' as const,
+    localMods: [] as LocalMod[], selectedPackIds: [] as string[], 
+    
     folderTreeUi: { checkedFolderKeys: [] as string[], expandMode: 'default' as const, expandedOverrides: {} },
     librarySearch: { query: '' }, explorer: { modId: null as string | null, path: [] as string[] },
-    checkingIds: [] as string[], uploadProgress: null, packProgress: null,
-    libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [], dedupeLog: [],
+    uploadProgress: null, packProgress: null,
+    libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [], 
     fmNav: { path: [] as Array<{ modId: string; nodeId: string | null }>, returnPath: null as unknown, scrollY: 0 },
     fmSelectedNodeKeys: [] as string[], fmClipboard: null as unknown,
   };
@@ -64,24 +64,14 @@ const mocks = vi.hoisted(() => {
       bump();
     }),
     clearPackSelection: vi.fn(() => { state.selectedPackIds = []; bump(); }),
-    removeLocalMod: vi.fn(), checkUpdates: vi.fn(async () => undefined),
-    checkOneUpdate: vi.fn(async () => undefined), packSelected: vi.fn(async () => undefined),
+    removeLocalMod: vi.fn(), 
+    packSelected: vi.fn(async () => undefined),
     setProgress: vi.fn(), toggleModSelect: vi.fn(), setModSelect: vi.fn(),
-    copySelectedModLinks: vi.fn(async () => undefined), copyOutdatedIds: vi.fn(async () => undefined),
-    goOutdatedToDownload: vi.fn(async () => undefined),
-    toggleUpdateSelect: vi.fn((id: string) => {
-      state.selectedUpdateIds = state.selectedUpdateIds.includes(id)
-        ? state.selectedUpdateIds.filter((item) => item !== id)
-        : [...state.selectedUpdateIds, id];
-      bump();
-    }),
-    setUpdateSelect: vi.fn((ids: string[], selected: boolean) => {
-      state.selectedUpdateIds = selected
-        ? Array.from(new Set(ids))
-        : state.selectedUpdateIds.filter((id) => !ids.includes(id));
-      bump();
-    }),
-    setLibrarySort: vi.fn(),
+    copySelectedModLinks: vi.fn(async () => undefined), 
+    
+    
+    
+    
     setFolderCheck: vi.fn((keys: string[], selected: boolean) => {
       state.folderTreeUi = {
         ...state.folderTreeUi,
@@ -99,10 +89,10 @@ const mocks = vi.hoisted(() => {
     pickFilesIntoNode: vi.fn(async () => undefined), addFolderIntoNode: vi.fn(),
     renameNode: vi.fn(), deleteNode: vi.fn(),
     writeManifest: vi.fn(async () => ({ ok: true })), writeTextFile: vi.fn(async () => ({ ok: true })),
-    appendNameSuffixToAll: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
-    appendNameSuffixToSelected: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
+    
+    
     exportLibrary: vi.fn(), hydrateLibrary: vi.fn(async () => undefined), clearParseIssues: vi.fn(),
-    clearDedupeLog: vi.fn(),
+    
     fmToggleSelect: vi.fn((key: string, selected: boolean) => {
       state.fmSelectedNodeKeys = selected
         ? Array.from(new Set([...state.fmSelectedNodeKeys, key]))
@@ -188,8 +178,8 @@ function makeMod(): LocalMod {
     id: 'm1', name: 'Alpha Mod', author: 'Tester', version: '1.0.0', description: '',
     manifest: null, updateKeys: [], nexusModIds: [1915], fileTree: [d1],
     fileCount: 1, totalSize: 1024, rootFolder: 'AlphaMod', groupPath: 'Mods', source: 'folder-zip',
-    uniqueId: 'alpha', updateStatus: 'outdated', updateInfo: null, checkError: '', note: '',
-    degraded: false, lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z',
+    uniqueId: 'alpha', note: '',
+    degraded: false, addedAt: '2024-01-01T00:00:00Z',
   };
 }
 
@@ -199,24 +189,21 @@ beforeEach(() => {
   pushToast.mockClear();
   mocks.state.localMods = [makeMod()];
   mocks.state.selectedPackIds = [];
-  mocks.state.selectedUpdateIds = [];
   mocks.state.folderTreeUi = { checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {} };
   mocks.state.librarySearch = { query: '' };
   mocks.state.fmNav = { path: [{ modId: 'm1', nodeId: null }], returnPath: [], scrollY: 0 };
   mocks.state.fmSelectedNodeKeys = [];
   mocks.state.fmClipboard = null;
   mocks.state.lastParseIssues = [];
-  mocks.state.dedupeLog = [];
 });
 
 afterEach(async () => { await cleanup(); });
 
-describe('v48/T01 · 五命名空间编解码', () => {
+describe('v48/T01 · 四命名空间编解码', () => {
   it('encode → decode → toLegacy 往返；mod:42 / UUID / folder / node 互不冲突', () => {
     const cases: Array<{ scope: UnifiedScope; raw: string; legacy: string }> = [
       { scope: 'local', raw: 'uuid-1', legacy: 'uuid-1' },
       { scope: 'nexus', raw: '42', legacy: 'mod:42' },
-      { scope: 'update', raw: 'uuid-2', legacy: 'uuid-2' },
       { scope: 'folder', raw: 'Mods/Alpha', legacy: 'folder:Mods/Alpha' },
       { scope: 'node', raw: 'uuid-1::node-1', legacy: 'uuid-1::node-1' },
     ];
@@ -240,9 +227,8 @@ describe('v48/T01 · 五命名空间编解码', () => {
 });
 
 describe('v48/T01 · 统一门面', () => {
-  it('count 按四字段分别统计，all 为去重后的五类之和，待更新单列', async () => {
+  it('count 按三字段分别统计，all 为去重后的四类之和', async () => {
     mocks.state.selectedPackIds = ['uuid-1', 'mod:42', 'mod:42'];
-    mocks.state.selectedUpdateIds = ['uuid-2', 'uuid-2'];
     mocks.state.folderTreeUi.checkedFolderKeys = ['folder:A', 'folder:B'];
     mocks.state.fmSelectedNodeKeys = ['m1::d1'];
     let api: UnifiedSelectionApi | null = null;
@@ -253,17 +239,15 @@ describe('v48/T01 · 统一门面', () => {
     await render(<Probe />);
     expect(api!.count('local')).toBe(1);
     expect(api!.count('nexus')).toBe(1);
-    expect(api!.count('update')).toBe(1);
     expect(api!.count('folder')).toBe(2);
     expect(api!.count('node')).toBe(1);
-    expect(api!.count('all')).toBe(6);
+    expect(api!.count('all')).toBe(5);
     expect(api!.isSelected(fromLegacyKey('nexus', 'mod:42'))).toBe(true);
     expect(api!.isSelected(fromLegacyKey('node', 'm1::d1'))).toBe(true);
   });
 
-  it('clear(all) 同批次路由四个既有清 action，mod: 与四字段一次归零', async () => {
+  it('clear(all) 同批次路由三个既有清 action，mod: 与三字段一次归零', async () => {
     mocks.state.selectedPackIds = ['uuid-1', 'mod:42'];
-    mocks.state.selectedUpdateIds = ['uuid-2'];
     mocks.state.folderTreeUi.checkedFolderKeys = ['folder:A'];
     mocks.state.fmSelectedNodeKeys = ['m1::d1'];
     let api: UnifiedSelectionApi | null = null;
@@ -274,11 +258,9 @@ describe('v48/T01 · 统一门面', () => {
     await render(<Probe />);
     await act(async () => { api!.clear('all'); });
     expect(mocks.actions.clearPackSelection).toHaveBeenCalledTimes(1);
-    expect(mocks.actions.setUpdateSelect).toHaveBeenCalledTimes(1);
     expect(mocks.actions.clearFolderCheck).toHaveBeenCalledTimes(1);
     expect(mocks.actions.clearFMSelection).toHaveBeenCalledTimes(1);
     expect(mocks.state.selectedPackIds).toEqual([]);
-    expect(mocks.state.selectedUpdateIds).toEqual([]);
     expect(mocks.state.folderTreeUi.checkedFolderKeys).toEqual([]);
     expect(mocks.state.fmSelectedNodeKeys).toEqual([]);
     expect(api!.phase).toBe('idle');
@@ -306,7 +288,6 @@ describe('v48/T01 · 统一门面', () => {
 describe('v48/T04 · useFMSelection 适配器兼容', () => {
   it('enter/exit 只调 clearFMSelection；selectAll 批量、invert 逐项，五套零交叉', async () => {
     mocks.state.selectedPackIds = ['pack-1'];
-    mocks.state.selectedUpdateIds = ['m1'];
     mocks.state.folderTreeUi.checkedFolderKeys = ['folder-1'];
     let api: FMSelectionApi | null = null;
     function Probe(): React.ReactElement {
@@ -327,26 +308,21 @@ describe('v48/T04 · useFMSelection 适配器兼容', () => {
     expect(mocks.actions.clearFMSelection).toHaveBeenCalledTimes(1);
     expect(api!.phase).toBe('idle');
     expect(mocks.state.selectedPackIds).toEqual(['pack-1']);
-    expect(mocks.state.selectedUpdateIds).toEqual(['m1']);
     expect(mocks.state.folderTreeUi.checkedFolderKeys).toEqual(['folder-1']);
   });
 });
 
 describe('v48/T04 · 页面一键全清与统一计数', () => {
-  it('⋯ → 清空全部勾选：一次清四字段，摘要行单列待更新数', async () => {
+  it('⋯ → 清空全部勾选：一次清三字段', async () => {
     mocks.state.selectedPackIds = ['m1', 'mod:42'];
-    mocks.state.selectedUpdateIds = ['m1'];
     mocks.state.folderTreeUi.checkedFolderKeys = ['folder:A'];
     mocks.state.fmSelectedNodeKeys = ['m1::d1'];
     await render(<FileManagerPage onGoPack={vi.fn()} />);
-    expect(document.querySelector('.fm-summary')!.textContent).toContain('待更新 1');
     await click(byLabel('更多操作'));
     expect(byLabel('清空全部勾选')).toBeTruthy();
     await click(byLabel('清空全部勾选'));
     expect(mocks.actions.clearPackSelection).toHaveBeenCalledTimes(1);
-    expect(mocks.actions.setUpdateSelect).toHaveBeenCalledTimes(1);
     expect(mocks.actions.clearFolderCheck).toHaveBeenCalledTimes(1);
     expect(mocks.actions.clearFMSelection).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('.fm-summary')!.textContent).not.toContain('待更新 1');
   });
 });

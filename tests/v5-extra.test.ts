@@ -5,7 +5,6 @@
  *  A2 requirements 标题变体 / [list] 拆条 / Notes 标题 / 纯函数零 fetch
  *  B2 翻译成功路径 / 段级缓存 / 请求构造隐私 / 分段串行 / 5xx+AbortError+脏JSON 分级
  *  C2 findManifestPath 子目录深层 / 大小写 / 非法JSON回填 / 只读 / extractManifest
- *  D2 decideUpdateStatus emptyMessage / detectModUpdate 零 download_link + fetch 次数
  *  E  buildParsedMod 换源（BBCode 真实解析 / 投影 / fullDescription 全文 / 不调 detectPrerequisites）
  *  F  useDebouncedCallback 防抖（最后一次参数 / 到点执行 / cancel / 卸载清理）
  *  G/H 历史零残留 + 数据层完好 + 全局安全静态回归
@@ -25,15 +24,10 @@ import {
   translateText,
   translationErrorMessage,
 } from '../src/services/translationService';
-import {
-  decideUpdateStatus,
-  detectModUpdate,
-  UPDATE_MESSAGES,
-} from '../src/services/updateService';
 import { extractManifest, findManifestPath } from '../src/services/zipService';
 import { TranslationError, type ParsedMod } from '../src/types/domain';
 import type { ModFile } from '../src/types/nexus';
-import type { FSTreeNode, LocalMod, Manifest, UpdateInfo } from '../src/types/workspace';
+import type { FSTreeNode, LocalMod, Manifest } from '../src/types/workspace';
 import { stripBBCode } from '../src/utils/bbcode';
 import { extractNotes, extractRequirements, parseRequirementsInfo } from '../src/utils/requirements';
 import { makeFile, makeMeta } from './fixtures';
@@ -124,20 +118,11 @@ function makeLocalMod(overrides: Partial<LocalMod> = {}): LocalMod {
     rootFolder: 'DemoFolder',
     source: 'folder-zip',
     uniqueId: 'demo.mod',
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: '2024-01-01T00:00:00Z',
-    ...overrides,
-  };
-}
-function makeUpdateInfo(overrides: Partial<UpdateInfo> = {}): UpdateInfo {
-  return {
-    modId: 1915,
-    version: '1.0.0',
-    uploadedAt: '2024-01-01T00:00:00Z',
-    fileId: 1,
     ...overrides,
   };
 }
@@ -419,67 +404,6 @@ describe('C2. findManifestPath —— 用户报的 bug 场景与 extractManifest
   });
 });
 
-/* ============================================================ D2. updateService 补充 */
-
-describe('D2. updateService —— emptyMessage 注入与 detectModUpdate 零 download_link', () => {
-  const local = { version: '1.0.0', lastCheckedAt: null, addedAt: '2024-01-01T00:00:00Z' };
-
-  it('D2-1 decideUpdateStatus：空 latest → latest + degraded 温和文案；本地版本高→latest', () => {
-    const empty = decideUpdateStatus(local, []);
-    expect(empty.status).toBe('latest');
-    expect(empty.degraded).toBe(true);
-    // 【v37/A3】全部失败明确「检测未完成」，不再温和谎报「暂未获取」。
-    expect(empty.checkError).toBe(UPDATE_MESSAGES.incomplete);
-
-    const localNewer = decideUpdateStatus({ ...local, version: '2.0.0' }, [makeUpdateInfo({ version: '1.0.0' })]);
-    expect(localNewer.status).toBe('latest');
-    expect(localNewer).not.toMatchObject({ status: 'outdated' });
-  });
-
-  it('D2-2 无 manifest / 无 Nexus 键 → latest + degraded + noManifest，且 fetch 次数 0', async () => {
-    const fetchSpy = vi.fn();
-    vi.stubGlobal('fetch', fetchSpy);
-    const r1 = await detectModUpdate(makeLocalMod({ manifest: null }), 'key');
-    const r2 = await detectModUpdate(makeLocalMod({ nexusModIds: [] }), 'key');
-    expect(r1).toMatchObject({ status: 'latest', checkError: UPDATE_MESSAGES.noManifest, degraded: true });
-    expect(r2).toMatchObject({ status: 'latest', checkError: UPDATE_MESSAGES.noManifest, degraded: true });
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
-  it('D2-3 全程只请求 files.json，绝不触达 download_link.json（spy URL）', async () => {
-    const files: ModFile[] = [
-      makeFile(10, 'main.zip', { is_primary: true, version: '1.1.0', uploaded_at: '2024-06-01T00:00:00Z' }),
-    ];
-    const { calls } = stubFetchFull(() => ({ status: 200, body: files }));
-    const mod = makeLocalMod({ manifest: {} as Manifest, nexusModIds: [1915, 2400] });
-    const result = await detectModUpdate(mod, 'key');
-    expect(result.status).toBe('outdated');
-    // v8：2 个 modId × 双源 = 4 次请求（files.json + v2 GraphQL），无 download_link。
-    expect(calls.length).toBe(4);
-    for (const call of calls) {
-      expect(call.url === APP_CONFIG.images.v2BaseUrl || call.url.includes('/files.json')).toBe(true);
-      expect(call.url).not.toContain('download_link');
-    }
-  });
-
-  it('D2-4 files.json 空数组 / 网络错误 → latest + degraded 温和文案；UPDATE_MESSAGES 无禁用词', async () => {
-    stubFetchFull(() => ({ status: 200, body: [] }));
-    const empty = await detectModUpdate(makeLocalMod({ manifest: {} as Manifest }), 'key');
-    expect(empty.status).toBe('latest');
-    expect(empty.degraded).toBe(true);
-    expect(empty.checkError).toBe(UPDATE_MESSAGES.incomplete);
-
-    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))));
-    const failed = await detectModUpdate(makeLocalMod({ manifest: {} as Manifest }), 'key');
-    expect(failed.status).toBe('latest');
-    expect(failed.degraded).toBe(true);
-    expect(failed.checkError).toBe(UPDATE_MESSAGES.incomplete);
-
-    expect(UPDATE_MESSAGES.noFiles).not.toContain('未找到可用文件');
-    expect(Object.values(UPDATE_MESSAGES).join('|')).not.toContain('N 网该模组暂无可下载文件');
-  });
-});
-
 /* ============================================================ E. modParser.buildParsedMod 换源 */
 
 describe('E. buildParsedMod —— 真实 BBCode 换源与兼容投影', () => {
@@ -643,16 +567,6 @@ describe('G/H. 历史 Tab 零残留 + 数据层完好 + 全局安全', () => {
       expect(exportSrc, `死代码 ${fn} 应已删除`).not.toContain(`function ${fn}`);
     }
   });
-
-  it('G-4 更新检测零 download_link.json（静态）且 UI 文案 latest/outdated 不变', () => {
-    const update = readSrc('src/services/updateService.ts');
-    expect(update).not.toMatch(/download_link|getDownloadLink/);
-    const localCard = readSrc('src/components/workspace/LocalModCard.tsx');
-    expect(localCard).toContain("label: '已是最新版'");
-    expect(localCard).toContain("label: '有新版本'");
-    expect(localCard).toContain('v${mod.updateInfo.version}');
-  });
-
   it('H-1 翻译请求不带 Key/token：fetch(url, {signal}) 唯一形态，useAppState 无翻译态', () => {
     const translation = readSrc('src/services/translationService.ts');
     expect(translation).toMatch(/fetch\(url,\s*\{\s*signal:\s*controller\.signal\s*\}\)/);

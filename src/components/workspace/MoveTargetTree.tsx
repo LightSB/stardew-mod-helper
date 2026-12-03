@@ -6,7 +6,7 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import Portal from '../ui/Portal';
-import type { LocalMod, NodeRef, SortMode } from '../../types/workspace';
+import type { LocalMod, NodeRef } from '../../types/workspace';
 import {
   cursorDisplayName,
   cursorNames,
@@ -26,7 +26,6 @@ const SELF_MESSAGE = '不能将文件夹移动到自身或其子目录中';
 export interface MoveTargetTreeProps {
   sources: NodeRef[];
   mods: LocalMod[];
-  sort: SortMode;
   /** 页面负责单源/多源分流、toast 与关闭；组件只管选层与防重入。 */
   onConfirm: (target: NodeRef, legacyIndex?: unknown) => Promise<void>;
   onCancel: () => void;
@@ -74,7 +73,6 @@ const MoveTargetRow = memo(function MoveTargetRow({
 export default function MoveTargetTree({
   sources,
   mods,
-  sort,
   onConfirm,
   onCancel,
 }: MoveTargetTreeProps): ReactElement {
@@ -89,8 +87,8 @@ export default function MoveTargetTree({
   }, []);
 
   const entries = useMemo(
-    () => listMoveChildren(mods, cursor, null, sources, sort),
-    [mods, cursor, sources, sort],
+    () => listMoveChildren(mods, cursor, null, sources),
+    [mods, cursor, sources],
   );
   const names = useMemo(() => cursorNames(cursor, mods), [cursor, mods]);
   const displayName = useMemo(() => cursorDisplayName(cursor, mods), [cursor, mods]);

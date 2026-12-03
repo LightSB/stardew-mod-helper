@@ -1,5 +1,4 @@
 import type { AppState } from '../types/domain';
-import type { DedupeLogEntry } from '../types/dedupeLog';
 import type {
   ExplorerState,
   FMClipboard,
@@ -11,8 +10,6 @@ import type {
   LocalMod,
   ProgressInfo,
   SkippedItem,
-  SortMode,
-  UpdateDetectionResult,
   WorkspaceState,
 } from '../types/workspace';
 import { isModKey, modKey } from '../utils/selectionKeys';
@@ -42,19 +39,13 @@ export type WorkspaceAction =
   | { type: 'REMOVE_LOCAL_MOD'; id: string }
   | { type: 'TOGGLE_PACK_SELECT'; id: string }
   | { type: 'SET_PACK_SELECT'; ids: string[]; selected: boolean }
-  /** 【v24】清空全部勾选（打包 UUID + 下载页 mod:），不动待更新与文件夹勾选。 */
+  /** 【v24】清空全部勾选（打包 UUID + 下载页 mod:），不动文件夹勾选。 */
   | { type: 'CLEAR_ALL_PACK_SELECT' }
   | { type: 'ADD_SELECTED'; ids: string[] }
-  | { type: 'SET_CHECKING_IDS'; ids: string[] }
-  | { type: 'APPLY_UPDATE_RESULT'; id: string; result: UpdateDetectionResult; checkedAt: string }
-  | { type: 'RESET_UPDATE_RESULT'; id: string }
   | { type: 'SET_LIBRARY_QUERY'; query: string }
   | { type: 'SET_LIBRARY_SCROLL_Y'; y: number }
   | { type: 'SET_SEARCH_SCROLL_Y'; y: number }
   | { type: 'SET_LAST_PARSE_ISSUES'; issues: SkippedItem[] }
-  /** 【v44】重复报告：纯会话内存，绝不持久化。 */
-  | { type: 'SET_DEDUPE_LOG'; entries: DedupeLogEntry[] }
-  | { type: 'CLEAR_DEDUPE_LOG' }
   | { type: 'SET_EXPLORER'; explorer: ExplorerState }
   | { type: 'HYDRATE_LIBRARY'; mods: LocalMod[]; meta: LibraryHydrateMeta }
   /** 【v61 修复】读取失败：保留现有数据不清空，仅标记失败态供 UI 提示重试。 */
@@ -67,11 +58,7 @@ export type WorkspaceAction =
   | { type: 'TOGGLE_MOD_SELECT'; modId: number }
   | { type: 'SET_MOD_SELECT'; modIds: number[]; selected: boolean }
   | { type: 'CLEAR_MOD_SELECT' }
-  /** 【v21】待更新勾选：LocalMod.id UUID，绝不触碰 selectedPackIds / mod: 项。 */
-  | { type: 'TOGGLE_UPDATE_SELECT'; localId: string }
-  | { type: 'SET_UPDATE_SELECT'; ids: string[]; selected: boolean }
-  | { type: 'SET_LIBRARY_SORT'; sort: SortMode }
-  /** 【v23】文件夹树会话态：独立第四套勾选/折叠，不触碰任何 UUID 或 mod: 勾选。 */
+  /** 【v23】文件夹树会话态：独立会话勾选/折叠，不触碰任何 UUID 或 mod: 勾选。 */
   | { type: 'SET_FOLDER_CHECK'; keys: string[]; selected: boolean }
   | { type: 'CLEAR_FOLDER_CHECK' }
   | { type: 'SET_FOLDER_EXPAND_MODE'; mode: FolderExpandMode }
@@ -88,12 +75,9 @@ export function createWorkspaceInitialState(): WorkspaceState {
   const state: WorkspaceState = {
     localMods: [],
     selectedPackIds: [],
-    selectedUpdateIds: [],
-    librarySort: 'name',
     folderTreeUi: { checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {} },
     librarySearch: { query: '' },
     explorer: { modId: null, path: [] },
-    checkingIds: [],
     uploadProgress: null,
     packProgress: null,
     libraryHydrated: false,
@@ -104,8 +88,6 @@ export function createWorkspaceInitialState(): WorkspaceState {
     librarySearchScrollY: 0,
     // 【v16/R2】会话内存字段，初值 []；绝不持久化。
     lastParseIssues: [],
-    // 【v44】重复报告同属会话内存，初值 []；绝不持久化。
-    dedupeLog: [],
     // 【v45/v51】FM 会话态：初值均为空/根，默认归档视图；绝不持久化。
     fmNav: { path: [], returnPath: null, scrollY: 0, view: 'archive' },
     fmClipboard: null,
@@ -120,8 +102,6 @@ export function createWorkspaceInitialState(): WorkspaceState {
   Object.defineProperty(state, 'lastParseIssues', { enumerable: false });
   /** 【v23】同上手法：folderTreeUi 保持初值可写，但不进入精确键集断言。 */
   Object.defineProperty(state, 'folderTreeUi', { enumerable: false });
-  /** 【v44】同上：dedupeLog 不进入精确键集断言，但值可写、生产态由 createInitialState 补回。 */
-  Object.defineProperty(state, 'dedupeLog', { enumerable: false });
   /**
    * 【v45】同上手法：三个 FM 字段保持精确 12 键断言不变；
    * useAppState.createInitialState 在展开后显式补回为普通可枚举字段。
@@ -157,8 +137,6 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
         ...state,
         localMods: state.localMods.filter((mod) => mod.id !== action.id),
         selectedPackIds: state.selectedPackIds.filter((id) => id !== action.id),
-        selectedUpdateIds: state.selectedUpdateIds.filter((id) => id !== action.id),
-        checkingIds: state.checkingIds.filter((id) => id !== action.id),
         explorer:
           state.explorer.modId === action.id ? { modId: null, path: [] } : state.explorer,
         fmSelectedNodeKeys: (state.fmSelectedNodeKeys ?? []).filter((key) => !key.startsWith(prefix)),
@@ -209,7 +187,7 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
       };
     }
 
-    /** 【v24】只清 selectedPackIds；其它三套勾选与排序/展开态逐项保持。 */
+    /** 【v24】只清 selectedPackIds；文件夹勾选与展开态逐项保持。 */
     case 'CLEAR_ALL_PACK_SELECT':
       return { ...state, selectedPackIds: [] };
 
@@ -224,13 +202,6 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
     case 'SET_LAST_PARSE_ISSUES':
       return { ...state, lastParseIssues: action.issues };
 
-    /** 【v44】重复报告仅内存写入，不触发任何 saveMeta / saveMod。 */
-    case 'SET_DEDUPE_LOG':
-      return { ...state, dedupeLog: Array.isArray(action.entries) ? action.entries : [] };
-
-    case 'CLEAR_DEDUPE_LOG':
-      return { ...state, dedupeLog: [] };
-
     case 'ADD_SELECTED': {
       const merged = new Set(state.selectedPackIds);
       for (const id of Array.isArray(action.ids) ? action.ids : []) {
@@ -238,48 +209,6 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
       }
       return { ...state, selectedPackIds: Array.from(merged) };
     }
-
-    case 'SET_CHECKING_IDS':
-      return { ...state, checkingIds: action.ids };
-
-    case 'APPLY_UPDATE_RESULT':
-      return {
-        ...state,
-        // 【v23】完成一条即从进度集合移除一条，UI 分母=本次检测范围。
-        checkingIds: state.checkingIds.filter((id) => id !== action.id),
-        localMods: state.localMods.map((mod) =>
-          mod.id === action.id
-            ? {
-                ...mod,
-                updateStatus: action.result.status,
-                updateInfo: action.result.updateInfo,
-                checkError: action.result.checkError,
-                note: action.result.note,
-                degraded: action.result.degraded,
-                lastCheckedAt: action.checkedAt,
-              }
-            : mod,
-        ),
-      };
-
-    /** 【R69/Q9/A6】两态重置：latest + 空注记 + degraded:false + lastCheckedAt:null */
-    case 'RESET_UPDATE_RESULT':
-      return {
-        ...state,
-        localMods: state.localMods.map((mod) =>
-          mod.id === action.id
-            ? {
-                ...mod,
-                updateStatus: 'latest',
-                updateInfo: null,
-                checkError: '',
-                note: '',
-                degraded: false,
-                lastCheckedAt: null,
-              }
-            : mod,
-        ),
-      };
 
     case 'TOGGLE_MOD_SELECT': {
       if (!Number.isSafeInteger(action.modId) || action.modId <= 0) {
@@ -317,41 +246,6 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
         ...state,
         selectedPackIds: state.selectedPackIds.filter((id) => !isModKey(id)),
       };
-
-    case 'TOGGLE_UPDATE_SELECT': {
-      const target = state.localMods.find((mod) => mod.id === action.localId);
-      if (!target || target.updateStatus !== 'outdated') {
-        return state;
-      }
-      const selected = state.selectedUpdateIds.includes(action.localId);
-      return {
-        ...state,
-        selectedUpdateIds: selected
-          ? state.selectedUpdateIds.filter((id) => id !== action.localId)
-          : [...state.selectedUpdateIds, action.localId],
-      };
-    }
-
-    case 'SET_UPDATE_SELECT': {
-      const ids = Array.isArray(action.ids) ? action.ids : [];
-      if (action.selected) {
-        // 全量替换，不追加：避免上一轮检测残留勾选。
-        return { ...state, selectedUpdateIds: Array.from(new Set(ids.filter((id) => typeof id === 'string'))) };
-      }
-      const removing = new Set(ids);
-      return {
-        ...state,
-        selectedUpdateIds: state.selectedUpdateIds.filter((id) => !removing.has(id)),
-      };
-    }
-
-    case 'SET_LIBRARY_SORT': {
-      const valid: readonly SortMode[] = ['name', 'status', 'folder', 'modId'];
-      if (!valid.includes(action.sort)) {
-        return state;
-      }
-      return { ...state, librarySort: action.sort };
-    }
 
     case 'SET_FOLDER_CHECK': {
       const current: FolderTreeUiState = state.folderTreeUi ?? {
@@ -440,10 +334,7 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
         localMods: Array.isArray(action.mods) ? action.mods : [],
         // 【v20/D1】旧数据里若混有 mod: 项，恢复时一律丢弃，刷新后下载页勾选清空。
         selectedPackIds: persistableSelection(action.meta?.selectedPackIds),
-        // 【v21/v24/v35】待更新勾选与文件夹勾选水合重置；排序与展开态由 createInitialState
-        // 从持久化初值注入并在水合时保留，不再强制回默认值。
-        selectedUpdateIds: [],
-        // 【v35】只清勾选，expandMode / expandedOverrides 沿用当前 state（引用不变，
+        // 【v35】只清文件夹勾选，expandMode / expandedOverrides 沿用当前 state（引用不变，
         // 不会触发持久化 effect 的重复写入）。
         folderTreeUi: {
           checkedFolderKeys: [],
@@ -452,7 +343,6 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
         },
         explorer: { modId: null, path: [] },
         librarySearch: { query: '' },
-        checkingIds: [],
         uploadProgress: null,
         packProgress: null,
         libraryHydrated: true,
@@ -463,8 +353,6 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
         librarySearchScrollY: 0,
         // 【v16/R2】水合即重置；失败清单永不来自持久化。
         lastParseIssues: [],
-        // 【v44】重复报告永不来自持久化。
-        dedupeLog: [],
         // 【v45/v51】FM 全部会话态水合重置，绝不从持久化存储恢复；升级后默认归档视图。
         fmNav: { path: [], returnPath: null, scrollY: 0, view: 'archive' },
         fmClipboard: null,

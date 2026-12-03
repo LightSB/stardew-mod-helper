@@ -4,7 +4,6 @@ const phaseLabels: Record<ProgressInfo['phase'], string> = {
   reading: '读取文件',
   unzip: '解压文件',
   manifest: '解析 manifest',
-  checking: '检测更新',
   packing: '打包文件',
   done: '完成',
 };

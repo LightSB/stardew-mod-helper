@@ -14,17 +14,16 @@ import JsonEditDialog from '../src/components/workspace/JsonEditDialog';
 import ManifestEditDialog from '../src/components/workspace/ManifestEditDialog';
 import type { LocalMod } from '../src/types/workspace';
 import { buildFolderTree } from '../src/utils/folderTree';
-import { sortNodesWithSelectedFirst } from '../src/utils/librarySort';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const mocks = vi.hoisted(() => ({
   selectedPackIds: [] as string[],
-  selectedUpdateIds: [] as string[],
-  checkingIds: [] as string[],
+  
+  
   togglePackSelect: vi.fn(),
   openFolder: vi.fn(),
-  checkOneUpdate: vi.fn(),
+  
   removeLocalMod: vi.fn(),
   writeManifest: vi.fn(),
   pushToast: vi.fn(),
@@ -34,13 +33,13 @@ vi.mock('../src/hooks/useAppState', () => ({
   useApp: () => ({
     state: {
       selectedPackIds: mocks.selectedPackIds,
-      selectedUpdateIds: mocks.selectedUpdateIds,
-      checkingIds: mocks.checkingIds,
+      
+      
     },
     actions: {
       togglePackSelect: mocks.togglePackSelect,
       openFolder: mocks.openFolder,
-      checkOneUpdate: mocks.checkOneUpdate,
+      
       removeLocalMod: mocks.removeLocalMod,
       writeManifest: mocks.writeManifest,
     },
@@ -75,75 +74,10 @@ function makeMod(id: string, name: string, rootFolder: string): LocalMod {
     id, name, rootFolder, groupPath: '①前置', author: 'Tester', version: '1.0.0',
     description: '', manifest: null, updateKeys: [], nexusModIds: [], fileTree: [],
     fileCount: 1, totalSize: 1024, source: 'folder-zip', uniqueId: '',
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z',
   };
 }
-
-describe('v34/R1 · 子文件夹节点按选中模组置顶', () => {
-  const mods = [
-    makeMod('a', 'Alpha', 'Alpha'),
-    makeMod('b', 'Bravo', 'Bravo'),
-    makeMod('c', 'Charlie', 'Charlie'),
-  ];
-
-  it('sortNodesWithSelectedFirst 稳定分区：含 pinned 子树的节点在前，组内顺序不变', () => {
-    const parent = buildFolderTree(mods).roots[0];
-    expect(parent.children.map((child) => child.name)).toEqual(['Alpha', 'Bravo', 'Charlie']);
-    const sorted = sortNodesWithSelectedFirst(parent.children, new Set(['b']));
-    expect(sorted.map((child) => child.name)).toEqual(['Bravo', 'Alpha', 'Charlie']);
-    // 纯函数：不改原数组
-    expect(parent.children.map((child) => child.name)).toEqual(['Alpha', 'Bravo', 'Charlie']);
-    // 空集合行为不变
-    expect(sortNodesWithSelectedFirst(parent.children, new Set()).map((n) => n.name))
-      .toEqual(['Alpha', 'Bravo', 'Charlie']);
-  });
-
-  it('父节点展开后 DOM 中选中模组所在子文件夹排最前，递归透传 pinned', () => {
-    const parent = buildFolderTree(mods).roots[0];
-    mocks.selectedPackIds = ['b'];
-    mount(
-      React.createElement(FolderTreeNodeRow, {
-        node: parent,
-        depth: 0,
-        sort: 'name',
-        checkedKeys: new Set<string>(),
-        pinnedModIds: new Set(['b']),
-        expandMode: 'all',
-        expandedOverrides: {},
-        onToggleCheck: vi.fn(),
-        onToggleExpand: vi.fn(),
-      }),
-    );
-    const names = Array.from(document.querySelectorAll('section[data-folder-depth]'))
-      .map((section) => section.getAttribute('aria-label'));
-    expect(names).toEqual([
-      '文件夹 ①前置', '文件夹 Bravo', '文件夹 Alpha', '文件夹 Charlie',
-    ]);
-  });
-
-  it('无 pinned 时 children 顺序与既有 compareNodesBySort 完全一致', () => {
-    const parent = buildFolderTree(mods).roots[0];
-    mount(
-      React.createElement(FolderTreeNodeRow, {
-        node: parent,
-        depth: 0,
-        sort: 'name',
-        checkedKeys: new Set<string>(),
-        expandMode: 'all',
-        expandedOverrides: {},
-        onToggleCheck: vi.fn(),
-        onToggleExpand: vi.fn(),
-      }),
-    );
-    const names = Array.from(document.querySelectorAll('section[data-folder-depth]'))
-      .map((section) => section.getAttribute('aria-label'));
-    expect(names).toEqual([
-      '文件夹 ①前置', '文件夹 Alpha', '文件夹 Bravo', '文件夹 Charlie',
-    ]);
-  });
-});
-
 describe('v34/R3 · 文件编辑弹窗全屏', () => {
   const commonProps = {
     title: '一个非常非常长的文件名用于验证标题换行而不挤掉取消按钮.json',

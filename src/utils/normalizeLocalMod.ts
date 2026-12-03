@@ -4,11 +4,7 @@ import type {
   LocalMod,
   Manifest,
   ModSource,
-  UpdateInfo,
-  UpdateStatus,
 } from '../types/workspace';
-
-export const VALID_UPDATE_STATUSES: readonly ['latest', 'outdated'] = ['latest', 'outdated'] as const;
 
 const VALID_SOURCES: readonly ModSource[] = ['folder-zip', 'single-zip'] as const;
 
@@ -34,11 +30,6 @@ function asNullableString(value: unknown): string | null {
 
 function asTimestamp(value: unknown): string {
   return asNullableString(value) ?? new Date().toISOString();
-}
-
-/** 非法/旧值一律兜底为 'latest'；仅 'outdated' 原样保留。 */
-export function normalizeUpdateStatus(value: unknown): UpdateStatus {
-  return value === 'outdated' ? 'outdated' : 'latest';
 }
 
 /**
@@ -106,10 +97,6 @@ export function normalizeLocalMod(raw: unknown): LocalMod {
       rootFolder: '',
       source: 'folder-zip',
       uniqueId: '',
-      updateStatus: 'latest',
-      updateInfo: null,
-      checkError: '',
-      lastCheckedAt: null,
       addedAt: now,
       manifestFoundPath: '',
       manifestDepth: -1,
@@ -143,10 +130,6 @@ export function normalizeLocalMod(raw: unknown): LocalMod {
     rootFolder: asString(record.rootFolder),
     source: safeSource,
     uniqueId: asString(record.uniqueId),
-    updateStatus: normalizeUpdateStatus(record.updateStatus),
-    updateInfo: asRecord(record.updateInfo) as UpdateInfo | null,
-    checkError: asString(record.checkError),
-    lastCheckedAt: asNullableString(record.lastCheckedAt),
     addedAt: asTimestamp(record.addedAt),
     manifestFoundPath: asString(record.manifestFoundPath),
     manifestDepth: asFiniteNumber(record.manifestDepth, -1),

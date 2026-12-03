@@ -25,11 +25,11 @@ import { makeFile, makeMeta } from './fixtures';
 vi.mock('../src/hooks/useAppState', () => ({
   useApp: () => ({
     state: {
-      selectedPackIds: [], checkingIds: [], selectedFiles: {}, includeChinese: {},
+      selectedPackIds: [], selectedFiles: {}, includeChinese: {},
       keyStatus: 'valid', tier: 'standard',
     },
     actions: {
-      togglePackSelect: vi.fn(), openFolder: vi.fn(), checkOneUpdate: vi.fn(),
+      togglePackSelect: vi.fn(), openFolder: vi.fn(), 
       removeLocalMod: vi.fn(), selectFile: vi.fn(), toggleChinese: vi.fn(), download: vi.fn(),
     },
   }),
@@ -100,8 +100,8 @@ function makeLocalMod(overrides: Partial<LocalMod> = {}): LocalMod {
     id: 'v7-mod-1', name: 'Demo Mod', author: 'Tester', version: '1.0.0',
     description: 'demo', manifest: null, updateKeys: [], nexusModIds: [1915],
     fileTree: [], fileCount: 1, totalSize: 1024, rootFolder: 'Demo',
-    source: 'folder-zip', uniqueId: 'demo.mod', updateStatus: 'latest',
-    updateInfo: null, checkError: '', lastCheckedAt: '2024-01-01T00:00:00Z',
+    source: 'folder-zip', uniqueId: 'demo.mod', 
+    
     addedAt: '2024-01-01T00:00:00Z', ...overrides,
   };
 }

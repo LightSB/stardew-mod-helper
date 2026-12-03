@@ -7,10 +7,6 @@
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import type { FSTreeNode, LocalMod } from '../src/types/workspace';
-import {
-  compareVirtualNodesBySort,
-  decorateVirtualNodesForSort,
-} from '../src/utils/librarySort';
 import { packTreeToZip } from '../src/services/zipService';
 
 const ROOT_TOKEN = '__root__';
@@ -92,10 +88,10 @@ function makeMod(id: string, overrides: Partial<LocalMod> = {}): LocalMod {
     rootFolder: id,
     source: 'folder-zip',
     uniqueId: id,
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: '2024-01-01T00:00:00Z',
     ...overrides,
   };
@@ -127,27 +123,6 @@ describe('v52/T01 · resolvePackRelativePath 路径公式（内联旧签名兼�
     }))).toBe('OldMod');
   });
 });
-
-describe('v52/T01 · 排序键与装饰（保留有效断言）', () => {
-  it('旧夹具无排序键时比较器按名称排序，dir 恒定在前', () => {
-    const nodes = [
-      { ref: { modId: 'm', nodeId: 'z' }, name: 'z.txt', kind: 'file' as const, isMountPoint: false, size: 1 },
-      { ref: { modId: 'm', nodeId: 'b' }, name: 'b', kind: 'dir' as const, isMountPoint: false, size: 0 },
-      { ref: { modId: 'm', nodeId: 'a' }, name: 'a.txt', kind: 'file' as const, isMountPoint: false, size: 1 },
-    ];
-    const ordered = [...nodes].sort((a, b) => compareVirtualNodesBySort(a, b, 'status'));
-    expect(ordered.map((node) => node.name)).toEqual(['b', 'a.txt', 'z.txt']);
-  });
-
-  it('decorate 返回浅拷贝新节点，不改入参', () => {
-    const original = { ref: { modId: 'm', nodeId: null }, name: 'M', kind: 'dir' as const, isMountPoint: true, size: 0 };
-    const decorated = decorateVirtualNodesForSort([original], [makeMod('m')], null, false);
-    expect(decorated[0]).not.toBe(original);
-    expect(original).not.toHaveProperty('sortModId');
-    expect(decorated[0].sortStatusRank).toBe(1);
-  });
-});
-
 describe('v52/T05 · packTreeToZip pathResolver', () => {
   it('未传 resolver 时逐字旧行为：Mods.zip 顶层就是 rootFolder', async () => {
     const archive = await packTreeToZip([makeMod('Alpha', { rootFolder: 'Alpha' })]);

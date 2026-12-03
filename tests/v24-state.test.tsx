@@ -3,7 +3,6 @@
  * v24 状态层专项回归：
  * S1 clearPackSelection 清空 UUID + mod: 勾选、同步 IndexedDB、不动待更新与文件夹态；
  * S2 CLEAR_ALL_PACK_SELECT reducer 纯函数；
- * S3 librarySort 从 localStorage 初始化 / 写回 / 非法回退 / hydrate 保留；
  * S6 fontMode 从 localStorage 初始化 / 写回 html[data-font] / 非法回退。
  */
 import React, { act } from 'react';
@@ -26,10 +25,6 @@ const mocks = vi.hoisted(() => ({
   fetchFiles: vi.fn(async (_id: number, _key: string) => []),
   fetchModImages: vi.fn(async (_id: number, _key: string, _gameId: number) => []),
   fetchGraphqlMod: vi.fn(async (_id: number, _gameId: number, _key: string) => null),
-  detectAllUpdates: vi.fn(async () => ({})),
-  detectModUpdate: vi.fn(async () => ({
-    status: 'latest' as const, updateInfo: null, checkError: '', note: '', degraded: false,
-  })),
   loadAllMods: vi.fn(async () => [] as LocalMod[]),
   loadMeta: vi.fn(async (_key: string) => undefined as unknown),
   saveMeta: vi.fn(async (_key: string, _value: unknown) => undefined),
@@ -51,16 +46,6 @@ vi.mock('../src/services/nexusApi', async (importOriginal) => {
       mocks.fetchGraphqlMod(id, gameId, key),
   };
 });
-
-vi.mock('../src/services/updateService', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/services/updateService')>();
-  return {
-    ...actual,
-    detectAllUpdates: () => mocks.detectAllUpdates(),
-    detectModUpdate: () => mocks.detectModUpdate(),
-  };
-});
-
 vi.mock('../src/services/dbService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/services/dbService')>();
   return {
@@ -144,19 +129,17 @@ afterEach(async () => {
 });
 
 describe('v24/R2 · 清空勾选 action', () => {
-  it('S1 clearPackSelection 清空全部 selectedPackIds，写空 IndexedDB，不动待更新与文件夹态', async () => {
+  it('S1 clearPackSelection 清空全部 selectedPackIds，写空 IndexedDB，不动文件夹态', async () => {
     await mount({ selectedPackIds: ['uuid-1', 'mod:1915'] });
     // hydrate 按设计过滤 mod: 会话勾选，仅保留持久化的 UUID。
     expect(captured.state!.selectedPackIds).toEqual(['uuid-1']);
 
-    await act(async () => { captured.actions!.setUpdateSelect(['uuid-u'], true); });
     await act(async () => { captured.actions!.toggleModSelect(1915); });
     expect(captured.state!.selectedPackIds).toEqual(['uuid-1', 'mod:1915']);
 
     await act(async () => { captured.actions!.clearPackSelection(); });
 
     expect(captured.state!.selectedPackIds).toEqual([]);
-    expect(captured.state!.selectedUpdateIds).toEqual(['uuid-u']);
     expect(captured.state!.folderTreeUi).toEqual({
       checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {},
     });
@@ -168,39 +151,17 @@ describe('v24/R2 · 清空勾选 action', () => {
     const before = {
       ...createWorkspaceInitialState(),
       selectedPackIds: ['uuid-1', 'mod:1915'],
-      selectedUpdateIds: ['uuid-u'],
-      librarySort: 'modId',
+      
+      
       folderTreeUi: {
         checkedFolderKeys: ['folder:A'], expandMode: 'all', expandedOverrides: { 'folder:B': true },
       },
     } as unknown as AppState;
     const after = workspaceReducer(before, { type: 'CLEAR_ALL_PACK_SELECT' });
     expect(after.selectedPackIds).toEqual([]);
-    expect(after.selectedUpdateIds).toEqual(['uuid-u']);
-    expect(after.librarySort).toBe('modId');
     expect(after.folderTreeUi).toEqual(before.folderTreeUi);
   });
 });
-
-describe('v24/R3 · librarySort 持久化', () => {
-  it('S3 从 localStorage 初始化（含 hydrate 后保留），切换写回，非法值回退 name', async () => {
-    await mount({
-      storage: { [APP_CONFIG.storageKeys.librarySort]: JSON.stringify('modId') },
-    });
-    expect(captured.state!.librarySort).toBe('modId');
-    await act(async () => { captured.actions!.setLibrarySort('folder'); });
-    expect(captured.state!.librarySort).toBe('folder');
-    expect(JSON.parse(localStorage.getItem(APP_CONFIG.storageKeys.librarySort) ?? 'null'))
-      .toBe('folder');
-    await unmount();
-
-    await mount({
-      storage: { [APP_CONFIG.storageKeys.librarySort]: JSON.stringify('bogus') },
-    });
-    expect(captured.state!.librarySort).toBe('name');
-  });
-});
-
 describe('v24/R6 · fontMode 状态与持久化', () => {
   it('S4 从 localStorage 初始化，写回 html[data-font]，非法值回退 system', async () => {
     await mount({

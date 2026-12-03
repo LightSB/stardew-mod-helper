@@ -1,9 +1,9 @@
 /**
- * v23/T05 纯函数回归：路径归一、真实层级树、三态勾选、范围去重、四态排序、reducer 会话态隔离。
+ * v23/T05 纯函数回归：路径归一、真实层级树、三态勾选、范围去重、reducer 会话态隔离。
  */
 import { describe, expect, it } from 'vitest';
 import type { AppState } from '../src/types/domain';
-import type { LocalMod, SortMode } from '../src/types/workspace';
+import type { LocalMod } from '../src/types/workspace';
 import {
   createWorkspaceInitialState,
   workspaceReducer,
@@ -16,13 +16,6 @@ import {
   resolveCheckModIds,
   UNGROUPED_FOLDER_KEY,
 } from '../src/utils/folderTree';
-import {
-  compareModsBySort,
-  compareNodesBySort,
-  nextSortMode,
-  SORT_LABELS,
-  SORT_MODES,
-} from '../src/utils/librarySort';
 
 function makeMod(overrides: Partial<LocalMod> = {}): LocalMod {
   return {
@@ -40,10 +33,10 @@ function makeMod(overrides: Partial<LocalMod> = {}): LocalMod {
     rootFolder: 'ModFolder',
     source: 'folder-zip',
     uniqueId: 'mod.a',
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: '2024-01-01T00:00:00Z',
     ...overrides,
   };
@@ -143,51 +136,17 @@ describe('v23/T01 · 三态勾选与范围解析', () => {
     expect(ids).toEqual(['a', 'b']);
   });
 });
-
-describe('v23/T01 · 四态排序', () => {
-  it('P7 同一按钮四态轮换并回到名称', () => {
-    expect(SORT_MODES).toEqual(['name', 'status', 'folder', 'modId']);
-    const visited = [SORT_LABELS.name];
-    let mode: SortMode = 'name';
-    for (let index = 0; index < 4; index += 1) {
-      mode = nextSortMode(mode);
-      visited.push(SORT_LABELS[mode]);
-    }
-    expect(visited).toEqual(['名称 A–Z', '状态优先', '文件夹', 'Nexus ID', '名称 A–Z']);
-  });
-
-  it('P8 folder 按 rootFolder，modId 取最小值，status 让 outdated 在前', () => {
-    const latestZ = makeMod({ id: 'z', name: 'AAA', rootFolder: 'Zulu', nexusModIds: [999], updateStatus: 'latest' });
-    const outdatedA = makeMod({ id: 'a', name: 'ZZZ', rootFolder: 'Alpha', nexusModIds: [1, 7], updateStatus: 'outdated' });
-    expect(compareModsBySort(outdatedA, latestZ, 'folder')).toBeLessThan(0);
-    expect(compareModsBySort(outdatedA, latestZ, 'modId')).toBeLessThan(0);
-    expect(compareModsBySort(outdatedA, latestZ, 'status')).toBeLessThan(0);
-    expect(compareModsBySort(latestZ, outdatedA, 'name')).toBeLessThan(0);
-  });
-
-  it('P9 节点 folder 模式按节点名；其余模式按子树最小代表', () => {
-    const tree = buildFolderTree([
-      makeMod({ id: 'z', name: 'Zulu', groupPath: 'Mods/Alpha', rootFolder: 'Z' }),
-      makeMod({ id: 'a', name: 'Alpha', groupPath: 'Mods/Zulu', rootFolder: 'A' }),
-    ]);
-    const [alpha, zulu] = tree.roots;
-    expect(compareNodesBySort(alpha, zulu, 'folder')).toBeLessThan(0);
-    // 非 folder 模式用子树代表模组比较：Alpha 节点代表 Zulu，Zulu 节点代表 Alpha。
-    expect(compareNodesBySort(alpha, zulu, 'name')).toBeGreaterThan(0);
-  });
-});
-
 describe('v23/T02 · reducer 会话态隔离', () => {
   it('P10 folderTreeUi 非枚举初值不影响精确键集，生产 actions 仍可读写', () => {
     const initial = createWorkspaceInitialState();
-    expect(Object.keys(initial)).toHaveLength(12);
+    expect(Object.keys(initial)).toHaveLength(9);
     expect(Object.prototype.propertyIsEnumerable.call(initial, 'folderTreeUi')).toBe(false);
     expect(initial.folderTreeUi).toEqual({ checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {} });
   });
 
-  it('P11 勾选文件夹绝不污染 selectedPackIds / selectedUpdateIds', () => {
+  it('P11 勾选文件夹绝不污染 selectedPackIds', () => {
     let state = appState();
-    state = { ...state, selectedPackIds: ['uuid-1', 'mod:1915'], selectedUpdateIds: ['uuid-2'] };
+    state = { ...state, selectedPackIds: ['uuid-1', 'mod:1915'], };
     const next = workspaceReducer(state, {
       type: 'SET_FOLDER_CHECK',
       keys: ['folder:功能', 'folder:功能', 'folder:功能/X'],
@@ -195,7 +154,6 @@ describe('v23/T02 · reducer 会话态隔离', () => {
     });
     expect(next.folderTreeUi.checkedFolderKeys).toEqual(['folder:功能', 'folder:功能/X']);
     expect(next.selectedPackIds).toEqual(['uuid-1', 'mod:1915']);
-    expect(next.selectedUpdateIds).toEqual(['uuid-2']);
     const removed = workspaceReducer(next, {
       type: 'SET_FOLDER_CHECK', keys: ['folder:功能'], selected: false,
     });
@@ -216,26 +174,5 @@ describe('v23/T02 · reducer 会话态隔离', () => {
     expect(state.folderTreeUi).toEqual({
       checkedFolderKeys: [], expandMode: 'all', expandedOverrides: {},
     });
-  });
-
-  it('P13 四态排序合法、非法值忽略；结果显示完成一条即出进度集合', () => {
-    let state = appState();
-    for (const sort of SORT_MODES) {
-      state = workspaceReducer(state, { type: 'SET_LIBRARY_SORT', sort });
-      expect(state.librarySort).toBe(sort);
-    }
-    expect(workspaceReducer(state, { type: 'SET_LIBRARY_SORT', sort: 'unknown' as never })).toBe(state);
-    state = { ...state, checkingIds: ['a', 'b'] };
-    state = workspaceReducer(state, {
-      type: 'APPLY_UPDATE_RESULT',
-      id: 'a',
-      result: { status: 'latest', updateInfo: null, checkError: '', note: '', degraded: false },
-      checkedAt: '2024-01-01T00:00:00Z',
-    });
-    expect(state.checkingIds).toEqual(['b']);
-    state = workspaceReducer(state, { type: 'HYDRATE_LIBRARY', mods: [], meta: {} });
-    expect(state.folderTreeUi).toEqual({ checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {} });
-    // v24：排序为持久化态，hydrate 保留当前值（此处为循环最后一个 SORT_MODES = 'modId'）。
-    expect(state.librarySort).toBe('modId');
   });
 });

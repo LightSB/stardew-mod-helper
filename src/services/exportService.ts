@@ -6,14 +6,13 @@ export type ExportFormat = 'md' | 'json' | 'csv';
 
 /* ============================ 【v4 R53】模组库清单导出（历史导出以上函数不动） ============================ */
 
-/** 【新增】库清单行：模组名/文件夹名/作者/版本/Nexus ID/更新状态/文件数/大小/来源/加入时间。 */
+/** 【新增】库清单行：模组名/文件夹名/作者/版本/Nexus ID/文件数/大小/来源/加入时间。 */
 export interface LibraryExportRow {
   name: string;
   folderName: string;
   author: string;
   version: string;
   nexusIds: string;
-  updateStatus: string;
   fileCount: number;
   totalSize: number;
   source: string;
@@ -26,7 +25,6 @@ const LIBRARY_COLUMNS: readonly string[] = [
   '作者',
   '版本',
   'Nexus ID',
-  '更新状态',
   '文件数',
   '大小(B)',
   '来源',
@@ -40,7 +38,6 @@ function libraryRowToCells(row: LibraryExportRow): Array<string | number> {
     row.author,
     row.version,
     row.nexusIds,
-    row.updateStatus,
     row.fileCount,
     row.totalSize,
     row.source,
@@ -61,7 +58,6 @@ export function buildLibraryExportData(mods: LocalMod[]): LibraryExportRow[] {
       author: mod.author || '',
       version: mod.version || '',
       nexusIds: (Array.isArray(mod.nexusModIds) ? mod.nexusModIds : []).join(','),
-      updateStatus: mod.updateStatus,
       fileCount: mod.fileCount,
       totalSize: mod.totalSize,
       source: mod.source,

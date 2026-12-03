@@ -15,23 +15,15 @@ import {
   type FolderTreeNode,
 } from '../../utils/folderTree';
 import { folderBackground } from '../../utils/folderBackground';
-import {
-  compareModsBySort,
-  compareNodesBySort,
-  sortNodesWithSelectedFirst,
-  sortSelectedModsFirst,
-} from '../../utils/librarySort';
+import { compareModsBySort, compareNodesBySort } from '../../utils/librarySort';
 import LocalModCard from './LocalModCard';
 
 export interface FolderTreeNodeRowProps {
   node: FolderTreeNode;
   depth: number;
-  sort: 'name' | 'status' | 'folder' | 'modId';
   checkedKeys: ReadonlySet<string>;
   /** 【v26/A2】解析后的已选模组 id 集合；不传时退回 checkedKeys（独立渲染兼容）。 */
   checkedModIds?: ReadonlySet<string>;
-  /** 【v33】需置顶的打包选中模组 id；不传时不做分区。 */
-  pinnedModIds?: ReadonlySet<string>;
   expandMode: FolderExpandMode;
   expandedOverrides: Record<string, boolean>;
   onToggleCheck: (node: FolderTreeNode) => void;
@@ -44,16 +36,11 @@ const perfStyle = {
   containIntrinsicSize: '720px',
 } as CSSProperties;
 
-/** 未传置顶集合时的稳定空集，避免每次渲染创建新引用。 */
-const EMPTY_PINNED_IDS: ReadonlySet<string> = new Set<string>();
-
 function FolderTreeNodeRowComponent({
   node,
   depth,
-  sort,
   checkedKeys,
   checkedModIds,
-  pinnedModIds = EMPTY_PINNED_IDS,
   expandMode,
   expandedOverrides,
   onToggleCheck,
@@ -69,16 +56,9 @@ function FolderTreeNodeRowComponent({
     }
   }, [checkState]);
 
-  // 【v34/R1】父节点展开看到的是 children 子文件夹，置顶必须在这里生效；
-  // 直属 mods 的分区保留，兼容模组不独占叶子文件夹的历史树。
-  const children = sortNodesWithSelectedFirst(
-    sortedChildNodes(node, (a, b) => compareNodesBySort(a, b, sort)),
-    pinnedModIds,
-  );
-  const mods = sortSelectedModsFirst(
-    sortedNodeMods(node, (a, b) => compareModsBySort(a, b, sort)),
-    pinnedModIds,
-  );
+  // 固定名称 A–Z：子文件夹与直属模组均不置顶、不按勾选改顺序。
+  const children = sortedChildNodes(node, (a, b) => compareNodesBySort(a, b));
+  const mods = sortedNodeMods(node, (a, b) => compareModsBySort(a, b));
 
   return (
     <section
@@ -140,10 +120,8 @@ function FolderTreeNodeRowComponent({
               key={child.key}
               node={child}
               depth={depth + 1}
-              sort={sort}
               checkedKeys={checkedKeys}
               checkedModIds={checkedModIds}
-              pinnedModIds={pinnedModIds}
               expandMode={expandMode}
               expandedOverrides={expandedOverrides}
               onToggleCheck={onToggleCheck}

@@ -76,10 +76,10 @@ function makeMod(id: string, overrides: Partial<LocalMod> = {}): LocalMod {
     rootFolder: id,
     source: 'folder-zip',
     uniqueId: id,
-    updateStatus: 'latest',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: '2024-01-01T00:00:00Z',
     ...overrides,
   };
@@ -278,21 +278,19 @@ describe('v45 · 复制 / 剪切 / 粘贴', () => {
   });
 });
 
-describe('v45 · 五套勾选隔离与压缩', () => {
-  it('第五套勾选只写 fmSelectedNodeKeys，四套既有勾选逐项不变', async () => {
+describe('v45 · 四套勾选隔离与压缩', () => {
+  it('第五套勾选只写 fmSelectedNodeKeys，三套既有勾选逐项不变', async () => {
     await mountProvider([makeMod('m1', { fileTree: [dir('d1', 'Docs')] }), makeMod('m2')]);
     const key = refToKey({ modId: 'm1', nodeId: 'd1' });
     await act(async () => {
       captured.actions!.togglePackSelect('m2');
       captured.actions!.setModSelect([1915], true);
-      captured.actions!.setUpdateSelect(['m1'], true);
       captured.actions!.setFolderCheck(['folder:Mods'], true);
       captured.actions!.fmToggleSelect(key, true);
     });
     const state = captured.state!;
     expect(state.fmSelectedNodeKeys).toEqual([key]);
     expect(state.selectedPackIds).toEqual(['m2', 'mod:1915']);
-    expect(state.selectedUpdateIds).toEqual(['m1']);
     expect(state.folderTreeUi.checkedFolderKeys).toEqual(['folder:Mods']);
     expect(state.fmSelectedNodeKeys.every((item) => item !== 'm1' && item !== 'mod:1915')).toBe(true);
   });
@@ -310,7 +308,7 @@ describe('v45 · 五套勾选隔离与压缩', () => {
     expect(captured.state!.packProgress?.phase).toBe('done');
   });
 
-  it('清空勾选：多选 N 项一次清零，四套既有勾选逐项不变', async () => {
+  it('清空勾选：多选 N 项一次清零，三套既有勾选逐项不变', async () => {
     await mountProvider([makeMod('m1'), makeMod('m2'), makeMod('m3')]);
     const keys = [
       refToKey({ modId: 'm1', nodeId: null }),
@@ -320,7 +318,6 @@ describe('v45 · 五套勾选隔离与压缩', () => {
     await act(async () => {
       captured.actions!.togglePackSelect('m2');
       captured.actions!.setModSelect([1915], true);
-      captured.actions!.setUpdateSelect(['m1'], true);
       captured.actions!.setFolderCheck(['folder:Mods'], true);
       keys.forEach((key) => captured.actions!.fmToggleSelect(key, true));
     });
@@ -330,7 +327,6 @@ describe('v45 · 五套勾选隔离与压缩', () => {
     });
     expect(captured.state!.fmSelectedNodeKeys).toEqual([]);
     expect(captured.state!.selectedPackIds).toEqual(['m2', 'mod:1915']);
-    expect(captured.state!.selectedUpdateIds).toEqual(['m1']);
     expect(captured.state!.folderTreeUi.checkedFolderKeys).toEqual(['folder:Mods']);
   });
 

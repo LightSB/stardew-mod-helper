@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 /**
- * v21/T05 端到端：链路 A（标题勾选→悬浮菜单全选/取消全选→复制已选链接）与
- * 链路 B（本地库检测→selectedUpdateIds+status 排序→复制 ID 填入→去下载页识别→手动勾选→复制链接）。
+ * v21/T05 端到端：链路 A（标题勾选→悬浮菜单全选/取消全选→复制已选链接）。
  * v21 已彻底删除批量打开与 BatchActionBar，改用 FloatingSelectionMenu。
  */
 import React, { act } from 'react';
@@ -59,22 +58,6 @@ const mocks = vi.hoisted(() => ({
     targetLang: 'zh-CN',
     engine: 'mymemory',
   })),
-  detectAllUpdates: vi.fn(async (
-    mods: LocalMod[],
-    _key: string,
-    onResult: (id: string, result: { status: 'outdated' | 'latest'; updateInfo: null; checkError: string; note: string; degraded: boolean }) => void,
-  ) => {
-    for (const mod of mods) {
-      onResult(mod.id, {
-        status: mod.updateStatus === 'outdated' ? 'outdated' : 'latest',
-        updateInfo: null,
-        checkError: '',
-        note: '',
-        degraded: false,
-      });
-    }
-    return {};
-  }),
   loadAllMods: vi.fn(async () => [] as LocalMod[]),
   loadMeta: vi.fn(async (_key: string) => undefined as unknown),
   saveMeta: vi.fn(async (_key: string, _value: unknown) => undefined),
@@ -106,19 +89,6 @@ vi.mock('../src/services/translationService', async (importOriginal) => {
     translateText: (text: string, lang?: string) => mocks.translateText(text, lang),
   };
 });
-
-vi.mock('../src/services/updateService', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/services/updateService')>();
-  return {
-    ...actual,
-    detectAllUpdates: (
-      mods: LocalMod[],
-      key: string,
-      onResult: (id: string, result: { status: 'outdated' | 'latest'; updateInfo: null; checkError: string; note: string; degraded: boolean }) => void,
-    ) => mocks.detectAllUpdates(mods, key, onResult),
-  };
-});
-
 vi.mock('../src/services/dbService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/services/dbService')>();
   return {
@@ -158,10 +128,10 @@ function outdatedMod(): LocalMod {
     rootFolder: '',
     source: 'folder-zip',
     uniqueId: 'outdated.mod',
-    updateStatus: 'outdated',
-    updateInfo: null,
-    checkError: '',
-    lastCheckedAt: null,
+    
+    
+    
+    
     addedAt: '2024-01-01T00:00:00Z',
   };
 }
@@ -282,60 +252,6 @@ describe('v21 链路 A · 下载页标题勾选 + 悬浮菜单', () => {
     await unmount();
   });
 });
-
-describe('v21 链路 B · 更新检测带到下载页', () => {
-  it('F-B1 检测后 status 排序 + 待更新勾选 → 更多操作菜单复制 ID 填入 → 跨页识别 → 悬浮菜单勾选复制链接', async () => {
-    // 「复制待更新 ID」已移入更多操作菜单；「去下载页」UI 入口已删除，action 保留由测试直接调用。
-    const menu = React.createElement(LibraryActionsMenu, {
-      sort: 'name' as const,
-      exportFormat: 'md' as const,
-      showIds: false,
-      onToggleSort: vi.fn(),
-      onToggleIds: vi.fn(),
-      onExportFormatChange: vi.fn(),
-      onExport: vi.fn(),
-      onClear: vi.fn(),
-      onCopyOutdatedIds: () => void captured.actions!.copyOutdatedIds(),
-      outdatedCount: 1,
-    });
-    await mount([menu, React.createElement(FloatingSelectionMenu)], [outdatedMod()]);
-    await act(async () => { await captured.actions!.checkUpdates(false); });
-
-    expect(captured.state!.selectedUpdateIds).toContain('local-outdated');
-    expect(captured.state!.librarySort).toBe('status');
-    // 检测绝不写下载页 mod: 勾选。
-    expect(captured.state!.selectedPackIds).not.toContain('mod:1915');
-
-    const writeText = vi.fn(async (_text: string) => undefined);
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true });
-    await act(async () => { byLabel('更多操作').click(); });
-    await act(async () => { byLabel('复制待更新 ID').click(); });
-    expect(writeText).toHaveBeenCalledWith('1915');
-    expect(captured.state!.idsInput).toBe('1915');
-
-    // 去下载页按钮已移除：直接调用保留的 action 验证跨页识别链路仍完整。
-    expect(document.querySelector('[aria-label="去下载页"]')).toBeNull();
-    await act(async () => { await captured.actions!.goOutdatedToDownload(); });
-    await act(async () => { await Promise.resolve(); });
-
-    expect(captured.state!.tab).toBe('download');
-    expect(captured.state!.mods.map((mod) => mod.modId)).toContain(1915);
-    expect(captured.state!.selectedPackIds).not.toContain('mod:1915');
-
-    await act(async () => { byLabel('已选模组操作').click(); });
-    await act(async () => { byLabel('全选当前已加载模组').click(); });
-    expect(captured.state!.selectedPackIds).toContain('mod:1915');
-
-    writeText.mockClear();
-    await act(async () => { byLabel('已选模组操作').click(); });
-    await act(async () => { byLabel('复制已选链接').click(); });
-    expect(writeText).toHaveBeenCalledWith(apiPath.modPage(1915));
-    Reflect.deleteProperty(navigator, 'clipboard');
-    await unmount();
-  });
-});
-
 describe('v20/T05 链接生成统一静态回归', () => {
   it('S1 src 内无 modPage 字符串硬编码，全部走 apiPath.modPage', () => {
     const root = join(process.cwd(), 'src');

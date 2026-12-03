@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * v35 回归：文件夹树展开/折叠状态持久化（复用 librarySort 模式）。
+ * v35 回归：文件夹树展开/折叠状态持久化（三态白名单）。
  * S1 脏数据归一化纯函数；S2 从 localStorage 初始化并写回；S3 重开恢复；
  * S4 HYDRATE_LIBRARY 保留展开态、清空勾选；S5 勾选隔离与 isFolderExpanded 行为不变。
  */
@@ -31,10 +31,6 @@ const mocks = vi.hoisted(() => ({
   fetchFiles: vi.fn(async () => []),
   fetchModImages: vi.fn(async () => []),
   fetchGraphqlMod: vi.fn(async () => null),
-  detectAllUpdates: vi.fn(async () => ({})),
-  detectModUpdate: vi.fn(async () => ({
-    status: 'latest' as const, updateInfo: null, checkError: '', note: '', degraded: false,
-  })),
   loadAllMods: vi.fn(async () => [] as LocalMod[]),
   loadMeta: vi.fn(async (_key: string) => undefined as unknown),
   saveMeta: vi.fn(async (_key: string, _value: unknown) => undefined),
@@ -53,14 +49,6 @@ vi.mock('../src/services/nexusApi', async (importOriginal) => {
     fetchFiles: (...args: [number, string]) => mocks.fetchFiles(...args),
     fetchModImages: (...args: [number, string, number]) => mocks.fetchModImages(...args),
     fetchGraphqlMod: (...args: [number, number, string]) => mocks.fetchGraphqlMod(...args),
-  };
-});
-vi.mock('../src/services/updateService', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/services/updateService')>();
-  return {
-    ...actual,
-    detectAllUpdates: () => mocks.detectAllUpdates(),
-    detectModUpdate: () => mocks.detectModUpdate(),
   };
 });
 vi.mock('../src/services/dbService', async (importOriginal) => {

@@ -64,7 +64,7 @@ function makeMod(fileTree: FSTreeNode[]): LocalMod {
     id: 'm1', name: 'Display', author: '', version: '', description: '', manifest: null,
     updateKeys: [], nexusModIds: [], fileTree, fileCount: fileTree.length, totalSize: 0,
     rootFolder: 'Root', groupPath: 'Mods', source: 'folder-zip', uniqueId: '',
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z',
   };
 }

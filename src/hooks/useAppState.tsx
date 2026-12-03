@@ -20,21 +20,13 @@ import {
   fetchModInfo,
   validateKey,
 } from '../services/nexusApi';
-import {
-  detectAllUpdates,
-  detectModUpdate,
-  extractNexusModIds,
-  UPDATE_MESSAGES,
-} from '../services/updateService';
+import { extractNexusModIds } from '../utils/nexusIds';
 import {
   buildPackFileName,
-  findManifestPath,
   packTreeToZip,
   parseManifestText,
   parseModsZip,
-  patchManifestName,
 } from '../services/zipService';
-import type { DedupeLogEntry } from '../types/dedupeLog';
 import type {
   AppState,
   DownloadPlan,
@@ -47,7 +39,6 @@ import type {
   ThemeMode,
 } from '../types/domain';
 import type {
-  BatchSuffixSummary,
   FMClipboardItem,
   FMPath,
   FMNavState,
@@ -63,8 +54,6 @@ import type {
   ProgressInfo,
   ProgressTarget,
   SkippedItem,
-  SortMode,
-  UpdateDetectionResult,
   WriteManifestResult,
   WriteTextFileResult,
 } from '../types/workspace';
@@ -85,8 +74,6 @@ import {
 } from '../utils/unifiedTreeSelfHeal';
 import { formatError } from '../utils/errors';
 import type { DeleteClassification } from '../utils/fmDeleteTargets';
-import { classifyDedupe } from '../utils/modDedupe';
-import { collectOutdatedModIds } from '../utils/outdatedMods';
 import { splitSelection } from '../utils/selectionKeys';
 import { normalizeGameVersion } from '../utils/version';
 import * as fsTree from '../utils/fsTree';
@@ -114,13 +101,6 @@ export interface AppActions {
   toggleModSelect(modId: number): void;
   setModSelect(modIds: number[], selected: boolean): void;
   copySelectedModLinks(): Promise<void>;
-  /** 【v20/B3-B4】本地库待更新 ID 复制与跳转下载页。 */
-  copyOutdatedIds(): Promise<void>;
-  goOutdatedToDownload(): Promise<void>;
-  /** 【v21】待更新勾选与排序：均为会话内存，三态勾选严格隔离。 */
-  toggleUpdateSelect(localId: string): void;
-  setUpdateSelect(ids: string[], selected: boolean): void;
-  setLibrarySort(sort: SortMode): void;
   /** 【v23】文件夹树：第四套会话勾选/折叠，与三套既有勾选完全隔离。 */
   setFolderCheck(keys: string[], selected: boolean): void;
   clearFolderCheck(): void;
@@ -146,9 +126,6 @@ export interface AppActions {
   setLibraryScrollY(y: number): void;
   setSearchScrollY(y: number): void;
   removeLocalMod(localId: string): void;
-  /** targetLocalIds: undefined=全量；[]=所选为空；非空=仅检测指定 LocalMod.id。 */
-  checkUpdates(force?: boolean, targetLocalIds?: string[]): Promise<void>;
-  checkOneUpdate(localId: string, force?: boolean): Promise<void>;
   packSelected(): Promise<void>;
   setProgress(target: ProgressTarget, progress: ProgressInfo | null): void;
 
@@ -167,10 +144,6 @@ export interface AppActions {
   writeManifest(modId: string, nodeId: string, text: string): Promise<WriteManifestResult>;
   /** 【v17】通用文本文件写入口：原样写回 JSON 文本，不解析也不改任何 manifest 专属字段。 */
   writeTextFile(modId: string, nodeId: string, text: string): Promise<WriteTextFileResult>;
-  /** 【v12/R4b】逐模组调用 writeManifest，失败隔离并返回汇总。 */
-  appendNameSuffixToAll(suffix: string): Promise<BatchSuffixSummary>;
-  /** 【v14】只对勾选模组追加后缀，作用范围外模组零改动。 */
-  appendNameSuffixToSelected(suffix: string): Promise<BatchSuffixSummary>;
 
   /* ===== v4 新增：库管理 / 导出 / 启动恢复 ===== */
   exportLibrary(format: ExportFormat): void;
@@ -180,8 +153,6 @@ export interface AppActions {
   rollbackLibraryHeal(): Promise<void>;
   /** 【v16/R2】清空最近一次解析失败清单（面板「关闭」入口）；仅内存，不持久化。 */
   clearParseIssues(): void;
-  /** 【v44】清空重复报告（面板「关闭」入口）；仅内存，不持久化。 */
-  clearDedupeLog(): void;
 
   /* ===== 【v45】Filza 式应用内文件管理器：第五套会话态 ===== */
   fmNavigate(path: FMPath): void;
@@ -232,13 +203,6 @@ type LegacyAction =
 type ReducerAction = LegacyAction | WorkspaceAction;
 
 const MAX_HISTORY = 200;
-
-const VALID_SORT_MODES: readonly SortMode[] = ['name', 'status', 'folder', 'modId'];
-
-/** localStorage 中的排序值必须过四态白名单，非法一律回退 'name'。 */
-function normalizeStoredSort(value: unknown): SortMode {
-  return VALID_SORT_MODES.includes(value as SortMode) ? (value as SortMode) : 'name';
-}
 
 /** localStorage 中的字体值必须是合法枚举，非法回退系统字体。 */
 function normalizeStoredFontMode(value: unknown): FontMode {
@@ -347,7 +311,6 @@ function createInitialState(
   history: HistoryEntry[],
   theme: ThemeMode,
   lastIds: string,
-  librarySort: SortMode = 'name',
   fontMode: FontMode = 'system',
   storedFolderExpandUi: StoredFolderExpandUi = DEFAULT_FOLDER_EXPAND_UI,
 ): AppState {
@@ -374,8 +337,6 @@ function createInitialState(
     librarySearchScrollY: 0,
     // 【v16/R2】上游为非枚举会话字段，展开会丢失，此处显式补回为普通可枚举字段。
     lastParseIssues: [],
-    // 【v44】重复报告同为会话态，展开后显式补回为普通可枚举字段。
-    dedupeLog: [],
     // 【v61/T04】单一真实树：不再有归档视图切换，view 字段仅作旧会话兼容。
     fmNav: { path: [], returnPath: null, scrollY: 0, view: 'mods' },
     fmClipboard: null,
@@ -387,8 +348,6 @@ function createInitialState(
       expandMode: folderExpandUi.expandMode,
       expandedOverrides: folderExpandUi.expandedOverrides,
     } as FolderTreeUiState,
-    // 【v24】持久化排序覆盖工作区初值；默认仍是 'name'。
-    librarySort: normalizeStoredSort(librarySort),
   };
 }
 
@@ -506,15 +465,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     'light',
   );
   const [storedLastIds, setStoredLastIds] = useLocalStorage<string>(APP_CONFIG.storageKeys.lastIds, '');
-  const [storedLibrarySort, setStoredLibrarySort] = useLocalStorage<SortMode>(
-    APP_CONFIG.storageKeys.librarySort,
-    'name',
-  );
   const [storedFontMode, setStoredFontMode] = useLocalStorage<FontMode>(
     APP_CONFIG.storageKeys.fontMode,
     'system',
   );
-  // 【v35】文件夹展开态：与 librarySort 同一套 useLocalStorage → init → effect 写回模式。
+  // 【v35】文件夹展开态：useLocalStorage → init → effect 写回模式。
   const [storedFolderExpandUi, setStoredFolderExpandUi] =
     useLocalStorage<StoredFolderExpandUi>(
       APP_CONFIG.storageKeys.folderExpandUi,
@@ -528,7 +483,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       storedHistory,
       storedTheme,
       storedLastIds,
-      normalizeStoredSort(storedLibrarySort),
       normalizeStoredFontMode(storedFontMode),
       normalizeStoredFolderExpandUi(storedFolderExpandUi),
     ),
@@ -545,9 +499,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     },
     [],
   );
-  /** 【v37/A6】同操作 in-flight 去重：resolve 与检测各一把锁，完成后释放，可正常再次点击。 */
+  /** 【v37/A6】同操作 in-flight 去重：resolve 一把锁，完成后释放，可正常再次点击。 */
   const resolveInFlightRef = useRef<Promise<void> | null>(null);
-  const detectionInFlightRef = useRef<Promise<void> | null>(null);
   const hydratedOnceRef = useRef(false);
   /** 【新增 R65/Q1】启动静默校验去重：记录已校验过的 key；setKey/clearKey 时清空 */
   const validatedKeyRef = useRef('');
@@ -568,10 +521,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', state.theme === 'dark');
   }, [state.theme]);
-  // 【v24】排序/字体持久化：写入 localStorage；字体同时落到 html[data-font] 供 CSS 选择。
-  useEffect(() => {
-    setStoredLibrarySort(state.librarySort);
-  }, [setStoredLibrarySort, state.librarySort]);
+  // 字体持久化：写入 localStorage；同时落到 html[data-font] 供 CSS 选择。
   useEffect(() => {
     setStoredFontMode(state.fontMode);
     document.documentElement.dataset.font = state.fontMode;
@@ -993,8 +943,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         const countForToast = outcome.fsRoot && incoming.length > 0
           ? (outcome.indexMods?.length ?? 0)
           : incoming.length;
-        // 【v44】纯追加：同文件夹多版本并存，不再删除旧版本；重复只产出会话日志。
-        const dedupeLog = classifyDedupe(stateRef.current.localMods, incoming, file.name);
+        // 纯追加：同文件夹多版本并存，不再删除旧版本。
         pushManifestToasts(countForToast, pushToast);
         if (incoming.length > 0) {
           // 传副本：reducer 在后续渲染期才消费 action，绝不能让本包清空数组影响入列引用。
@@ -1009,13 +958,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             },
           );
         }
-        dispatch({ type: 'SET_DEDUPE_LOG', entries: dedupeLog });
         const addedMods = incoming.filter(isRealMod).length;
         if (addedMods > 0) {
           pushToast(`新增 ${addedMods} 个模组`, 'info');
-        }
-        if (dedupeLog.length > 0) {
-          pushToast(`检测到 ${dedupeLog.length} 处重复（详见重复报告）`, 'info');
         }
         if (outcome.skipped.length > 0) {
           // 【v16/R2】失败项写入会话态，面板持久展示；toast 仅引导，3 秒自动消失。
@@ -1070,9 +1015,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         progress: { phase: 'reading', current: 0, total: totalBytes, message: '正在读取 zip' },
       });
       const skipped: SkippedItem[] = [];
-      const dedupeLog: DedupeLogEntry[] = [];
-      // 【v38 OOM 修复 + v44 纯追加】逐包落库：每解析完一个包就立即落库 + 释放该包中间数组。
-      // workingMods 仅用于跨包重复日志比对（持有引用，不复制 Blob），不再做归并替换。
+      // 【v38 OOM 修复 + 纯追加】逐包落库：每解析完一个包就立即落库 + 释放该包中间数组。
       const workingMods: LocalMod[] = [...stateRef.current.localMods];
       // 【v67/T03】导入前从 DB 现读 FsRoot，避免逐包合并只认未水合的 stateRef。
       let dbRoot: LocalMod | null = await readDbFsRoot();
@@ -1133,7 +1076,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
                 },
               );
             }
-            dedupeLog.push(...classifyDedupe(workingMods.slice(0, workingMods.length - incoming.length), incoming, file.name));
             skipped.push(...outcome.skipped);
             // 立即释放本包中间数组引用（真实 Blob 已由 LocalMod.fileTree 持有）。
             outcome.mods.length = 0;
@@ -1142,13 +1084,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           }
           doneBytes += file.size;
         }
-        dispatch({ type: 'SET_DEDUPE_LOG', entries: dedupeLog });
         pushManifestToasts(addedCount, pushToast);
         if (addedRealMods > 0) {
           pushToast(`新增 ${addedRealMods} 个模组`, 'info');
-        }
-        if (dedupeLog.length > 0) {
-          pushToast(`检测到 ${dedupeLog.length} 处重复（详见重复报告）`, 'info');
         }
         if (skipped.length > 0) {
           // 【v16/R2】失败项写入会话态，面板持久展示；toast 仅引导，3 秒自动消失。
@@ -1203,7 +1141,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     void dbService.saveMeta('selectedPackIds', persistableSelection(next)).catch(() => undefined);
   }, []);
 
-  /** 【v24】清空 selectedPackIds（UUID + mod:），不动 selectedUpdateIds / folderTreeUi。 */
+  /** 【v24】清空 selectedPackIds（UUID + mod:），不动 folderTreeUi。 */
   const clearPackSelection = useCallback((): void => {
     const count = stateRef.current.selectedPackIds.length;
     dispatch({ type: 'CLEAR_ALL_PACK_SELECT' });
@@ -1223,11 +1161,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   /** 【v16/R2】清空失败清单：仅 dispatch 内存态，不触发 saveMeta / saveMod。 */
   const clearParseIssues = useCallback((): void => {
     dispatch({ type: 'SET_LAST_PARSE_ISSUES', issues: [] });
-  }, []);
-
-  /** 【v44】清空重复报告：仅 dispatch 内存态，不触发 saveMeta / saveMod。 */
-  const clearDedupeLog = useCallback((): void => {
-    dispatch({ type: 'CLEAR_DEDUPE_LOG' });
   }, []);
 
   /* ===== 【v45】Filza 式文件管理器：命令层 ===== */
@@ -2165,110 +2098,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     void dbService.saveMeta('selectedPackIds', persistableSelection(next)).catch(() => undefined);
   }, [pushToast]);
 
-  const runCheckUpdates = useCallback(
-    async (force = false, targetLocalIds?: string[]): Promise<void> => {
-      if (state.keyStatus !== 'valid') {
-        pushToast('请先校验 API Key 后再检测更新', 'error');
-        return;
-      }
-      // 【v44】检测范围口径：普通文件夹不参与版本检测，远程比对逻辑不变。
-      const allMods = stateRef.current.localMods.filter(isRealMod);
-      if (allMods.length === 0) {
-        pushToast('模组库为空，请先上传模组', 'info');
-        return;
-      }
-
-      // undefined = 全量；[] = 勾选范围为空（明确提示，绝不误触发全量）；非空 = 仅检测范围。
-      let scopeMods = allMods;
-      if (Array.isArray(targetLocalIds)) {
-        const wanted = new Set(targetLocalIds.filter((id) => typeof id === 'string' && id.length > 0));
-        scopeMods = allMods.filter((mod) => wanted.has(mod.id));
-        if (scopeMods.length === 0) {
-          pushToast('所选文件夹暂无模组', 'info');
-          return;
-        }
-      }
-      const folderCount = stateRef.current.folderTreeUi?.checkedFolderKeys?.length ?? 0;
-      const scopePrefix = Array.isArray(targetLocalIds) && folderCount > 0
-        ? `（所选 ${folderCount} 个文件夹）`
-        : '';
-
-      const checkedAt = new Date().toISOString();
-      dispatch({ type: 'SET_CHECKING_IDS', ids: scopeMods.map((mod) => mod.id) });
-      const runResults: Record<string, UpdateDetectionResult> = {};
-      let degradedCount = 0;
-      try {
-        await detectAllUpdates(
-          scopeMods,
-          state.apiKey,
-          (id, result: UpdateDetectionResult) => {
-            runResults[id] = result;
-            dispatch({ type: 'APPLY_UPDATE_RESULT', id, result, checkedAt });
-            const current = stateRef.current.localMods.find((mod) => mod.id === id);
-            if (current) {
-              void dbService
-                .saveMod({
-                  ...current,
-                  updateStatus: result.status,
-                  updateInfo: result.updateInfo,
-                  checkError: result.checkError,
-                  note: result.note,
-                  degraded: result.degraded,
-                  lastCheckedAt: checkedAt,
-                })
-                .catch(() => undefined);
-            }
-            if (result.status !== 'outdated' && result.degraded === true) {
-              degradedCount += 1;
-            }
-          },
-          force,
-          { scopeCount: Array.isArray(targetLocalIds) ? folderCount : undefined },
-        );
-        /**
-         * 【v21/v23】只写 selectedUpdateIds（LocalMod.id UUID），彻底不碰 mod: / 打包勾选。
-         * 以本次 runResults 为准；mock 的 detectAllUpdates 返回 {} 也能正确自动勾选。
-         */
-        const outdatedLocalIds = Object.keys(runResults).filter(
-          (id) => runResults[id]?.status === 'outdated',
-        );
-        if (outdatedLocalIds.length > 0) {
-          dispatch({ type: 'SET_UPDATE_SELECT', ids: outdatedLocalIds, selected: true });
-          dispatch({ type: 'SET_LIBRARY_SORT', sort: 'status' });
-        }
-        pushToast(
-          outdatedLocalIds.length > 0
-            ? `检测完成${scopePrefix}：${outdatedLocalIds.length} 个有新版本，已自动勾选`
-            : `检测完成${scopePrefix}：0 个有新版本${
-              degradedCount > 0 ? '（部分未获取到线上版本）' : ''
-            }`,
-          outdatedLocalIds.length > 0 ? 'info' : 'success',
-        );
-      } catch (error) {
-        pushToast(formatError(error), 'error');
-      } finally {
-        dispatch({ type: 'SET_CHECKING_IDS', ids: [] });
-      }
-    },
-    [pushToast, state.apiKey, state.keyStatus, state.localMods],
-  );
-
-  /** 【v37/A6】全量/范围检测共享一把 in-flight 锁，避免 checkingIds 生命周期交叉。 */
-  const checkUpdates = useCallback((force = false, targetLocalIds?: string[]): Promise<void> => {
-    const inFlight = detectionInFlightRef.current;
-    if (inFlight) {
-      return inFlight;
-    }
-    const running = runCheckUpdates(force, targetLocalIds).finally(() => {
-      if (detectionInFlightRef.current === running) {
-        detectionInFlightRef.current = null;
-      }
-    });
-    detectionInFlightRef.current = running;
-    return running;
-  }, [runCheckUpdates]);
-
-  /* ===================== v20：下载页勾选 / 批量打开 / 待更新联动 ===================== */
+  /* ===================== v20：下载页勾选 / 批量打开 ===================== */
 
   /** 【A2】单个模组勾选：仅 dispatch，不写任何 storage。 */
   const toggleModSelect = useCallback((modId: number): void => {
@@ -2295,38 +2125,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     );
   }, [pushToast]);
 
-  /** 【B3】复制待更新 ID：纯数字、每行一个。 */
-  const copyOutdatedIds = useCallback(async (): Promise<void> => {
-    const ids = collectOutdatedModIds(stateRef.current.localMods);
-    if (ids.length === 0) {
-      pushToast('没有待更新的模组', 'info');
-      return;
-    }
-    const text = ids.join('\n');
-    const copied = await copyText(text);
-    // 【v21】复制同时填入下载页输入框；不切 tab、不识别。
-    setIdsInput(text);
-    pushToast(
-      copied ? `已复制 ${ids.length} 个待更新 ID，已填入下载页输入框` : '复制失败，请重试',
-      copied ? 'success' : 'error',
-    );
-  }, [pushToast]);
-
-  /** 【v21】待更新卡片 chip 切换：仅内存，且仅 outdated 可勾选（reducer 守卫）。 */
-  const toggleUpdateSelect = useCallback((localId: string): void => {
-    dispatch({ type: 'TOGGLE_UPDATE_SELECT', localId });
-  }, []);
-
-  /** 【v21】全量替换或移除待更新勾选，不触碰其它两套勾选。 */
-  const setUpdateSelect = useCallback((ids: string[], selected: boolean): void => {
-    dispatch({ type: 'SET_UPDATE_SELECT', ids, selected });
-  }, []);
-
-  /** 【v21】本地库排序模式：会话内存。 */
-  const setLibrarySort = useCallback((sort: SortMode): void => {
-    dispatch({ type: 'SET_LIBRARY_SORT', sort });
-  }, []);
-
   /** 【v23】文件夹树勾选/折叠：只写 folderTreeUi，四套勾选严格隔离。 */
   const setFolderCheck = useCallback((keys: string[], selected: boolean): void => {
     dispatch({ type: 'SET_FOLDER_CHECK', keys, selected });
@@ -2343,98 +2141,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const toggleFolderExpand = useCallback((key: string): void => {
     dispatch({ type: 'TOGGLE_FOLDER_EXPAND', key });
   }, []);
-
-  /** 【B4】待更新 ID 带到下载页：显式传参给 resolveMods，不依赖刚 dispatch 的 idsInput。 */
-  const goOutdatedToDownload = useCallback(async (): Promise<void> => {
-    const ids = collectOutdatedModIds(stateRef.current.localMods);
-    if (ids.length === 0) {
-      pushToast('没有待更新的模组', 'info');
-      return;
-    }
-    const text = ids.join('\n');
-    setIdsInput(text);
-    setTab('download');
-    await resolveMods(text);
-  }, [pushToast, resolveMods, setIdsInput, setTab]);
-
-  const runCheckOneUpdate = useCallback(
-    async (localId: string, force = false): Promise<void> => {
-      if (state.keyStatus !== 'valid') {
-        pushToast('请先校验 API Key 后再检测更新', 'error');
-        return;
-      }
-      const mod = state.localMods.find((item) => item.id === localId);
-      if (!mod) {
-        pushToast('未找到该模组', 'error');
-        return;
-      }
-      if (!isRealMod(mod)) {
-        pushToast('普通文件夹不参与版本检测', 'info');
-        return;
-      }
-      if (force) {
-        dispatch({ type: 'RESET_UPDATE_RESULT', id: localId });
-      }
-      dispatch({ type: 'SET_CHECKING_IDS', ids: [localId] });
-      try {
-        const result = await detectModUpdate(mod, state.apiKey, mod.gameId ?? APP_CONFIG.gameId);
-        const checkedAt = new Date().toISOString();
-        dispatch({ type: 'APPLY_UPDATE_RESULT', id: localId, result, checkedAt });
-        void dbService
-          .saveMod({
-            ...mod,
-            updateStatus: result.status,
-            updateInfo: result.updateInfo,
-            checkError: result.checkError,
-            note: result.note,
-            degraded: result.degraded,
-            lastCheckedAt: checkedAt,
-          })
-          .catch(() => undefined);
-        if (result.status === 'outdated') {
-          pushToast(`发现新版本 ${result.updateInfo?.version ?? ''}`, 'info');
-        } else if (result.degraded === true) {
-          pushToast(result.note || UPDATE_MESSAGES.noFiles, 'info');
-        } else {
-          pushToast('已是最新版', 'success');
-        }
-      } catch {
-        const note = UPDATE_MESSAGES.noFiles;
-        const result: UpdateDetectionResult = {
-          status: 'latest',
-          updateInfo: null,
-          checkError: note,
-          note,
-          degraded: true,
-        };
-        dispatch({
-          type: 'APPLY_UPDATE_RESULT',
-          id: localId,
-          result,
-          checkedAt: new Date().toISOString(),
-        });
-        pushToast(note, 'info');
-      } finally {
-        dispatch({ type: 'SET_CHECKING_IDS', ids: [] });
-      }
-    },
-    [pushToast, state.apiKey, state.keyStatus, state.localMods],
-  );
-
-  /** 【v37/A6】单模组检测与批量检测共用锁，双击不会重复发请求或互相清空 checkingIds。 */
-  const checkOneUpdate = useCallback((localId: string, force = false): Promise<void> => {
-    const inFlight = detectionInFlightRef.current;
-    if (inFlight) {
-      return inFlight;
-    }
-    const running = runCheckOneUpdate(localId, force).finally(() => {
-      if (detectionInFlightRef.current === running) {
-        detectionInFlightRef.current = null;
-      }
-    });
-    detectionInFlightRef.current = running;
-    return running;
-  }, [runCheckOneUpdate]);
 
   const packSelected = useCallback(async (): Promise<void> => {
     // 【v64/BugFix】与弹窗共用 buildPackPlan 单一口径：FsRoot 模式还原「分类→模组」完整父链，
@@ -2747,10 +2453,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         updateKeys,
         nexusModIds: extractNexusModIds(updateKeys),
         uniqueId: manifest.UniqueID,
-        lastCheckedAt: null,
-        updateStatus: 'latest',
-        updateInfo: null,
-        checkError: '',
         note: '',
         degraded: false,
         originalName,
@@ -2837,10 +2539,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         ...(treeOwner === mod
           ? { fileTree, fileCount: stats.fileCount, totalSize: stats.totalSize }
           : {}),
-        lastCheckedAt: null,
-        updateStatus: 'latest',
-        updateInfo: null,
-        checkError: '',
       };
       let saved: LocalMod[];
       if (treeOwner === mod) {
@@ -2877,72 +2575,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       return { ok: true, mod: nextMod };
     },
     [],
-  );
-
-  /** 【v12/R4b】全部本地模组：对外行为保持不变；共用实现声明于下方，回调执行时已初始化。 */
-  const appendNameSuffixToAll = useCallback(
-    async (suffix: string): Promise<BatchSuffixSummary> => appendNameSuffixTo(suffix),
-    // 共用实现在下方声明，不能在依赖数组中引用（渲染期 TDZ）；writeManifest 依赖恒定。
-    [writeManifest],
-  );
-
-  /**
-   * 【v12/R4b → v14】批量追加后缀的共用实现：空输入零写入；逐模组 try/catch 隔离，单个失败不影响其余。
-   * ids 为 undefined 表示全部本地模组；否则只处理 id 落在集合中的模组。
-   * trim / endsWith 幂等 / patchManifestName / writeManifest / 汇总口径与 v12 完全一致。
-   */
-  const appendNameSuffixTo = useCallback(
-    async (suffix: string, ids?: ReadonlySet<string>): Promise<BatchSuffixSummary> => {
-      // 【v44】普通文件夹没有 manifest，不参与批量改名（不计入 failed 统计）。
-      const all = stateRef.current.localMods;
-      const mods = all.filter(
-        (mod) => isRealMod(mod) && (ids === undefined || ids.has(mod.id)),
-      );
-      const fsRoot = getFsRoot(all);
-      const trimmed = suffix.trim();
-      const summary: BatchSuffixSummary = { total: mods.length, updated: 0, skipped: 0, failed: 0 };
-      if (trimmed.length === 0) {
-        return summary;
-      }
-      for (const mod of mods) {
-        try {
-          const name = String(mod.name ?? '').trim();
-          if (name.endsWith(trimmed)) {
-            summary.skipped += 1;
-            continue;
-          }
-          const subtree = fsRoot && typeof mod.treeRootId === 'string'
-            ? fsTree.findNode(fsRoot.fileTree, mod.treeRootId)
-            : null;
-          const lookup = findManifestPath(
-            subtree ? [subtree] : (Array.isArray(mod.fileTree) ? mod.fileTree : []),
-          );
-          if (!lookup.node || !lookup.node.data) {
-            summary.failed += 1;
-            continue;
-          }
-          const originalText = await fsTree.readBlobText(lookup.node.data);
-          const patched = patchManifestName(originalText, `${name} ${trimmed}`);
-          const result = await writeManifest(mod.id, lookup.node.nodeId, patched);
-          if (result.ok) {
-            summary.updated += 1;
-          } else {
-            summary.failed += 1;
-          }
-        } catch {
-          summary.failed += 1;
-        }
-      }
-      return summary;
-    },
-    [writeManifest],
-  );
-
-  /** 【v14】只对当前勾选（selectedPackIds）的模组追加后缀。 */
-  const appendNameSuffixToSelected = useCallback(
-    async (suffix: string): Promise<BatchSuffixSummary> =>
-      appendNameSuffixTo(suffix, new Set(stateRef.current.selectedPackIds)),
-    [appendNameSuffixTo],
   );
 
   /* ===== v4：库管理 / 导出 / 启动恢复 ===== */
@@ -3090,20 +2722,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       setLibraryScrollY,
       setSearchScrollY,
       removeLocalMod,
-      checkUpdates,
       toggleModSelect,
       setModSelect,
       copySelectedModLinks,
-      copyOutdatedIds,
-      goOutdatedToDownload,
-      toggleUpdateSelect,
-      setUpdateSelect,
-      setLibrarySort,
       setFolderCheck,
       clearFolderCheck,
       setFolderExpandMode,
       toggleFolderExpand,
-      checkOneUpdate,
       packSelected,
       setProgress,
       setLibraryQuery,
@@ -3118,14 +2743,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       deleteNode,
       writeManifest,
       writeTextFile,
-      appendNameSuffixToAll,
-      appendNameSuffixToSelected,
       exportLibrary,
       clearLocalLibrary,
       hydrateLibrary,
       rollbackLibraryHeal,
       clearParseIssues,
-      clearDedupeLog,
       fmNavigate,
       fmToggleSelect,
       setFMSelection,
@@ -3161,20 +2783,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       setLibraryScrollY,
       setSearchScrollY,
       removeLocalMod,
-      checkUpdates,
       toggleModSelect,
       setModSelect,
       copySelectedModLinks,
-      copyOutdatedIds,
-      goOutdatedToDownload,
-      toggleUpdateSelect,
-      setUpdateSelect,
-      setLibrarySort,
       setFolderCheck,
       clearFolderCheck,
       setFolderExpandMode,
       toggleFolderExpand,
-      checkOneUpdate,
       packSelected,
       setProgress,
       setLibraryQuery,
@@ -3189,14 +2804,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       deleteNode,
       writeManifest,
       writeTextFile,
-      appendNameSuffixToAll,
-      appendNameSuffixToSelected,
       exportLibrary,
       clearLocalLibrary,
       hydrateLibrary,
       rollbackLibraryHeal,
       clearParseIssues,
-      clearDedupeLog,
       fmNavigate,
       fmToggleSelect,
       setFMSelection,

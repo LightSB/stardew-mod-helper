@@ -14,7 +14,6 @@ import LocalModLibrary from '../src/components/workspace/LocalModLibrary';
 import type { AppState } from '../src/types/domain';
 import type { LocalMod } from '../src/types/workspace';
 import { buildFolderTree, collectDescendantKeys } from '../src/utils/folderTree';
-import { sortSelectedModsFirst } from '../src/utils/librarySort';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -32,14 +31,14 @@ const mocks = vi.hoisted(() => {
     history: [], theme: 'light', fontMode: 'system', tab: 'workspace',
     localMods: [] as LocalMod[],
     selectedPackIds: [] as string[],
-    selectedUpdateIds: [] as string[],
-    librarySort: 'name' as const,
+    
+    
     folderTreeUi: {
       checkedFolderKeys: [] as string[], expandMode: 'default' as const, expandedOverrides: {},
     },
     librarySearch: { query: '' },
     explorer: { modId: null as string | null, path: [] as string[] },
-    checkingIds: [] as string[],
+    
     uploadProgress: null, packProgress: null,
     libraryHydrated: true, libraryScrollY: 0, librarySearchScrollY: 0, lastParseIssues: [],
   };
@@ -47,13 +46,13 @@ const mocks = vi.hoisted(() => {
     setLibraryScrollY: noop, setSearchScrollY: noop, setLibraryQuery: noop,
     selectByIds: noop, openFolder: vi.fn(), setPackSelect: vi.fn(), togglePackSelect: vi.fn(),
     setFolderCheck: vi.fn(), clearFolderCheck: noop, toggleFolderExpand: noop,
-    setFolderExpandMode: noop, setLibrarySort: noop, checkUpdates: vi.fn(async () => undefined),
+    setFolderExpandMode: noop, 
     closeFolder: noop, navigateInto: noop, navigateUp: noop,
     exportLibrary: noop, clearLocalLibrary: noop, clearPackSelection: noop,
-    checkOneUpdate: vi.fn(async () => undefined), copyOutdatedIds: vi.fn(async () => undefined),
-    toggleUpdateSelect: noop, setUpdateSelect: noop,
-    appendNameSuffixToAll: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
-    appendNameSuffixToSelected: vi.fn(async () => ({ total: 0, updated: 0, skipped: 0, failed: 0 })),
+    
+    
+    
+    
     removeLocalMod: noop, uploadFolderZip: vi.fn(async () => undefined),
     uploadSingleZips: vi.fn(async () => undefined), addFolderIntoNode: noop,
     renameNode: noop, deleteNode: noop, pickFilesIntoNode: vi.fn(async () => undefined),
@@ -62,7 +61,7 @@ const mocks = vi.hoisted(() => {
     setIdsInput: noop, resolveMods: vi.fn(async () => undefined),
     toggleChinese: noop, selectFile: noop, download: vi.fn(async () => undefined),
     redownload: vi.fn(async () => undefined), toggleModSelect: noop, setModSelect: noop,
-    copySelectedModLinks: vi.fn(async () => undefined), goOutdatedToDownload: vi.fn(async () => undefined),
+    copySelectedModLinks: vi.fn(async () => undefined), 
     setTheme: noop, setFontMode: noop, setTab: noop, clearHistory: noop,
     packSelected: vi.fn(async () => undefined), setProgress: noop,
     hydrateLibrary: vi.fn(async () => undefined), clearParseIssues: noop,
@@ -98,7 +97,7 @@ function makeMod(id: string, name: string, overrides: Partial<LocalMod> = {}): L
     id, name, author: 'Tester', version: '1.0.0', description: '',
     manifest: null, updateKeys: [], nexusModIds: [], fileTree: [], fileCount: 1, totalSize: 1024,
     rootFolder: name, groupPath: 'Mods/功能', source: 'folder-zip', uniqueId: '',
-    updateStatus: 'latest', updateInfo: null, checkError: '', lastCheckedAt: null,
+    
     addedAt: '2024-01-01T00:00:00Z', ...overrides,
   };
 }
@@ -136,111 +135,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.state.localMods = [];
   mocks.state.selectedPackIds = [];
-  mocks.state.selectedUpdateIds = [];
-  mocks.state.librarySort = 'name';
   mocks.state.folderTreeUi = {
     checkedFolderKeys: [], expandMode: 'default', expandedOverrides: {},
   };
   mocks.state.explorer = { modId: null, path: [] };
-  mocks.state.checkingIds = [];
 });
 
 afterEach(async () => { await cleanup(); });
-
-describe('v33/R1 · 打包选中反映到文件夹树且置顶', () => {
-  const mods = () => [makeMod('a', 'Alpha'), makeMod('b', 'Bravo')];
-
-  it('按 ID 勾选后所在文件夹 indeterminate，全选 checked，取消后 unchecked', async () => {
-    mocks.state.localMods = mods();
-    const node = buildFolderTree(mocks.state.localMods).roots[0];
-
-    mocks.state.selectedPackIds = ['a'];
-    await renderLibrary();
-    let box = byLabel(`勾选文件夹 ${node.name}`) as HTMLInputElement;
-    expect(box.dataset.checkState).toBe('indeterminate');
-    expect(box.indeterminate).toBe(true);
-
-    await cleanup();
-    mocks.state.selectedPackIds = ['a', 'b'];
-    await renderLibrary();
-    box = byLabel(`勾选文件夹 ${node.name}`) as HTMLInputElement;
-    expect(box.dataset.checkState).toBe('checked');
-    expect(box.checked).toBe(true);
-
-    await cleanup();
-    mocks.state.selectedPackIds = [];
-    await renderLibrary();
-    box = byLabel(`勾选文件夹 ${node.name}`) as HTMLInputElement;
-    expect(box.dataset.checkState).toBe('unchecked');
-    expect(box.indeterminate).toBe(false);
-  });
-
-  it('已选中模组在文件夹内置顶，组内仍按当前排序键稳定排序', async () => {
-    mocks.state.localMods = [
-      makeMod('a', 'Alpha', { rootFolder: 'SameRoot' }),
-      makeMod('b', 'Bravo', { rootFolder: 'SameRoot' }),
-      makeMod('c', 'Charlie', { rootFolder: 'SameRoot' }),
-    ];
-    mocks.state.selectedPackIds = ['c', 'b'];
-    mocks.state.folderTreeUi = {
-      checkedFolderKeys: [], expandMode: 'all', expandedOverrides: {},
-    };
-    await renderLibrary();
-    const names = Array.from(document.querySelectorAll('article[aria-label^="本地模组 "]'))
-      .map((item) => item.getAttribute('aria-label'));
-    expect(names).toEqual([
-      '本地模组 Bravo', '本地模组 Charlie', '本地模组 Alpha',
-    ]);
-
-    await cleanup();
-    mocks.state.librarySort = 'status';
-    mocks.state.localMods = [
-      makeMod('a', 'Alpha', { rootFolder: 'SameRoot', updateStatus: 'latest' }),
-      makeMod('b', 'Bravo', { rootFolder: 'SameRoot', updateStatus: 'outdated' }),
-      makeMod('c', 'Charlie', { rootFolder: 'SameRoot', updateStatus: 'latest' }),
-    ];
-    await renderLibrary();
-    const byStatus = Array.from(document.querySelectorAll('article[aria-label^="本地模组 "]'))
-      .map((item) => item.getAttribute('aria-label'));
-    expect(byStatus).toEqual([
-      '本地模组 Bravo', '本地模组 Charlie', '本地模组 Alpha',
-    ]);
-  });
-
-  it('sortSelectedModsFirst 为稳定分区，不修改原数组', () => {
-    const input = [
-      makeMod('a', 'A'), makeMod('b', 'B'), makeMod('c', 'C'), makeMod('d', 'D'),
-    ];
-    const result = sortSelectedModsFirst(input, new Set(['b', 'd']));
-    expect(result.map((mod) => mod.id)).toEqual(['b', 'd', 'a', 'c']);
-    expect(input.map((mod) => mod.id)).toEqual(['a', 'b', 'c', 'd']);
-  });
-
-  it('检测范围仍只来自 checkedFolderKeys；文件夹勾选框点击语义不变', async () => {
-    mocks.state.localMods = mods();
-    const node = buildFolderTree(mocks.state.localMods).roots[0];
-    mocks.state.folderTreeUi = {
-      checkedFolderKeys: [node.key], expandMode: 'all', expandedOverrides: {},
-    };
-    mocks.state.selectedPackIds = ['a', 'b'];
-    await renderLibrary();
-
-    const detect = Array.from(document.querySelectorAll('button'))
-      .find((button) => (button.textContent ?? '').includes('检测所选'));
-    expect(detect).toBeTruthy();
-    await click(detect!);
-    expect(mocks.actions.checkUpdates).toHaveBeenCalledWith(false, ['a', 'b']);
-
-    const box = byLabel(`勾选文件夹 ${node.name}`) as HTMLInputElement;
-    expect(box.dataset.checkState).toBe('checked');
-    await click(box);
-    expect(mocks.actions.setFolderCheck).toHaveBeenCalledWith(
-      collectDescendantKeys(node), false,
-    );
-    expect(mocks.state.selectedUpdateIds).toEqual([]);
-  });
-});
-
 describe('v33/R2 · iOS 字号方案改为「仅聚焦放大」', () => {
   it('永久 inline 16px 的 JS 兜底已彻底下线，入口不再调用/写 inline 字号', () => {
     const main = readFileSync(join(process.cwd(), 'src/main.tsx'), 'utf-8');
