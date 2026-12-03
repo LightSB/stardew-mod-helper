@@ -1,9 +1,11 @@
 /** 【v4 R49 / v62根治】IndexedDB 薄封装：mods / meta 两个 store，原生 API，零新增依赖。 */
-import { APP_CONFIG } from '../config';
+import { APP_CONFIG, FS_ROOT_ID } from '../config';
 import type {
+  LibraryHealthReport,
   LocalMod,
   TreeConvergenceMeta,
   TreeConvergenceSnapshot,
+  UnifiedTreeHealMeta,
   UnifiedTreeMeta,
 } from '../types/workspace';
 import { normalizeLocalMod } from '../utils/normalizeLocalMod';
@@ -13,6 +15,12 @@ import {
   runUnifiedTreeRollback,
   type MigrationDb,
 } from '../utils/unifiedTreeMigration';
+import {
+  inspectLibraryFromDb,
+  rollbackUnifiedTreeHeal as rollbackHealCore,
+  runUnifiedTreeSelfHeal,
+  type SelfHealDb,
+} from '../utils/unifiedTreeSelfHeal';
 
 const STORE_MODS = 'mods';
 const STORE_META = 'meta';
@@ -301,6 +309,51 @@ function migrationDb(): MigrationDb {
   };
 }
 
+/** 【v67/T01】自愈端口：与迁移端口同源的原生能力，Blob 结构化克隆不 JSON 化。 */
+function selfHealDb(): SelfHealDb {
+  return {
+    rawGetAllMods,
+    readMeta: <T>(key: string) => loadMeta<T>(key),
+    writeMeta: (key: string, value: unknown) => saveMeta(key, value),
+    writeMods: (mods: LocalMod[]) => saveMods(mods),
+  };
+}
+
+/**
+ * 【v67/T03】从 DB 现读唯一 FsRoot（不经 state、不经 normalize），
+ * 供导入合并使用，消除 state 未水合时用固定 id 覆写老 FsRoot 的风险。
+ */
+export async function getFsRootMod(): Promise<LocalMod | null> {
+  const mods = await rawGetAllMods();
+  return mods.find(
+    (mod) => mod && (mod.role === 'fs-root' || mod.id === FS_ROOT_ID),
+  ) ?? null;
+}
+
+/** 【v67/T01】独立读取自愈 meta（坏态横幅/回退可用性判定用）。 */
+export function loadUnifiedTreeHealMeta(): Promise<UnifiedTreeHealMeta | undefined> {
+  return loadMeta<UnifiedTreeHealMeta>(APP_CONFIG.db.unifiedTreeHealMetaKey);
+}
+
+/**
+ * 【v67/T02】启动健康守卫：必须先于 ensureUnifiedTree()。
+ * 健康库只读诊断、零写入，仍走原 done 早退；仅 needsHeal 命中时突破幂等执行自愈。
+ */
+export async function ensureUnifiedTreeHealth(): Promise<LibraryHealthReport | null> {
+  const db = selfHealDb();
+  const report = await inspectLibraryFromDb(db);
+  if (!report.needsHeal) {
+    return report;
+  }
+  await runUnifiedTreeSelfHeal(db, report);
+  return inspectLibraryFromDb(db);
+}
+
+/** 【v67/T02】独立回退：只 put healSnapshot 中的 id，清 heal meta，原 done 标记不动。 */
+export function rollbackUnifiedTreeHeal(): Promise<number> {
+  return rollbackHealCore(selfHealDb());
+}
+
 /** 【v64/T03】schema7 一次性统一树迁移入口；幂等、写前快照、失败保留、可回退。 */
 export function ensureUnifiedTree(): Promise<UnifiedTreeMeta | null> {
   return runUnifiedTreeMigration(migrationDb());
@@ -334,6 +387,10 @@ export function loadAllMods(options: { unified?: boolean } = {}): Promise<LocalM
   return ensureTreeConvergence()
     .catch(() => null)
     // 【v64/T03】应用启动水合显式请求统一树；裸 dbService 读取保持原契约（旧数据/测试零迁移）。
+    // 【v67/T02】健康守卫先于迁移幂等：空壳 FsRoot + 空树索引的库在此被自愈，
+    // 健康库只做只读诊断、零写入，随后仍走 ensureUnifiedTree 的 done 早退。
+    .then(() => (options.unified === true ? ensureUnifiedTreeHealth() : null))
+    .catch(() => null)
     .then(() => (options.unified === true ? ensureUnifiedTree() : null))
     .catch(() => null)
     .then(() => openDB())

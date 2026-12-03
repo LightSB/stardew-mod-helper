@@ -1,5 +1,5 @@
 classDiagram
-    %% ===== 目标模型：单一真实树实体 + 逐 manifest 索引记录 =====
+    %% ===== 空库悖论根治：健康守卫 + 自愈重建 + 导入不变量 =====
     class FSTreeNode {
         +string nodeId
         +string name
@@ -12,112 +12,145 @@ classDiagram
 
     class LocalMod {
         +string id
-        +string name
         +"fs-root|mod" role
         +FSTreeNode[] fileTree
         +string treeRootId
         +string manifestNodeId
-        +string importKey
-        +Manifest manifest
-        +number[] nexusModIds
-        +UpdateStatus updateStatus
-        +string groupPath
         +string sourcePath
-        +boolean isPlainFolder
         +number fileCount
         +number totalSize
+        +Manifest manifest
     }
 
     class FsRootRecord {
         <<LocalMod role=fs-root>>
         +固定 id = FS_ROOT_ID
         +fileTree = 唯一真实树
-        +manifest = null
-        +不参与检测_勾选_卡片
+        +空数组即本次坏库形态
     }
 
     class ModIndexRecord {
         <<LocalMod role=mod>>
         +fileTree 恒为空
-        +treeRootId 指向模组根
-        +manifestNodeId 指向 manifest
-        +保留全部检测与展示元数据
-    }
-
-    class NodeRef {
-        +string modId
-        +string nodeId
-    }
-
-    class VirtualNode {
-        +NodeRef ref
-        +string name
-        +boolean isMountPoint
-        +FSTreeNode source
+        +treeRootId 指向真实节点
+        +保留检测勾选元数据
     }
 
     class UnifiedTreeMeta {
         +number schemaVersion
         +"done|failed" status
-        +string startedAt
-        +number scanned
-        +number merged
-        +number failed
         +string[] failedIds
+        +note: done 不等于健康
     }
 
     class UnifiedTreeSnapshot {
-        +string takenAt
         +number schemaVersion
         +LocalMod[] mods
+        +note: P1 种子_含 Blob
+    }
+
+    class TreeConvergenceSnapshot {
+        +number schemaVersion
+        +LocalMod[] mods
+        +note: P2 种子_schema6
+    }
+
+    class UnifiedTreeHealMeta {
+        +number schemaVersion
+        +"done|failed" status
+        +TreeSourceKind source
+        +number mergedFiles
+        +number relinked
+        +string[] unresolvedIds
+        +string finishedAt
+    }
+
+    class UnifiedTreeHealSnapshot {
+        +LocalMod[] mods
+        +note: 自愈写前安全快照_只写一次
+    }
+
+    class TreeSourceKind {
+        <<enumeration>>
+        UNIFIED_SNAPSHOT
+        CONVERGENCE_SNAPSHOT
+        CURRENT_RECORDS
+        METADATA_ONLY
+    }
+
+    class LibraryHealthReport {
+        +boolean needsHeal
+        +boolean needsRelink
+        +TreeSourceKind[] availableSources
+        +number dataRecordCount
+        +boolean fsRootExists
+        +number fsRootTreeSize
+    }
+
+    class UnifiedTreeSelfHeal {
+        +inspectLibrary(db) Promise~LibraryHealthReport~
+        +runUnifiedTreeSelfHeal(db, report) Promise~UnifiedTreeHealMeta~
+        +rollbackUnifiedTreeHeal(db) Promise~number~
+        -takeSafetySnapshot(db, mods) Promise~void~
+        -collectSeeds(db, sources) FSTreeNode[][]
+        -relinkIndexes(tree, records) LocalMod[]
+        -assertConservation(inputs, output) void
     }
 
     class UnifiedTreeMigration {
-        +ensureUnifiedTree() Promise~UnifiedTreeMeta~
-        +rollbackUnifiedTree() Promise~number~
+        +runUnifiedTreeMigration(db) Promise~UnifiedTreeMeta~
+        +buildFsRoot(tree, key, base) LocalMod
         +mergeByPath(root, trees) MergeReport
-        +restorePrefixForStripped(mod) FSTreeNode[]
+        +buildIndexRecord(raw, tree, key) LocalMod
+        +collectBlobRefs(trees) Set~object~
+        +assertNonEmptyTreeOrEmptyLibrary() void
+    }
+
+    class dbService {
+        +loadAllMods(options) Promise~LocalMod[]~
+        +rawGetAllMods() Promise~LocalMod[]~
+        +getFsRootMod() Promise~LocalMod~
+        +saveMods(mods) Promise~void~
+        +loadMeta(key) Promise~T~
+        +saveMeta(key, value) Promise~void~
     }
 
     class virtualFS {
+        +getFsRoot(mods) LocalMod
         +listVirtualChildren(path, mods) VirtualNode[]
+        +fallbackMountsWhenTreeEmpty(mods) VirtualNode[]
         +pathDisplayNames(path, mods) string[]
-        +isInSubtree(src, dst, mods) boolean
     }
 
     class zipService {
         +parseModsZip(file, mode) ModParseOutcome
-        +packTreeToZip(mods, wysiwyg) Blob
+        +note: indexMods 非空必有 fsRoot
     }
 
-    class dbService {
-        +loadAllMods() LocalMod[]
-        +saveMods(mods) void
-        +rawGetAllMods() LocalMod[]
-    }
-
-    class updateService {
-        +detectAllUpdates(mods) void
-    }
-
-    class librarySearch {
-        +findDeepNodeHits(mods, q) DeepNodeHit[]
-        +searchLibrary(mods, state) LibraryHit[]
+    class FileManagerPage {
+        +children VirtualNode[]
+        +healthBanner LibraryHealthReport
+        +note: 空树有数据不显示空库文案
     }
 
     LocalMod <|-- FsRootRecord
     LocalMod <|-- ModIndexRecord
-    LocalMod "1" *-- "0..*" FSTreeNode : fileTree（仅 FsRoot 非空）
-    FsRootRecord "1" <-- "0..*" ModIndexRecord : treeRootId / manifestNodeId 指向
-    FsRootRecord "1" <-- "0..*" NodeRef : modId 恒为 FS_ROOT_ID
-    VirtualNode "1" *-- "1" NodeRef
-    NodeRef "0..*" --> FSTreeNode : nodeId
-    UnifiedTreeMigration --> UnifiedTreeMeta : 写状态（最后）
-    UnifiedTreeMigration --> UnifiedTreeSnapshot : 写快照（最先）
-    UnifiedTreeMigration --> dbService : 单事务 put / rollback
-    UnifiedTreeMigration --> FsRootRecord : 归并产出
-    virtualFS --> FsRootRecord : 虚拟根直接列顶层节点
-    zipService --> FsRootRecord : 导入产出单一树
-    zipService --> ModIndexRecord : 逐 manifest 索引
-    updateService --> ModIndexRecord : 逐条检测（id 不变）
-    librarySearch --> FsRootRecord : 仅名字匹配
+    FsRootRecord "1" *-- "0..*" FSTreeNode : fileTree
+    ModIndexRecord "0..*" --> FsRootRecord : treeRootId / manifestNodeId
+
+    UnifiedTreeSelfHeal --> LibraryHealthReport : 产出只读诊断
+    UnifiedTreeSelfHeal --> UnifiedTreeHealMeta : 最后写状态
+    UnifiedTreeSelfHeal --> UnifiedTreeHealSnapshot : 写前快照
+    UnifiedTreeSelfHeal --> UnifiedTreeSnapshot : 优先种子 P1
+    UnifiedTreeSelfHeal --> TreeConvergenceSnapshot : 备选种子 P2
+    UnifiedTreeSelfHeal --> UnifiedTreeMigration : 复用归并/重链/守恒
+    UnifiedTreeSelfHeal --> dbService : 结构化克隆 / 单事务 put
+    UnifiedTreeMigration --> UnifiedTreeMeta : done 早退 + 终态断言
+    dbService --> UnifiedTreeSelfHeal : 健康守卫先于 ensureUnifiedTree
+    virtualFS --> FsRootRecord : 空树时改列挂载点兜底
+    virtualFS --> ModIndexRecord : 只读占位视图
+    FileManagerPage --> virtualFS : 列表与面包屑同源
+    zipService --> FsRootRecord : 导入不变量
+    TreeSourceKind <.. UnifiedTreeHealMeta
+    TreeSourceKind <.. LibraryHealthReport
+    LibraryHealthReport <.. FileManagerPage

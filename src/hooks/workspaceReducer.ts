@@ -7,6 +7,7 @@ import type {
   FMNavState,
   FolderExpandMode,
   FolderTreeUiState,
+  LibraryHealthReport,
   LocalMod,
   ProgressInfo,
   SkippedItem,
@@ -58,6 +59,8 @@ export type WorkspaceAction =
   | { type: 'HYDRATE_LIBRARY'; mods: LocalMod[]; meta: LibraryHydrateMeta }
   /** 【v61 修复】读取失败：保留现有数据不清空，仅标记失败态供 UI 提示重试。 */
   | { type: 'SET_LIBRARY_LOAD_FAILED'; failed: boolean }
+  /** 【v67/T04】健康报告：纯会话内存，坏态驱动横幅与破坏性操作护栏。 */
+  | { type: 'SET_LIBRARY_HEALTH'; health: LibraryHealthReport | null }
   | { type: 'SET_UPLOAD_PROGRESS'; progress: ProgressInfo | null }
   | { type: 'SET_PACK_PROGRESS'; progress: ProgressInfo | null }
   /** 【v20/A2】下载页勾选：只动 `mod:` 项，UUID 打包勾选原样保留。 */
@@ -454,6 +457,8 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
         packProgress: null,
         libraryHydrated: true,
         libraryLoadFailed: false,
+        // 【v67/T04】健康态由 hydrate 后单独 dispatch，先清零避免陈旧横幅。
+        libraryHealth: null,
         libraryScrollY: 0,
         librarySearchScrollY: 0,
         // 【v16/R2】水合即重置；失败清单永不来自持久化。
@@ -470,6 +475,10 @@ export function workspaceReducer(state: AppState, action: WorkspaceAction): AppS
     case 'SET_LIBRARY_LOAD_FAILED':
       // 【v61 修复】只切标记，绝不动 localMods：读取失败时用户已存数据一律保留。
       return { ...state, libraryHydrated: true, libraryLoadFailed: action.failed };
+
+    case 'SET_LIBRARY_HEALTH':
+      // 【v67/T04】只切健康标记，绝不动 localMods；横幅与护栏的唯一会话数据源。
+      return { ...state, libraryHealth: action.health };
 
     case 'SET_UPLOAD_PROGRESS':
       return { ...state, uploadProgress: action.progress };

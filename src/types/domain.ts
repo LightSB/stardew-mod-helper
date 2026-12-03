@@ -6,6 +6,7 @@ import type {
   FMClipboard,
   FMNavState,
   FolderTreeUiState,
+  LibraryHealthReport,
   LibrarySearchState,
   LocalMod,
   ProgressInfo,
@@ -219,6 +220,8 @@ export interface AppState {
   libraryHydrated: boolean;
   /** 【v61 修复】本地库读取失败标记：区分「真空库」与「读取失败」，绝不把失败误呈现成空库；可重试。 */
   libraryLoadFailed?: boolean;
+  /** 【v67/T04】启动健康报告；坏态驱动恢复横幅与破坏性操作护栏；仅会话内存，绝不持久化。 */
+  libraryHealth?: LibraryHealthReport | null;
   /** 【v15/R1】本地库浏览位置；会话内存，绝不持久化 */
   libraryScrollY: number;
   /** 【v15/R1-d】搜索页浏览位置；会话内存，绝不持久化 */

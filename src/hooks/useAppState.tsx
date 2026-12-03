@@ -51,6 +51,7 @@ import type {
   FMClipboardItem,
   FMPath,
   FMNavState,
+  LibraryHealthReport,
   FMMoveBatchResult,
   FMOpResult,
   FolderExpandMode,
@@ -77,6 +78,11 @@ import {
   uniqueName,
 } from '../utils/virtualFS';
 import { mergeByPath, syncIndexStats } from '../utils/unifiedTreeMigration';
+import {
+  inspectLibrary,
+  isImportPersistable,
+  type UnifiedTreeHealMeta,
+} from '../utils/unifiedTreeSelfHeal';
 import { formatError } from '../utils/errors';
 import type { DeleteClassification } from '../utils/fmDeleteTargets';
 import { classifyDedupe } from '../utils/modDedupe';
@@ -170,6 +176,8 @@ export interface AppActions {
   exportLibrary(format: ExportFormat): void;
   clearLocalLibrary(): void;
   hydrateLibrary(): Promise<void>;
+  /** 【v67/T02】从独立安全快照回退自愈结果（只 put 快照中的 id，零 delete）。 */
+  rollbackLibraryHeal(): Promise<void>;
   /** 【v16/R2】清空最近一次解析失败清单（面板「关闭」入口）；仅内存，不持久化。 */
   clearParseIssues(): void;
   /** 【v44】清空重复报告（面板「关闭」入口）；仅内存，不持久化。 */
@@ -292,6 +300,39 @@ function pushManifestToasts(
 function withUpdatedStats(mod: LocalMod, fileTree: FSTreeNode[]): LocalMod {
   const stats = fsTree.computeStats(fileTree);
   return { ...mod, fileTree, fileCount: stats.fileCount, totalSize: stats.totalSize };
+}
+
+/**
+ * 【v67/T03】导入前从 DB 现读 FsRoot，不依赖可能尚未水合的 stateRef。
+ * 缺省/失败返回 null，调用方回退到 state；老测试对 dbService 的部分 mock 零影响。
+ */
+async function readDbFsRoot(): Promise<LocalMod | null> {
+  try {
+    const reader = (dbService as unknown as {
+      getFsRootMod?: () => Promise<LocalMod | null>;
+    }).getFsRootMod;
+    if (typeof reader !== 'function') {
+      return null;
+    }
+    return await reader();
+  } catch {
+    return null;
+  }
+}
+
+/** 【v67/T02】读取自愈 meta；dbService 部分 mock 环境下安全降级为 undefined。 */
+async function readHealMeta(): Promise<UnifiedTreeHealMeta | undefined> {
+  try {
+    const reader = (dbService as unknown as {
+      loadUnifiedTreeHealMeta?: () => Promise<UnifiedTreeHealMeta | undefined>;
+    }).loadUnifiedTreeHealMeta;
+    if (typeof reader !== 'function') {
+      return undefined;
+    }
+    return await reader();
+  } catch {
+    return undefined;
+  }
 }
 
 /** 【v50/T04】粘贴解析结果：mount=true 表示 nodeId===null 的整包挂载点，走独立分支。 */
@@ -496,6 +537,14 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   // 异步编排读取「最新一次渲染」的 state，避免长流程中的闭包过期。
   const stateRef = useRef(state);
   stateRef.current = state;
+  /** 【v67/T04】发布健康报告：纯会话内存，绝不持久化、绝不动 localMods。 */
+  const publishHealth = useCallback(
+    (mods: LocalMod[], meta?: Partial<LibraryHealthReport>): void => {
+      const base = inspectLibrary(mods);
+      dispatch({ type: 'SET_LIBRARY_HEALTH', health: { ...base, ...(meta ?? {}) } });
+    },
+    [],
+  );
   /** 【v37/A6】同操作 in-flight 去重：resolve 与检测各一把锁，完成后释放，可正常再次点击。 */
   const resolveInFlightRef = useRef<Promise<void> | null>(null);
   const detectionInFlightRef = useRef<Promise<void> | null>(null);
@@ -923,14 +972,27 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         // 【v64/T02】落库一律 1 FsRoot + N 索引；多次导入并入同一棵全局树。
         let incoming = outcome.mods;
         if (outcome.fsRoot) {
-          const existingRoot = getFsRoot(stateRef.current.localMods);
+          // 【v67/T03】DB 现读优先：state 尚未水合时不用固定 id 覆写老 FsRoot。
+          const dbRoot = await readDbFsRoot();
+          const existingRoot = dbRoot ?? getFsRoot(stateRef.current.localMods);
           const tree = existingRoot
             ? mergeByPath(existingRoot.fileTree, [outcome.fsRoot.fileTree]).tree
             : outcome.fsRoot.fileTree;
           const root = existingRoot ? withUpdatedStats(existingRoot, tree) : outcome.fsRoot;
-          incoming = [root, ...(outcome.indexMods ?? [])];
+          // 【v67/T03】不变量：索引非空 ⇒ FsRoot 树非空；违反则整批索引不落库。
+          if (!isImportPersistable(root, outcome.indexMods)) {
+            outcome.skipped.push({
+              name: file.name,
+              reason: '文件树为空，未落库索引；请重新上传原 zip',
+            });
+            incoming = [];
+          } else {
+            incoming = [root, ...(outcome.indexMods ?? [])];
+          }
         }
-        const countForToast = outcome.fsRoot ? (outcome.indexMods?.length ?? 0) : incoming.length;
+        const countForToast = outcome.fsRoot && incoming.length > 0
+          ? (outcome.indexMods?.length ?? 0)
+          : incoming.length;
         // 【v44】纯追加：同文件夹多版本并存，不再删除旧版本；重复只产出会话日志。
         const dedupeLog = classifyDedupe(stateRef.current.localMods, incoming, file.name);
         pushManifestToasts(countForToast, pushToast);
@@ -938,8 +1000,14 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           // 传副本：reducer 在后续渲染期才消费 action，绝不能让本包清空数组影响入列引用。
           dispatch({ type: 'ADD_LOCAL_MODS', mods: [...incoming] });
           // 【v58/T05】一次 saveMods 单事务落库（替代逐个 fire-and-forget saveMod）；
-          // 失败提示沿用同一句，N 条合并为 1 条。
-          void dbService.saveMods([...incoming]).catch(() => pushToast('本地保存失败，刷新后可能丢失', 'info'));
+          // 【v67/T03】写失败立即标记为待恢复，杜绝内存里孤儿索引被当成健康库。
+          void dbService.saveMods([...incoming]).then(
+            () => publishHealth([...stateRef.current.localMods, ...incoming]),
+            () => {
+              pushToast('本地保存失败，刷新后可能丢失', 'info');
+              publishHealth(stateRef.current.localMods, { needsHeal: true });
+            },
+          );
         }
         dispatch({ type: 'SET_DEDUPE_LOG', entries: dedupeLog });
         const addedMods = incoming.filter(isRealMod).length;
@@ -969,7 +1037,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         pushToast(formatError(error), 'error');
       }
     },
-    [pushToast, state.uploadProgress],
+    [publishHealth, pushToast, state.uploadProgress],
   );
 
   const uploadSingleZips = useCallback(
@@ -1006,6 +1074,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       // 【v38 OOM 修复 + v44 纯追加】逐包落库：每解析完一个包就立即落库 + 释放该包中间数组。
       // workingMods 仅用于跨包重复日志比对（持有引用，不复制 Blob），不再做归并替换。
       const workingMods: LocalMod[] = [...stateRef.current.localMods];
+      // 【v67/T03】导入前从 DB 现读 FsRoot，避免逐包合并只认未水合的 stateRef。
+      let dbRoot: LocalMod | null = await readDbFsRoot();
       let addedCount = 0;
       let addedRealMods = 0;
       let doneBytes = 0;
@@ -1024,22 +1094,44 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             );
             let incoming = outcome.mods;
             if (outcome.fsRoot) {
-              const existingRoot = getFsRoot(workingMods);
+              // 【v67/T03】DB 现读优先；包间用 dbRoot 承接上一包的写入结果。
+              const existingRoot = dbRoot ?? getFsRoot(workingMods);
               const tree = existingRoot
                 ? mergeByPath(existingRoot.fileTree, [outcome.fsRoot.fileTree]).tree
                 : outcome.fsRoot.fileTree;
               const root = existingRoot ? withUpdatedStats(existingRoot, tree) : outcome.fsRoot;
-              incoming = [root, ...(outcome.indexMods ?? [])];
+              // 【v67/T03】不变量：索引非空 ⇒ FsRoot 树非空；违反则整批不落库。
+              if (!isImportPersistable(root, outcome.indexMods)) {
+                skipped.push({
+                  name: file.name,
+                  reason: '文件树为空，未落库索引；请重新上传原 zip',
+                });
+                incoming = [];
+              } else {
+                incoming = [root, ...(outcome.indexMods ?? [])];
+              }
             }
-            const batchCount = outcome.fsRoot ? (outcome.indexMods?.length ?? 0) : incoming.length;
+            const batchCount = outcome.fsRoot && incoming.length > 0
+              ? (outcome.indexMods?.length ?? 0)
+              : incoming.length;
             addedCount += batchCount;
             addedRealMods += incoming.filter(isRealMod).length;
             if (incoming.length > 0) {
               dispatch({ type: 'ADD_LOCAL_MODS', mods: [...incoming] });
               workingMods.push(...incoming);
               // 【v58/T05】每包一次 saveMods 单事务：保持“逐包落库”OOM 语义，
-              // 同包多 mod 不再逐个 saveMod；失败提示合并为 1 条，文案不变。
-              void dbService.saveMods([...incoming]).catch(() => pushToast('本地保存失败，刷新后可能丢失', 'info'));
+              // 【v67/T03】写失败立即标记为待恢复；成功后用真实树更新包间 dbRoot。
+              const mergedRoot = getFsRoot(incoming);
+              if (mergedRoot) {
+                dbRoot = mergedRoot;
+              }
+              void dbService.saveMods([...incoming]).then(
+                () => publishHealth([...workingMods]),
+                () => {
+                  pushToast('本地保存失败，刷新后可能丢失', 'info');
+                  publishHealth([...workingMods], { needsHeal: true });
+                },
+              );
             }
             dedupeLog.push(...classifyDedupe(workingMods.slice(0, workingMods.length - incoming.length), incoming, file.name));
             skipped.push(...outcome.skipped);
@@ -1078,7 +1170,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         pushToast(formatError(error), 'error');
       }
     },
-    [pushToast, state.uploadProgress],
+    [publishHealth, pushToast, state.uploadProgress],
   );
 
   const togglePackSelect = useCallback((localId: string): void => {
@@ -2912,12 +3004,39 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
     // mods 读取成功即视为本次水合成功；meta 失败时勾选退化为 []，不影响模组展示。
     const selectedPackIds = metaResult.ok ? metaResult.ids : undefined;
+    const healMeta = await readHealMeta();
+    const baseReport = inspectLibrary(modsResult.mods);
     dispatch({
       type: 'HYDRATE_LIBRARY',
       mods: modsResult.mods,
       meta: { selectedPackIds: persistableSelection(selectedPackIds) },
     });
-  }, [pushToast]);
+    // 【v67/T04】健康报告独立于 HYDRATE_LIBRARY 之后发布，坏态驱动横幅与护栏。
+    publishHealth(modsResult.mods, {
+      needsReimport: baseReport.needsReimport
+        || (healMeta?.needsReimport === true && !baseReport.treeOk),
+    });
+  }, [publishHealth, pushToast]);
+
+  /**
+   * 【v67/T02】从独立安全快照回退：只 put 快照中的 id，零 delete；
+   * 回退后重新水合，让横幅与列表自然恢复一致。
+   */
+  const rollbackLibraryHeal = useCallback(async (): Promise<void> => {
+    try {
+      const reader = (dbService as unknown as {
+        rollbackUnifiedTreeHeal?: () => Promise<number>;
+      }).rollbackUnifiedTreeHeal;
+      const count = typeof reader === 'function' ? await reader() : 0;
+      pushToast(
+        count > 0 ? `已从安全快照回退 ${count} 条记录，正在重新读取` : '没有可用的安全快照',
+        'info',
+      );
+      await hydrateLibrary();
+    } catch {
+      pushToast('回退失败，请重新上传原 zip', 'error');
+    }
+  }, [hydrateLibrary, pushToast]);
 
   // 启动恢复：只调用一次；失败已在 hydrateLibrary 内部吞掉。
   useEffect(() => {
@@ -3004,6 +3123,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       exportLibrary,
       clearLocalLibrary,
       hydrateLibrary,
+      rollbackLibraryHeal,
       clearParseIssues,
       clearDedupeLog,
       fmNavigate,
@@ -3074,6 +3194,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       exportLibrary,
       clearLocalLibrary,
       hydrateLibrary,
+      rollbackLibraryHeal,
       clearParseIssues,
       clearDedupeLog,
       fmNavigate,

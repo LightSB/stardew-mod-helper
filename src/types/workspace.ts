@@ -234,6 +234,8 @@ export interface UnifiedTreeMeta {
   failedIds: string[];
   /** 归并产出的批次键；失败重试沿用同一键。 */
   importKey?: string;
+  /** 【v67/T02】终态断言失败原因；当前仅 EMPTY_TREE_WITH_DATA。 */
+  reason?: string;
 }
 
 /** 【v64/T01】统一树迁移前的原始记录快照（meta store，键 unifiedTreeSnapshotMetaKey）。 */
@@ -241,6 +243,67 @@ export interface UnifiedTreeSnapshot {
   takenAt: string;
   schemaVersion: number;
   mods: LocalMod[];
+}
+
+/* ===== 【v67】空库悖论根治：健康契约 / 自愈状态 / 独立安全快照 ===== */
+
+/** 自愈种子来源；METADATA_ONLY 表示无任何含字节快照，只能构造诚实骨架。 */
+export type TreeSourceKind =
+  | 'UNIFIED_SNAPSHOT'
+  | 'CONVERGENCE_SNAPSHOT'
+  | 'CURRENT_RECORDS'
+  | 'METADATA_ONLY';
+
+/**
+ * 【v67/T02】自愈状态（meta store，键 unifiedTreeHealMetaKey）。
+ * 与 UnifiedTreeMeta 完全独立：原 unifiedTree done 标记永不改写。
+ */
+export interface UnifiedTreeHealMeta {
+  /** 恒为 APP_CONFIG.db.schemaVersion（7），不 bump。 */
+  schemaVersion: number;
+  status: 'done' | 'failed';
+  source: TreeSourceKind | null;
+  /** 归并后真实文件节点数（P4 骨架为 0）。 */
+  mergedFiles: number;
+  /** 通过 sourcePath/groupPath/rootFolder 重链成功的索引条数。 */
+  relinked: number;
+  /** 定位失败、保持原样未改动的索引 id（不删、不造树）。 */
+  unresolvedIds: string[];
+  finishedAt: string;
+  /** true = P4 元数据骨架，文件内容必须重新上传原 zip；绝不谎报恢复成功。 */
+  needsReimport?: boolean;
+  /** failed / needsReimport 的中文原因，供横幅展示。 */
+  reason?: string;
+}
+
+/** 【v67/T02】自愈写前安全快照（meta store，键 unifiedTreeHealSnapshotMetaKey），只写一次不覆盖。 */
+export interface UnifiedTreeHealSnapshot {
+  takenAt: string;
+  schemaVersion: number;
+  mods: LocalMod[];
+}
+
+/** 【v67/T01】启动健康报告；展示兜底与自愈判定共用同一口径。 */
+export interface LibraryHealthReport {
+  /** 有真实数据（非空树索引 / fileCount / totalSize / manifest / sourcePath）。 */
+  hasRealData: boolean;
+  /** FsRoot 存在且 fileTree 为非空数组。 */
+  treeOk: boolean;
+  /** 仍持有非空 fileTree 的非 fs-root 记录（legacy 种子）。 */
+  legacyTrees: LocalMod[];
+  /** 有真实数据 + 树不可用 + 无 legacy 树可用 —— 本次坏库命中。 */
+  needsHeal: boolean;
+  /** 树健康但存在悬空 treeRootId；只报告、不自动写入健康库。 */
+  needsRelink: boolean;
+  /** 按 P1→P2→P3→P4 排序的可用种子来源。 */
+  availableSources: TreeSourceKind[];
+  dataRecordCount: number;
+  fsRootExists: boolean;
+  fsRootTreeSize: number;
+  /** P4 骨架或自愈 meta 标记为需重新上传。 */
+  needsReimport: boolean;
+  /** 存在可回退的独立安全快照。 */
+  canRollback: boolean;
 }
 
 /**
@@ -462,6 +525,8 @@ export interface VirtualNode {
   isSynthetic?: boolean;
   /** 【v51】从归档根起的完整路径，'/' 分隔；仅归档视图节点携带。 */
   archivePath?: string;
+  /** 【v67/T04】空树但库中有真实记录时的只读占位挂载点；禁止编辑/移动/删除。 */
+  recoveryPlaceholder?: boolean;
   /* ===== 【v52】排序键与项数：渲染派生，全部可选，绝不进 state / 持久化 ===== */
   /** 【v52】归档视图合成目录的直接子项数；compat 视图缺省回退 source.children.length。 */
   childCount?: number;
@@ -556,6 +621,8 @@ export interface WorkspaceState {
   libraryHydrated: boolean;
   /** 【v61 修复】本地库读取失败标记：区分「真空库」与「读取失败」，绝不把失败误呈现成空库；可重试。 */
   libraryLoadFailed?: boolean;
+  /** 【v67/T04】启动健康报告：坏态驱动恢复横幅与破坏性操作护栏；仅会话内存，绝不持久化。 */
+  libraryHealth?: LibraryHealthReport | null;
   /** 【v15/R1】本地库浏览位置；会话内存，绝不持久化 */
   libraryScrollY: number;
   /** 【v15/R1-d】搜索页浏览位置；会话内存，绝不持久化 */

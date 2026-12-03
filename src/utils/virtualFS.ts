@@ -16,9 +16,12 @@ import type {
   NodeRef,
   VirtualNode,
 } from '../types/workspace';
-import { findNode } from './fsTree';
+import { findNode, uniqueName as uniqueNameCore } from './fsTree';
+import { hasRealLibraryData, NEEDS_REIMPORT_NOTE } from './unifiedTreeSelfHeal';
 
 export type { DeepNodeHit } from '../types/workspace';
+/** 【v67/T01】同名规整实现下沉 fsTree，此处保留出口，既有导入零改动。 */
+export const uniqueName = uniqueNameCore;
 /** 深度命中与 librarySearch 共用同一实现，杜绝重复逻辑。 */
 export { findDeepNodeHits } from './librarySearch';
 
@@ -43,6 +46,26 @@ function legacyMounts(mods: LocalMod[]): LocalMod[] {
     (mod) => mod && mod.role !== 'fs-root' && mod.id !== FS_ROOT_ID
       && Array.isArray(mod.fileTree) && mod.fileTree.length > 0,
   );
+}
+
+/**
+ * 【v67/T04】空树但有真实记录时的只读占位视图：与 pathDisplayNames 的挂载点名同源。
+ * 只保证「不谎报空库」，不替代自愈；占位节点带 recoveryPlaceholder 标记，FM 据此禁用破坏性操作。
+ */
+export function fallbackMountsWhenTreeEmpty(mods: LocalMod[]): VirtualNode[] {
+  const safeMods = Array.isArray(mods) ? mods : [];
+  if (!hasRealLibraryData(safeMods)) {
+    return [];
+  }
+  return safeMods
+    .filter((mod) => mod && mod.role !== 'fs-root' && mod.id !== FS_ROOT_ID)
+    .map((mod) => ({ ...toMountNode(mod), recoveryPlaceholder: true }));
+}
+
+/** P4 骨架标记是否出现在 FsRoot 上（needsReimport 的持久化旁证，用于横幅）。 */
+export function hasNeedsReimportMarker(mods: LocalMod[]): boolean {
+  const fsRoot = getFsRoot(mods);
+  return typeof fsRoot?.note === 'string' && fsRoot.note.startsWith(NEEDS_REIMPORT_NOTE);
 }
 
 /**
@@ -158,9 +181,16 @@ export function listVirtualChildren(path: FMPath, mods: LocalMod[]): VirtualNode
       level = Array.isArray(node.children) ? node.children : [];
     }
     const unified = level.map((node) => toVirtualNode(FS_ROOT_ID, node));
-    return segments.length === 0
-      ? [...unified, ...legacyMounts(safeMods).map(toMountNode)]
-      : unified;
+    if (segments.length > 0) {
+      return unified;
+    }
+    const legacy = legacyMounts(safeMods).map(toMountNode);
+    // 【v67/T04】空 FsRoot + 真实索引：绝不返回 []（那会渲染「本地模组库还是空的」），
+    // 改为按索引元数据列只读占位挂载点，让用户看得见数据存在并触发恢复提示。
+    if (unified.length === 0 && legacy.length === 0) {
+      return fallbackMountsWhenTreeEmpty(safeMods);
+    }
+    return [...unified, ...legacy];
   }
 
   if (segments.length === 0) {
@@ -316,29 +346,6 @@ export function isInSubtree(source: NodeRef, target: NodeRef, mods: LocalMod[]):
   return sourceNode.nodeId === target.nodeId || collectDescendantIds(sourceNode).has(target.nodeId);
 }
 
-/**
- * 同名规整：扩展名前加 -2/-3…，绝不静默覆盖。
- */
-export function uniqueName(siblings: FSTreeNode[], desired: string): string {
-  const taken = new Set(
-    (Array.isArray(siblings) ? siblings : [])
-      .filter((node) => typeof node?.name === 'string')
-      .map((node) => node.name),
-  );
-  const name = typeof desired === 'string' ? desired : '未命名';
-  if (!taken.has(name)) {
-    return name;
-  }
-  const dotAt = name.lastIndexOf('.');
-  const base = dotAt > 0 ? name.slice(0, dotAt) : name;
-  const extension = dotAt > 0 ? name.slice(dotAt) : '';
-  let index = 2;
-  while (taken.has(`${base}-${index}${extension}`)) {
-    index += 1;
-  }
-  return `${base}-${index}${extension}`;
-}
-
 /** 面包屑展示名：FsRoot 模式逐级真实节点名（最左「全部文件」由 UI 占位）；旧库含挂载点名。 */
 export function pathDisplayNames(path: FMPath, mods: LocalMod[]): string[] {
   const segments = Array.isArray(path) ? path : [];
@@ -349,6 +356,13 @@ export function pathDisplayNames(path: FMPath, mods: LocalMod[]): string[] {
     let level: FSTreeNode[] = Array.isArray(fsRoot.fileTree) ? fsRoot.fileTree : [];
     for (const segment of segments) {
       if (!segment || segment.nodeId === null) {
+        // 【v67/T04】占位挂载点段与 fallbackMountsWhenTreeEmpty 同源取名，面包屑不空。
+        if (segment && typeof segment.modId === 'string' && segment.modId !== FS_ROOT_ID) {
+          const placeholder = safeMods.find((mod) => mod?.id === segment.modId);
+          if (placeholder) {
+            names.push(mountPointName(placeholder));
+          }
+        }
         continue;
       }
       const node = findNode(level, segment.nodeId);

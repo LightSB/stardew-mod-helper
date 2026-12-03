@@ -532,3 +532,28 @@ export async function textPreview(
     truncated: text.length > limit,
   };
 }
+
+/**
+ * 【v67/T01】同名规整：扩展名前加 -2/-3…，绝不静默覆盖。
+ * 从 virtualFS 下沉到此处，供迁移与自愈层共用；virtualFS 继续 re-export，
+ * 避免 `virtualFS → selfHeal → migration → virtualFS` 的模块环。
+ */
+export function uniqueName(siblings: FSTreeNode[], desired: string): string {
+  const taken = new Set(
+    (Array.isArray(siblings) ? siblings : [])
+      .filter((node) => typeof node?.name === 'string')
+      .map((node) => node.name),
+  );
+  const name = typeof desired === 'string' ? desired : '未命名';
+  if (!taken.has(name)) {
+    return name;
+  }
+  const dotAt = name.lastIndexOf('.');
+  const base = dotAt > 0 ? name.slice(0, dotAt) : name;
+  const extension = dotAt > 0 ? name.slice(dotAt) : '';
+  let index = 2;
+  while (taken.has(`${base}-${index}${extension}`)) {
+    index += 1;
+  }
+  return `${base}-${index}${extension}`;
+}

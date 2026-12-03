@@ -16,7 +16,7 @@ import type {
   UnifiedTreeMeta,
   UnifiedTreeSnapshot,
 } from '../types/workspace';
-import { computeStats, findNode, makeNodeId } from './fsTree';
+import { computeStats, findNode, makeNodeId, uniqueName } from './fsTree';
 import { normalizeLocalMod } from './normalizeLocalMod';
 import {
   convergeSourcePath,
@@ -24,7 +24,6 @@ import {
   hasRedundantMatChain,
   splitSourceSegments,
 } from './sourcePathMaterialize';
-import { uniqueName } from './virtualFS';
 
 /** DB 端口：由 dbService 提供具体实现，本模块只依赖这四个能力。 */
 export interface MigrationDb {
@@ -421,6 +420,35 @@ export async function runUnifiedTreeMigration(db: MigrationDb): Promise<UnifiedT
         .filter((mod) => mod && mod.id !== FS_ROOT_ID && mod.role !== 'fs-root')
         .map((mod) => mod.id),
       importKey,
+    };
+    await db.writeMeta(APP_CONFIG.db.unifiedTreeMetaKey, meta);
+    return meta;
+  }
+
+  // 【v67/T02】终态断言（源头根治）：有真实数据却将要产出空树时，绝不写空 FsRoot，
+  // 也绝不写 done —— 否则会再次制造「空壳 + 索引 + done」的永久卡死状态。
+  const dataRecords = raws.filter(
+    (mod) => mod && mod.id !== FS_ROOT_ID && mod.role !== 'fs-root',
+  );
+  const hasRealData = dataRecords.some((mod) => (
+    (Array.isArray(mod.fileTree) && mod.fileTree.length > 0)
+    || (typeof mod.fileCount === 'number' && mod.fileCount > 0)
+    || (typeof mod.totalSize === 'number' && mod.totalSize > 0)
+    || !!mod.manifest
+    || (typeof mod.sourcePath === 'string' && mod.sourcePath.length > 0)
+  ));
+  if (hasRealData && tree.length === 0) {
+    const meta: UnifiedTreeMeta = {
+      schemaVersion,
+      status: 'failed',
+      startedAt,
+      finishedAt: new Date().toISOString(),
+      scanned,
+      merged: 0,
+      failed: dataRecords.length,
+      failedIds: dataRecords.map((mod) => mod.id),
+      importKey,
+      reason: 'EMPTY_TREE_WITH_DATA',
     };
     await db.writeMeta(APP_CONFIG.db.unifiedTreeMetaKey, meta);
     return meta;

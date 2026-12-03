@@ -40,6 +40,7 @@ import {
   makeImportKey,
   mergeByPath,
 } from '../utils/unifiedTreeMigration';
+import { isImportPersistable } from '../utils/unifiedTreeSelfHeal';
 import { extractNexusModIds } from './updateService';
 
 // v18：判定源下沉到 utils/manifestJsonc 后保持旧导入路径兼容。
@@ -590,6 +591,16 @@ export async function parseModsZip(
       name: file.name,
       reason: error instanceof ZipBudgetError ? ZIP_BUDGET_REASON : '无法解压：文件可能已加密或损坏',
     });
+  }
+  // 【v67/T03】落库不变量：indexMods 非空 ⇒ FsRoot 存在且 fileTree 非空。
+  // 违反时整批索引不产出（记 skipped），绝不制造「空壳 FsRoot + 孤儿索引」。
+  if (!isImportPersistable(outcome.fsRoot, outcome.indexMods)) {
+    outcome.skipped.push({
+      name: zipName,
+      reason: '文件树为空，未生成索引记录；请重新上传原 zip',
+    });
+    outcome.fsRoot = null;
+    outcome.indexMods = [];
   }
   // 【v62根治/T03】导入产出不再二次实体化：建树时已是完整 zip 路径的单一真实树。
   return outcome;

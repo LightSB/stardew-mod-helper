@@ -100,6 +100,13 @@ export const APP_CONFIG = {
     convergenceSnapshotMetaKey: 'treeConvergenceSnapshot',
     unifiedTreeMetaKey: 'unifiedTree',
     unifiedTreeSnapshotMetaKey: 'unifiedTreeSnapshot',
+    /**
+     * 【v67】自愈独立元键：schema 保持 7、IDB version 保持 1，绝不 bump。
+     * unifiedTreeHeal* 与 unifiedTree/unifiedTreeSnapshot/treeConvergence* 完全隔离；
+     * 原迁移 done 标记不动，坏库靠健康守卫突破幂等后写这两个新键。
+     */
+    unifiedTreeHealMetaKey: 'unifiedTreeHeal',
+    unifiedTreeHealSnapshotMetaKey: 'unifiedTreeHealSnapshot',
     fsRootId: FS_ROOT_ID,
   },
   /** 不变 */

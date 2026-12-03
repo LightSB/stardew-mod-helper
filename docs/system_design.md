@@ -1,54 +1,135 @@
-# 模型级重构设计：单一真实树 + 逐模组索引（v64 / 面向 commit 1e1ac38 v63）
+# 空库悖论（161 条记录却显示空库）只读诊断 + 根治设计
 
-> 架构师：高见远（Gao）　|　性质：**只读设计，不改任何源码**　|　输入：用户当面拍板的铁律 + v60/v61/v62/v63 源码与 git 证据
-> 一句话结论：**当前模型把「一个 manifest 一个 LocalMod」当成组织单位，分类层只活在每棵模组树内部、展示层又用末级模组名再套一层挂载点，所以同一个分类必然被复制 N 份且模组名重复；只有让「一整棵真实树」成为唯一数据持有者、把 manifest 降级为指向这棵树的索引记录，才能一次根治。**
+> 架构师：高见远（Gao）　|　性质：**只读设计，不改任何源码**（实现由工程师完成）
+> 证据基线：`73bf414`(v64 引入 FsRoot/迁移) → `e2c623f`(v65 打包修复) → `f57fb34`(v66 重命名)
+> 一句话结论：**坏的不是一个“记录数”，而是唯一持有真实树的 FsRoot 节点数组为空。根层展示只读 FsRoot.fileTree，统计读 mods.length，二者同源不同口径；迁移的 `done` 幂等 + “空树索引直接 continue” + “空→空守恒通过”三件事叠加，把“空 FsRoot + 161 条索引”写成了永久正确状态。**
 
 ---
 
-## 1. 根因定论（一句话 + 证据）
+## 1. Implementation Approach（含根因定论、自愈策略、根治方案）
 
-**一句话**：当前模型中「树」挂在每个 manifest 切片上，而「挂载点名」取自 manifest 所在末级文件夹，二者叠加必然产生 `CheckCompatibility → 前置 → CheckCompatibility → 文件`；strip 与不 strip 只是把病换成「丢分类层」或「重复分类层」，都不可能得到唯一一棵完整原样树。
+### 1.1 根因定论（证据链）
 
-读码/git 证据（均已核实）：
-
-| 证据 | 位置 | 事实 |
+| # | 事实 | 证据位置 |
 |---|---|---|
-| 按 manifest 切 N 份 | `src/services/zipService.ts:143-174` `findAllManifestLocations` | 每个 `manifest.json` 生成一个 `location`，`rootFolder`=末级文件夹名 |
-| 每切片建一个模组 | `zipService.ts:184-208` `splitTreeByManifests`、`:215-291` `buildModFromLocation` | v63 起 `items` 保留 zip **完整相对路径**，`fileTree = buildTreeFromPaths(items)` → 每个 LocalMod 的树顶层都是 `前置/`；同时 `rootFolder = CheckCompatibility` |
-| 展示层再套一层 | `src/utils/virtualFS.ts:54-68` `mountPointName`、`:110-137` `listVirtualChildren([])` | 挂载点名取 `rootFolder`；虚拟根把每个 LocalMod 当独立挂载点 → `CheckCompatibility`(挂载) → `前置`(树顶) → `CheckCompatibility`(真实目录) |
-| v60 的另一种错 | git `3fd50de4` `splitTreeByManifests` | 有 `prefix` strip，`fileTree` 顶层是文件 → 分类层 `前置/` **完全丢失** |
-| v61 投影已证伪 | git `e73fe0c` 删除 `archiveTree.ts`/`archiveOpScope.ts` | 合成目录与真实树脱节导致「移动后目标不显示」，用户明确反对投影视图 |
+| 1 | 根层 `children = listVirtualChildren(path=[], mods)`；`children.length===0` 渲染「本地模组库还是空的」；统计 `共 {mods.length} 个模组与文件夹`、大小 `mods.reduce(totalSize)` 独立计算 | `src/components/workspace/FileManagerPage.tsx:307, :1249-1256, :1273, :446-448` |
+| 2 | `listVirtualChildren` 对 `path=[]`：`isLegacyMountPath()` 因 `path.length===0` 必为 false；只要 `getFsRoot(mods)` 非空就进入 FsRoot 分支，`level = fsRoot.fileTree`，`unified = level.map(...)` | `src/utils/virtualFS.ts:52-57, :144-164` |
+| 3 | FsRoot 分支在根层额外拼接 `legacyMounts(mods)`，而该函数**只收 `fileTree.length>0` 的非 fs-root 记录**；v64 后正常索引记录 `fileTree=[]`，故此项必为空 | `src/utils/virtualFS.ts:41-46, :161-163` |
+| 4 | **判别性推论**：若 FsRoot 完全缺失，走 `:166-168` 的 `safeMods.map(toMountNode)`，161 条记录会显示成 161 个挂载点，**不可能出现截图中的空态**。因此坏库的确切形态是 **FsRoot 存在、但其 `fileTree` 为空/非数组**，且其余记录全是空树索引。（161 = 1 个空 FsRoot + 160 条索引，与截图数字吻合） | `src/utils/virtualFS.ts:31-34, :144-168` |
+| 5 | 迁移幂等：`existing.status==='done' && schemaVersion===7` 时**第一行就 return**，启动每日调用也不再检查数据健康 | `src/utils/unifiedTreeMigration.ts:327-333`；`src/services/dbService.ts:333-339, :304-307` |
+| 6 | 即使强制重跑也不修复：`role==='mod' && fileTree.length===0` 的记录直接 `continue`，不参与 tree 归并；若 FsRoot 树为空且无 legacy 树，则 `tree=[]` | `src/utils/unifiedTreeMigration.ts:372-384, :358-364` |
+| 7 | 守恒校验用 `raws.map(m => m.fileTree)`：空索引贡献空集合 → `空⊆空` 判定通过，**不会拦截错误**；随后 `buildFsRoot([])` 落库并把 meta 再次写成 `done` | `src/utils/unifiedTreeMigration.ts:409-444` |
+| 8 | 该缺陷是 v64 首次引入时的设计漏洞：`git log -- src/utils/unifiedTreeMigration.ts` 只有 `73bf414` 一次提交，后续 v65/v66 均未触碰迁移与 `listVirtualChildren` | git 证据（v65 stat 仅 PackPanel/useAppState/zipService/packSelection；v66 stat 仅 FMTaskBar/FileManagerPage） |
 
-**结论**：矛盾不在展示层，在「LocalMod 同时承担 *树容器* 与 *检测/勾选单元*」这一双重身份。必须拆开。
+**为什么永久卡死**：`done` 标记表达的是“我跑过一次”，而不是“库是健康的”。启动链路 `loadAllMods({unified:true}) → ensureUnifiedTree()` 每次都命中幂等早退；即使手工清掉标记，重跑也会再次产出空 FsRoot 并重新写下 `done`。这是一个自我确认的闭环，用户侧表现为“解压完不显示，却有记录，刷新仍在”。
+
+**能触发该状态的数据形态（穷举）**
+
+| 形态 | 是否能产生截图的空态 | 说明 |
+|---|---|---|
+| A. FsRoot 存在但 `fileTree=[]`，其余均为空树索引，meta done | ✅ **本次实况** | 迁移在 `tree=[]` 时产出（证据 5-7）；或 FsRoot 树被不经级联的操作清空后索引残留 |
+| B. FsRoot 完全缺失 + 全部空树索引 + meta done | ❌（会显示 161 个挂载点） | 但下钻任一挂载点为空，且迁移不会重建 → 仍属坏库，需纳入自愈判定 |
+| C. FsRoot 缺失 + 部分记录仍有非空 fileTree | ❌ | 旧库兼容视图可见；迁移会正常重建（前提 meta 非 done） |
+| D. FsRoot 有树，但索引 `treeRootId` 悬空 | ❌（分类层可见，卡片/打包失效） | 轻量“重链接”即可，无需全量重建 |
+| E. 导入无有效条目（`fsTree.length===0`） | ❌ | `zipService.ts:401-403, :545-547` 只在非空时产 FsRoot；此时 `incoming=outcome.mods`（完整树），后续可被迁移重建 |
+| F. 导入时 `stateRef.current.localMods` 尚未水合 FsRoot | ❌（但会丢旧树） | `useAppState.tsx:920-943, :1015-1040` 用固定 id 的 `outcome.fsRoot` 覆写旧 FsRoot，老索引悬空。属相邻风险，必须一并根治 |
+
+**v62/v66 已独立核实**：v62 修的是“读取失败误报空库”（`dbService.ts:333-339`、`useAppState.tsx:2888-2921`），本次截图无失败提示条、161 条确已水合；v66 仅新增重命名，未触及展示/迁移链路。
+
+### 1.2 自愈重建策略（最关键）
+
+**设计原则：不 bump schemaVersion（保持 7）、不 clear、不 delete、不覆盖未列入的记录；先只读诊断，再按快照优先级重建，最后单事务写入 + 独立 meta 记录。**
+
+#### (a) 启动健康判定（纯函数，在任何展示之前）
+
+```
+dataRecords = mods.filter(m => m && m.id !== FS_ROOT_ID && m.role !== 'fs-root')
+hasRealData = dataRecords.some(m =>
+    m.fileTree?.length > 0 || m.fileCount > 0 || m.totalSize > 0 || !!m.manifest || !!m.sourcePath)
+fsRoot      = getFsRoot(mods)
+treeOk      = !!fsRoot && Array.isArray(fsRoot.fileTree) && fsRoot.fileTree.length > 0
+legacyTrees = dataRecords.filter(m => m.fileTree?.length > 0)
+
+NEEDS_HEAL   = hasRealData && !treeOk && legacyTrees.length === 0   // 本次坏库命中
+NEEDS_RELINK = hasRealData && treeOk && dataRecords.some(m =>
+    m.treeRootId && !findNode(fsRoot.fileTree, m.treeRootId))       // 廉价的悬空修复
+```
+
+命中 `NEEDS_HEAL` 时**必须突破 meta done 幂等**：在 `loadAllMods({unified:true})` 中，把健康守卫放在 `ensureUnifiedTree()` **之前**（健康库仍走原幂等路径，零额外写入）。不修改 `done` 语义，而是新增独立出口 `runUnifiedTreeSelfHeal()`。
+
+#### (b) 重建源优先级与可用性核实
+
+| 优先级 | 数据源 | 可用性判断 | 说明 |
+|---|---|---|---|
+| P0 | 当前 `FsRoot.fileTree` | 非空即健康，不重建 | — |
+| P1 | **`unifiedTreeSnapshot`**（schema7） | meta 存在、`schemaVersion===7`、`mods` 为数组、且其中**任一记录 fileTree 非空** | v64 首次迁移的写前快照（`unifiedTreeMigration.ts:349-356`）。同版本绝不覆盖；只有 `clearAll(true)` 才删除。本次用户有 161 条数据 → 未被清空 → **大概率仍在且含原始树 + Blob** |
+| P2 | **`treeConvergenceSnapshot`**（schema6） | 同上，schema===6 | v62 收敛写前快照（`dbService.ts:226-234`），同样永不覆盖；若库早于 v62，是第二道保险。需经 `normalizeLegacyTree()` 再归并 |
+| P3 | 当前非 fs-root 记录中 `fileTree.length>0` 的残留 | 存在即用 | 迁移已支持；若存在则 `NEEDS_HEAL` 不成立（会走常规迁移） |
+| P4 | 以上皆空 | 无 Blob 可恢复 | **诚实兜底，见 (e)** |
+
+> 快照可用性关键事实：`unifiedTreeSnapshot` 与 `treeConvergenceSnapshot` 都只写一次、不覆盖、不被迁移回退清除；`clearAll(true)` 是唯一清除路径，而 `clearLocalLibrary()` 才会调用它（`useAppState.tsx:2870-2884`）。用户库仍有 161 条，说明未执行清空 → **先按 P1 恢复，实测报告快照命中情况**。注意快照可能是更早时点的状态，因此必须与当前非空树**归并**而非“替换”，否则会丢快照之后的导入。
+
+#### (c) 可执行重建步骤（顺序不可换）
+
+1. **只读预检** `inspectLibrary(db)`：读 mods + 三个 meta 键（unifiedTree / unifiedTreeSnapshot / treeConvergenceSnapshot / 新增 heal meta），产出 `{needsHeal, needsRelink, sources, blobRefCount}`，零写入。
+2. **写前安全快照**：把当前 mods 原样 put 到新 meta 键 `unifiedTreeHealSnapshot`（结构化克隆，Blob 不 JSON 化；同键已存在绝不覆盖）。原有两个快照一律保留。
+3. **取种子**：P1 快照全部记录（**含快照中的 fs-root 记录本身**）→ P2 快照（逐条 `normalizeLegacyTree`）→ P3 当前残留 → 当前 FsRoot 树。`mergeByPath` 逐棵归并（目录按名合并、同路径文件 `-2`、nodeId/Blob 按引用）。
+4. **守恒校验**：对每个来源分别 `collectBlobRefs`，其并集必须全部出现在归并树中（同一遍内存内按对象身份，不跨来源假设同一 Blob 相同身份）；不通过 → 整批不写、heal meta 记 failed、下次重试。
+5. **重建 FsRoot**：`buildFsRoot(mergedTree, importKey, existingRoot)` 保留 `addedAt` 等用户字段；`mergeByPath` 天然保持“前置→模组→文件”层级、单份、不重复、不丢层。
+6. **重链接索引（只增改指针与统计）**：对每个数据记录，若原 `treeRootId` 在新树中仍存在则保留；否则 `buildIndexRecord(record, mergedTree, importKey)` 用 `sourcePath → groupPath/rootFolder` 推导路径重新定位；其余字段（manifest、检测、note、勾选 id、originalName…）一律 spread 原样透传。定位不到的记录**保留不动**并把 id 记入 `unresolvedIds`（不删、不造树）。
+7. **单事务写入**：`saveMods([newFsRoot, ...relinkedRecords])` —— 仅 put 列出的 id，零 delete、零 clear。
+8. **最后写独立 meta** `unifiedTreeHeal = {schemaVersion:7, status, source, mergedFiles, relinked, unresolvedIds, finishedAt}`；`unifiedTree` 原 done 标记不动（避免制造新一批“标记 done 但实际坏”）。写失败 → meta failed + 保留安全快照，下次启动重试。
+9. **写后复检**：重新执行 (a)；若仍 `NEEDS_HEAL`，展示显式错误横幅（**不再显示“本地模组库还是空的”**），禁用会污染树的编辑/移动/打包操作，提供“重试 / 从安全快照回退 / 重新上传原 zip”入口。
+
+#### (d) 零丢失保证与回退
+
+- 全程 `rawGetAllMods()` / `loadMeta()` 原生结构化克隆，`mergeByPath` 只改包裹结构不复制字节；`saveMods` 单事务 put；无任何 `deleteMod(s)` / `clear()`。
+- 新增 `rollbackUnifiedTreeHeal()`：仅把 `unifiedTreeHealSnapshot` 中的 id 原样 put 回，清 heal meta，保留原 `unifiedTree`/两套迁移快照，可重复回退；与既有 `rollbackUnifiedTree(includeConvergence)` 并存、互不影响。
+- 索引记录数、名字、manifest 元数据、检测状态、勾选 id 一字不改；仅 `treeRootId`/`manifestNodeId`/`fileCount`/`totalSize` 按真实树重算。
+
+#### (e) P4 无快照时的诚实兜底（必须用户拍板，见 §5）
+
+没有含 Blob 的快照时，**字节在物理上已不存在**（空树索引不持有 Blob），任何代码都无法凭 359MB 的汇总数字还原内容。可行的最小损失方案：用索引记录保留的 `sourcePath/groupPath/rootFolder/fileCount/totalSize` 构造**元数据骨架树**（目录层级 + 占位文件节点，`data` 缺失、`size=0`），使 160 条记录可见、可选、可重新上传覆盖；同时明确标注“文件内容需重新上传原 zip”。绝不静默生成空文件并声称已恢复。
+
+### 1.3 根治方案候选与推荐
+
+| 方案 | 做法 | 优点 | 缺点 | 判定 |
+|---|---|---|---|---|
+| **A（推荐）** | 保留 v64 迁移不动；新增独立“健康守卫 + 自愈重建”层 + 导入不变量 + 展示兜底；schema 保持 7 | 健康库零写入；坏库精准自愈；快照优先级明确；可独立回退；符合“禁止叠加补丁”的真正含义（把漏洞变成显式不变量） | 新增一个模块/两个 meta 键；归并与重链接逻辑需与迁移共享 helper | **推荐** |
+| B | 修改 `runUnifiedTreeMigration` 的幂等条件，把“空树有数据”纳入强制重跑，并把快照重建并入迁移 | 单一入口 | 一次性迁移与周期性自愈混在一起；判定过松会误伤健康库；`done` 语义被稀释；回退路径耦合 | 备选，不推荐 |
+| C | `schemaVersion 7→8` 让全库重跑 | 改动最小 | 所有健康库都被重写；在 359MB 真实数据上再赌一次，正是用户最怕的“又制造一批标记 done 但实际坏” | **明确否决** |
+
+**A 的三个根治动作**
+
+1. **导入落库不变量**（`zipService.ts` + `useAppState.tsx`）：
+   - `indexMods.length > 0 ⇒ fsRoot 存在且 fsRoot.fileTree.length > 0`；违反则该批不落库、写入 skipped（明确原因），绝不产生孤儿索引。
+   - 导入前**从 DB 现读 FsRoot**（新增只读 `dbService.getFsRootMod()`）与 `workingMods` 合并，消除 `stateRef` 未水合时用固定 id 覆写旧树的风险（形态 F）。
+   - `fsTree.length===0` 时保持现有 `incoming=outcome.mods` 语义，并在导入后触发一次轻量健康复检。
+2. **迁移幂等漏洞**：在 `runUnifiedTreeMigration` 写库前增加终态断言 `tree.length>0 || 数据记录全空`；不满足则**不写 `done`**，改 status=`failed` + reason=`EMPTY_TREE_WITH_DATA`，从源头杜绝新的“坏但标记 done”。健康库的早退路径保持不变。
+3. **展示兜底**（`virtualFS.ts` + `FileManagerPage.tsx`）：FsRoot 分支根层若 `level=[]` 且存在 `hasRealData` 的数据记录，返回 `dataRecords.map(toMountNode)` 作为**只读占位视图**（名字走既有 `mountPointName`，筛选口径不变），并给出“文件树待恢复”横幅；`listVirtualChildren` 与 `pathDisplayNames` 共用同一判定，避免面包屑与列表错位。此兜底只保证“不谎报空库”，不替代自愈。
 
 ---
 
-## 2. 推荐方案
+## 2. File List（影响面：需改动文件）
 
-### 2.1 三方向评估
+| 类别 | 文件 | 改动摘要 |
+|---|---|---|
+| 新增 | `src/utils/unifiedTreeSelfHeal.ts` | `inspectLibrary` / `runUnifiedTreeSelfHeal` / `rollbackUnifiedTreeHeal` / 快照优先级与守恒 |
+| 契约 | `src/types/workspace.ts` | 新增 `UnifiedTreeHealMeta`、`LibraryHealthReport`、`TreeSourceKind`；不改既有 `UnifiedTreeMeta`/`UnifiedTreeSnapshot` |
+| 配置 | `src/config/index.ts` | 新增 `unifiedTreeHealMetaKey`、`unifiedTreeHealSnapshotMetaKey`；**schemaVersion 保持 7、IDB version 保持 1** |
+| 数据层 | `src/services/dbService.ts` | 只读诊断端口、heal meta 读写、`loadAllMods({unified:true})` 在迁移前插入健康守卫、只读 `getFsRootMod()` |
+| 迁移 | `src/utils/unifiedTreeMigration.ts` | 导出共享 helper（`mergeByPath`/`buildIndexRecord`/`collectBlobRefs`/`buildFsRoot` 已导出）；写前终态断言；不改早退语义 |
+| 导入 | `src/services/zipService.ts`、`src/hooks/useAppState.tsx` | 不变量断言、DB 现读 FsRoot、fire-and-forget 写失败不产生孤儿索引、消费健康报告显示横幅 |
+| 展示 | `src/utils/virtualFS.ts`、`src/components/workspace/FileManagerPage.tsx` | 空树有数据时的挂载点兜底；健康横幅；坏态禁用编辑/移动/打包/重命名 |
+| 测试 | `tests/unifiedTreeSelfHeal.test.ts`（新）、`tests/qa-yan-v67-empty-fsroot-e2e.test.tsx`（新） | 覆盖形态 A/B/D/F、快照 P1/P2/P4、守恒、幂等、回退 |
+| 回归 | `tests/unifiedTreeMigration.test.ts`、`tests/qa-yan-v64-final-probe.test.ts`、`tests/v64-fsroot-fm.test.ts`、`tests/qa-yan-v64-pack-probe.test.tsx`、`tests/qa-yan-v66-rename-e2e.test.tsx`、`tests/qa-v62-import-probe.test.ts`、`tests/v57-import-e2e.test.tsx` | 断言零回归；**现有断言不改语义，只新增坏库场景** |
+| 文档 | `docs/system_design.md`、`docs/class-diagram.mermaid`、`docs/sequence-diagram.mermaid` | 本设计 |
 
-| 方向 | 单份原样树 | 移动/删除所见即所写 | 逐模组检测/卡片/勾选 | 迁移风险 | 判定 |
-|---|---|---|---|---|---|
-| **A** 一包一 LocalMod，内嵌 N 个 manifest 元数据 | ✓（需压平挂载层） | ✓ | ✗ 需把 `checkingIds`/`selectedPackIds`/卡片全部改到子记录，等于重写检测域 | 中（要识别同包） | 不推荐：把风险从树挪到检测域 |
-| **B** 保留 N LocalMod + 整包展示视图 | 视图可像 | ✗ 投影与真实树两套地址，v61 已因「移动后不显示」废弃 | ✓ | 低 | **明确否决**，用户已定性 |
-| **C** 唯一真实树实体 + N 条 manifest 索引记录 | ✓ | ✓（操作直接落在这棵树上，零映射） | ✓ 全部保留在原 id 上 | 低（按路径归并，不需识别同包） | **推荐** |
-
-### 2.2 推荐 C 的精确定义
-
-引入 **一个唯一真实树实体 `FsRoot`**（LocalMod 形态，固定 id、带 `role:'fs-root'`），它持有全库唯一一棵 `fileTree`，顶层就是 `前置/功能/美化`，与 zip 相对路径逐字一致；原 N 个 LocalMod **降级为纯索引记录**（`role:'mod'`、`fileTree: []`），只保留 manifest 元数据、检测状态、勾选 id，并用 `treeRootId` / `manifestNodeId` 指向 FsRoot 树中的节点。
-
-- FM 虚拟根**直接列出 FsRoot 树顶层节点**（`前置/功能/美化`），不显示包名挂载层 → 所见即 `前置 → 模组 → 文件`。
-- 移动/删除/打包/编辑**全部只改 FsRoot 树**；索引记录的 nodeId 因移动不改 id 而天然保持有效，无需映射。
-- 检测/卡片/勾选仍以原 LocalMod.id 为单位，语义、文案、范围零变化 —— **无退化**。
-- 老数据迁移按 **zip 相对路径归并**，不再需要「同包识别」或 `addedAt` 时间窗猜测（详见 §5）。
-
-关键取舍（必须写清）：
-- 多次导入的 zip 会**并入同一棵全局树**，同名路径按既有 `uniqueName` 规则加 `-2`（与把两个包解压进同一 Mods 目录等价）。这是唯一的可观察行为变化；用户场景是「一个大 zip」，不受影响。
-- 索引记录不再自带 `fileTree`；所有依赖 `mod.fileTree` 的写入口改走 `FsRoot`（清单见 §6），这是本次改造的真正工作量所在。
+**明确不改**：搜索仅名字匹配（`findDeepNodeHits`）、勾选语义与可见层作用域、两个 Tab、过滤集合（`__MACOSX`/`._*` 过滤、`.DS_Store` 过滤、`Thumbs.db` 保留）、移动/删除/打包 wysiwyg、v66 重命名、`isRealMod` 排除 fs-root。
 
 ---
 
-## 3. 数据结构设计
+## 3. Data Structures and Interfaces
 
 ```mermaid
 classDiagram
@@ -63,273 +144,255 @@ classDiagram
     }
     class LocalMod {
         +string id
-        +string name
         +"fs-root|mod" role
         +FSTreeNode[] fileTree
         +string treeRootId
         +string manifestNodeId
-        +string importKey
-        +Manifest manifest
-        +number[] nexusModIds
-        +UpdateStatus updateStatus
-        +string groupPath
         +string sourcePath
-        +boolean isPlainFolder
         +number fileCount
         +number totalSize
+        +Manifest manifest
     }
     class FsRootRecord {
         <<LocalMod role=fs-root>>
         +固定 id = FS_ROOT_ID
         +fileTree = 唯一真实树
-        +manifest = null
-        +不参与检测_勾选_卡片
     }
     class ModIndexRecord {
         <<LocalMod role=mod>>
-        +fileTree = 空数组
-        +treeRootId 指向模组根
-        +manifestNodeId 指向 manifest
-        +保留全部检测与展示元数据
-    }
-    class NodeRef {
-        +string modId
-        +string nodeId
-    }
-    class VirtualNode {
-        +NodeRef ref
-        +string name
-        +boolean isMountPoint
-        +FSTreeNode source
+        +fileTree 恒为空
+        +treeRootId 指向真实节点
     }
     class UnifiedTreeMeta {
         +number schemaVersion
         +"done|failed" status
-        +string startedAt
-        +number scanned
-        +number merged
-        +number failed
         +string[] failedIds
     }
     class UnifiedTreeSnapshot {
-        +string takenAt
         +number schemaVersion
         +LocalMod[] mods
     }
+    class UnifiedTreeHealMeta {
+        +number schemaVersion
+        +"done|failed" status
+        +TreeSourceKind source
+        +number mergedFiles
+        +number relinked
+        +string[] unresolvedIds
+        +string finishedAt
+    }
+    class TreeSourceKind {
+        <<enumeration>>
+        UNIFIED_SNAPSHOT
+        CONVERGENCE_SNAPSHOT
+        CURRENT_RECORDS
+        METADATA_ONLY
+    }
+    class LibraryHealthReport {
+        +boolean needsHeal
+        +boolean needsRelink
+        +TreeSourceKind[] availableSources
+        +number dataRecordCount
+        +boolean fsRootExists
+        +number fsRootTreeSize
+    }
+    class UnifiedTreeSelfHeal {
+        +inspectLibrary(db) Promise~LibraryHealthReport~
+        +runUnifiedTreeSelfHeal(db, report) Promise~UnifiedTreeHealMeta~
+        +rollbackUnifiedTreeHeal(db) Promise~number~
+        -takeSafetySnapshot(db, mods) Promise~void~
+        -collectSeeds(db, sources) FSTreeNode[][]
+        -relinkIndexes(tree, records) LocalMod[]
+        -assertConservation(inputs, output) void
+    }
     class UnifiedTreeMigration {
-        +ensureUnifiedTree() Promise~UnifiedTreeMeta~
-        +rollbackUnifiedTree() Promise~number~
+        +runUnifiedTreeMigration(db) Promise~UnifiedTreeMeta~
+        +buildFsRoot(tree, key, base) LocalMod
         +mergeByPath(root, trees) MergeReport
-        +restorePrefixForStripped(mod) FSTreeNode[]
+        +buildIndexRecord(raw, tree, key) LocalMod
+        +collectBlobRefs(trees) Set~object~
+    }
+    class dbService {
+        +loadAllMods(options) Promise~LocalMod[]~
+        +rawGetAllMods() Promise~LocalMod[]~
+        +getFsRootMod() Promise~LocalMod~
+        +saveMods(mods) Promise~void~
+        +loadMeta(key) Promise~T~
+        +saveMeta(key, value) Promise~void~
     }
     class virtualFS {
+        +getFsRoot(mods) LocalMod
         +listVirtualChildren(path, mods) VirtualNode[]
+        +fallbackMountsWhenTreeEmpty(mods) VirtualNode[]
         +pathDisplayNames(path, mods) string[]
-        +isInSubtree(src, dst, mods) boolean
     }
     class zipService {
         +parseModsZip(file, mode) ModParseOutcome
-        +packTreeToZip(mods, ...wysiwyg) Blob
     }
-    class dbService {
-        +loadAllMods() LocalMod[]
-        +saveMods(mods) void
-        +rawGetAllMods() LocalMod[]
-    }
-    class updateService {
-        +detectAllUpdates(mods) void
-    }
-    class librarySearch {
-        +findDeepNodeHits(mods, q) DeepNodeHit[]
-        +searchLibrary(mods, state) LibraryHit[]
+    class FileManagerPage {
+        +children VirtualNode[]
+        +healthBanner LibraryHealthReport
     }
 
     LocalMod <|-- FsRootRecord
     LocalMod <|-- ModIndexRecord
-    LocalMod "1" *-- "0..*" FSTreeNode : fileTree（仅 FsRoot 非空）
-    FsRootRecord "1" <-- "0..*" ModIndexRecord : treeRootId / manifestNodeId 指向
-    FsRootRecord "1" <-- "0..*" NodeRef : modId 恒为 FS_ROOT_ID
-    VirtualNode "1" *-- "1" NodeRef
-    NodeRef "0..*" --> FSTreeNode : nodeId
-    UnifiedTreeMigration --> UnifiedTreeMeta : 写状态（最后）
-    UnifiedTreeMigration --> UnifiedTreeSnapshot : 写快照（最先）
-    UnifiedTreeMigration --> dbService : 单事务 put / rollback
-    UnifiedTreeMigration --> FsRootRecord : 归并产出
-    virtualFS --> FsRootRecord : 虚拟根直接列顶层节点
-    zipService --> FsRootRecord : 导入产出单一树
-    zipService --> ModIndexRecord : 逐 manifest 索引
-    updateService --> ModIndexRecord : 逐条检测（id 不变）
-    librarySearch --> FsRootRecord : 仅名字匹配
+    FsRootRecord "1" *-- "0..*" FSTreeNode : fileTree
+    ModIndexRecord "0..*" --> FsRootRecord : treeRootId / manifestNodeId
+    UnifiedTreeSelfHeal --> LibraryHealthReport : 产出只读诊断
+    UnifiedTreeSelfHeal --> UnifiedTreeHealMeta : 最后写状态
+    UnifiedTreeSelfHeal --> UnifiedTreeSnapshot : 优先种子 P1
+    UnifiedTreeSelfHeal --> dbService : 结构化克隆 / 单事务 put
+    UnifiedTreeSelfHeal --> UnifiedTreeMigration : 复用归并/重链接/守恒
+    UnifiedTreeMigration --> UnifiedTreeMeta : done 早退 + 终态断言
+    dbService --> UnifiedTreeSelfHeal : 健康守卫先于 ensureUnifiedTree
+    virtualFS --> FsRootRecord : 空树时改列挂载点兜底
+    virtualFS --> ModIndexRecord : 只读占位视图
+    FileManagerPage --> virtualFS : 列表与面包屑同源
+    zipService --> FsRootRecord : 导入不变量
+    TreeSourceKind <.. UnifiedTreeHealMeta
+    TreeSourceKind <.. LibraryHealthReport
 ```
 
-### 字段契约（新增，全部可选，老记录零迁移即可读）
+---
 
-| 字段 | 归属 | 语义 |
-|---|---|---|
-| `role?: 'fs-root' \| 'mod'` | LocalMod | 缺省视作 `'mod'`（`normalizeLocalMod` 保守透传）。`fs-root` 是唯一树持有者 |
-| `treeRootId?: string \| null` | 索引记录 | 该模组根目录在 FsRoot 树中的 nodeId；打包/删除/路径展示的根 |
-| `manifestNodeId?: string \| null` | 索引记录 | manifest.json 文件节点 nodeId；改写 manifest 的唯一寻址依据 |
-| `importKey?: string` | 两类 | 同一次导入共享的批次 UUID（仅审计/未来按包回退，不参与分组） |
-| `FS_ROOT_ID` | config 常量 | 固定 UUID，避免与用户 id 冲突 |
+## 4. Program Call Flow
 
-`isRealMod()` 增加 `role !== 'fs-root'` 守卫；其余检测/去重/勾选统计口径不变。
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant App as useAppState / hydrateLibrary
+    participant DB as dbService.loadAllMods
+    participant HG as unifiedTreeSelfHeal
+    participant MIG as unifiedTreeMigration
+    participant VF as virtualFS
+    participant FM as FileManagerPage
+    participant ZS as zipService
+
+    rect rgb(235,245,255)
+    Note over App,VF: 启动：健康守卫突破 meta done 幂等（本次坏库自动恢复）
+    App->>DB: loadAllMods({unified:true})
+    DB->>HG: inspectLibrary(db) 只读扫描 mods + 4 个 meta 键
+    HG-->>DB: {needsHeal:true, needsRelink:false, sources:[UNIFIED_SNAPSHOT]}
+    alt needsHeal = true（空 FsRoot + 空树索引）
+        DB->>HG: runUnifiedTreeSelfHeal(db, report)
+        HG->>DB: rawGetAllMods() → 写 unifiedTreeHealSnapshot（绝不覆盖）
+        HG->>DB: 读 unifiedTreeSnapshot(P1) → treeConvergenceSnapshot(P2) → 当前残留(P3)
+        HG->>HG: normalizeLegacyTree → mergeByPath 归并（nodeId/Blob 按引用）
+        HG->>HG: 守恒校验（输入 Blob 并集 ⊆ 归并树）
+        HG->>HG: buildFsRoot(mergedTree)；逐条重链 treeRootId/manifestNodeId
+        HG->>DB: saveMods([FsRoot, ...relinked]) 单事务（零 delete / 零 clear）
+        HG->>DB: 写 unifiedTreeHeal meta（最后一步；原 unifiedTree done 不动）
+        DB->>HG: inspectLibrary 复检
+        HG-->>DB: needsHeal:false
+    else needsHeal = false
+        DB->>MIG: ensureUnifiedTree()（健康库仍走 done 早退，零写入）
+    end
+    DB-->>App: LocalMod[]（1 FsRoot 有树 + N 索引）
+    App->>FM: HYDRATE_LIBRARY 单次 dispatch
+    end
+
+    rect rgb(240,255,240)
+    Note over U,ZS: 导入：不变量先守，DB 现读 FsRoot，杜绝孤儿索引与新空树
+    U->>ZS: 上传 zip
+    ZS->>ZS: fsTree 非空才产 fsRoot；indexMods 非空 ⇒ fsRoot 必非空
+    ZS-->>App: ModParseOutcome
+    App->>DB: getFsRootMod() 现读旧树（不依赖未水合的 stateRef）
+    App->>App: mergeByPath(旧树, 新树) → 不变量断言
+    App->>DB: saveMods([root, ...indexMods]) 单事务后 dispatch
+    end
+
+    rect rgb(255,250,235)
+    Note over U,FM: 展示：空树但有真实记录时不撒谎
+    U->>FM: 进入文件管理器根层
+    FM->>VF: listVirtualChildren([], mods)
+    VF->>VF: fsRoot 存在但 fileTree 为空 且 hasRealData
+    VF-->>FM: dataRecords.map(toMountNode) 只读占位 + 恢复中横幅
+    FM-->>U: 列表不再显示「本地模组库还是空的」
+    end
+
+    rect rgb(255,240,240)
+    Note over App,DB: 失败/回退：原记录原样保留
+    alt 守恒失败或事务失败
+        HG->>DB: 写 heal meta failed，不动任何用户记录
+        HG-->>App: needsHeal 仍 true → 横幅 + 重试/重传/回退入口
+    else 用户请求回退
+        App->>HG: rollbackUnifiedTreeHeal()
+        HG->>DB: 仅把 healSnapshot 中的 id put 回，清 heal meta
+    end
+    end
+```
 
 ---
 
-## 4. 关键机制落地规则
+## 5. Anything UNCLEAR / 风险与待确认
 
-### 4.1 展示：虚拟根如何出现 `前置 → 模组 → 文件`
+| # | 必须拍板的问题 | 推荐 | 不拍板的后果 |
+|---|---|---|---|
+| 1 | **P4 无任何含 Blob 快照时**：是否允许构造“元数据骨架树”（层级可见、文件为空、标注需重传）？ | 允许骨架 + 显式提示重传；绝不静默伪装成已恢复 | 工程师可能按“重建成功”处理，用户以为 359MB 还在，二次伤害 |
+| 2 | 自愈未成功时，是否禁用 FM 编辑/移动/删除/打包/重命名？ | 禁用破坏性操作，仅保留重传与回退 | 在坏树上继续写入会污染快照，使后续恢复更困难 |
+| 3 | 是否接受“不 bump schemaVersion、新增两个 meta 键”的修复形态？ | 接受（避免全库重写） | 若坚持 bump 到 8，所有健康库都会被重跑，脱离本次“数据零丢失”目标 |
+| 4 | 恢复横幅与“重新上传原 zip”入口放在哪？ | FM 页顶部常驻，坏态时替代空态卡 | 位置未定会拖慢实现；按推荐实现即可，不影响数据安全 |
 
-1. `listVirtualChildren([])` 不再 `mods.map(toMountNode)`，而是取 `FsRoot.fileTree` 顶层节点，逐个转成 `VirtualNode`：`ref={modId: FS_ROOT_ID, nodeId: node.nodeId}`、`isMountPoint=false`、名字取真实节点名。**根层不再有挂载点/包名一层**。
-2. 下钻路径 `FMPath` 首段即真实分类节点 ref，其后逐段真实 nodeId；`listVirtualChildren` 走通用 `findNode` 下钻，删除「首段挂载点不消耗层级」的特例（保留对历史 `nodeId:null` 会话路径的兼容兜底：等同 FsRoot 根层）。
-3. `pathDisplayNames` 不再注入 `mountPointName`，面包屑最左保留 `全部文件` 占位，其后逐级为真实节点名 → `全部文件 / 前置 / CheckCompatibility`。
-4. `hitToPath`（搜索跳转）按 FsRoot 树名逐段定位，不再合成挂载段；`moveTargetTree` 的根节点列表与 FM 根列表同源。
-5. 校验目标：一个含 `前置/CheckCompatibility/manifest.json` 与 `前置/其他模组/…` 的 zip 导入后，FM 根 = [`前置`,`功能`,`美化`]，进 `前置` = [`CheckCompatibility`,`其他模组`]，进模组 = [`manifest.json`,…]。**逐字、单份、不丢层、无重复模组名**。
-
-### 4.2 移动 / 删除 / 打包：所见即所写
-
-- `fmMove` / `fmMoveBatch`：source/target 一律是 FsRoot 树上的真实 `NodeRef`，沿用现有 `deleteNode + insertNode + 单事务 saveMods`；**目标 nodeId 就是用户点进去的目录节点**，重渲染后必然可见。跨「模组」移动在本模型下就是同树移动，无需逐模组映射。
-- 整包 ref（`nodeId:null`）：仅作为历史剪贴板/会话兼容；语义收敛为「FsRoot 整棵树」，禁止移入自身子树；新 UI 不再产生该 ref。
-- `fmDeleteSelected`：在 FsRoot 树上删除节点子树；若被删子树包含某索引记录的 `treeRootId` 或 `manifestNodeId`，**同一事务**删除对应索引记录（保持「移除模组」既有语义）；否则只删文件。
-- 勾选/限制：仍严格限定「当前可见层」，导航换层清勾选、失效勾选自愈 —— 零改动。
-- 打包：`packTreeToZip(..., wysiwyg=true)` 不变，改为喂 FsRoot 子树（库卡片打包按 `treeRootId` 取子树；FM 压缩按可见节点取子树）；zip 内路径就是树上所见路径，不加任何前缀。
-- 统计同步：一次树变更提交后，用 `syncIndexStats(fsRoot, mods)` 按 `treeRootId` 重算受影响索引记录的 `fileCount`/`totalSize`；与树写入同一事务。
-- manifest / 文本编辑（`LocalModCard:92`、`writeManifest`、`writeTextFile`）：改为按 `manifestNodeId` / 原 nodeId 在 FsRoot 树中定位，写回 FsRoot 并同步索引记录的 manifest 字段；不再 `findManifestPath(mod.fileTree)`。
-
-### 4.3 检测更新与模组卡片：无退化
-
-- `detectAllUpdates` 仍遍历 `isRealMod` 记录；FsRoot 被排除，**N 条索引记录逐条检测**，原 id、`nexusModIds`、`lastCheckedAt`、`degraded` 文案、缓存 TTL、降级分支一字不改。
-- `LocalModCard` 仍按索引记录渲染：名称、作者、版本、N 网 id、勾选、翻译、检测 chip 全部不变；仅「编辑 manifest」入口改走 `manifestNodeId`。
-- 唯一差异：卡片显示的目录路径由 `treeRootId` 在 FsRoot 树上现算（等价 `groupPath/rootFolder`），移动后自动跟随，不会出现「路径写死、移动后失真」。
-- 退化评估：**无退化**。方向 A 才会退化为整包级检测或需重写检测域；C 保留逐模组粒度。
-
-### 4.4 搜索：保持「仅名字匹配」
-
-- `findDeepNodeHits` 改为遍历 **FsRoot 唯一树**，判定仍是 `node.name.toLowerCase().includes(query)`（`v63` 用户已授权的收紧口径**逐字保留**），`path` 字段仅用于跳转、不参与判定；不再因祖先 `前置/` 让所有后代误命中。
-- `parseIdListQuery` / `searchLibraryByIds` 语义不变。
-- `searchLibrary` 的元数据字段匹配不变；`collectFileTreeStrings` 的**路径串**不再纳入（索引记录 `fileTree=[]` 自然为空），需要文件/文件夹名命中卡片时改用共享的 `collectNodeNames(fsRoot.fileTree)`（**只收 name、不收 path**），与深度搜索同源，避免重新引入前缀噪声。
-- 多关键词：查询仍按 trim + lowercase 子串语义逐词判定，不引入新打分/排序。
+**无需拍板**：分类树层级、搜索口径、勾选语义、两个 Tab、过滤集合、打包 wysiwyg、v66 重命名 —— 全部保持现状。
 
 ---
 
-## 5. 老数据迁移（最高风险，可执行收敛规则）
+## 6. Required Packages（依赖）
 
-### 5.1 核心简化：按路径归并，不识别同包
-
-用户问「可否按 groupPath/sourcePath 把同包模组重建为一棵树、如何识别同包」。**答案：不需要识别同包。** 每条老记录贡献自己的「zip 完整相对路径树」，把所有记录按路径合并进同一棵 FsRoot 树，分类层自然重建。`sourcePath`/`groupPath` 只用于**补全 v60 被 strip 掉的前缀**，不用于分组决策 —— 因此不存在 `addedAt` 时间窗猜测、不存在误合并两个 zip 的风险，也没有「zip 名未持久化」的障碍（已核实：现有 LocalMod **没有**任何 zip 名字段）。
-
-### 5.2 三种历史形态与判定（签名驱动，不靠版本号）
-
-| 形态 | 签名 | 处理 |
-|---|---|---|
-| v63 完整路径树 | `fileTree` 顶层链包含 `sourcePath` 分段，无 `::mat::`、无整链重复 | 按现有路径直接归并 |
-| v61/v62 父链实体化 | `hasRedundantMatChain(mod)` 为真（schema6 的 `ensureTreeConvergence` 已先跑） | 先复用 `convergeSourcePath` 剥离工具层冗余，再归并；用户真实分类目录不动 |
-| v60 strip 树 | 顶层链**不含** `sourcePath` 分段（树顶是文件或模组内目录） | 用 `splitSourceSegments(sourcePath ?? groupPath+'/'+rootFolder)` 构造新目录层包在树外，再归并；原节点 nodeId 与 Blob 引用原样保留 |
-
-### 5.3 迁移步骤（顺序不可换）
-
-1. 入口 `ensureUnifiedTree()`，schemaVersion 7；若 meta `status==='done'` 且版本一致 → 直接返回（幂等）。
-2. 先执行既有 `ensureTreeConvergence()`（schema6，失败吞掉照常读），保证 mat 冗余已剥离。
-3. `rawGetAllMods()`（原生结构化克隆，Blob 不 JSON 化）。
-4. **写前快照**：键 `unifiedTreeSnapshot`；同 schema 快照已存在则**绝不覆盖**（中途失败重试时以最初快照为唯一回退依据）；写失败即中止、零写入。
-5. 逐条转换（单条失败不阻断整库）：
-   - 形态判定 → 得到带完整相对路径的树；
-   - `mergeByPath` 归并：目录按名字合并子节点；**文件遇到同路径不覆盖**，走 `uniqueName` 加 `-2/-3`，并在报告中记录；nodeId 与 Blob **按引用**保留；
-   - 以 `sourcePath`（或兜底 `groupPath/rootFolder`）定位模组根目录 → `treeRootId`；在其下按 basename `manifest.json` 定位文件节点 → `manifestNodeId`（找不到置 null 并标记，记录保留不丢）；
-   - 产出索引记录 `{...raw, role:'mod', fileTree:[], treeRootId, manifestNodeId, importKey}`；**note/originalName/updateStatus/lastCheckedAt 等一切用户数据原样透传**。
-6. **全局守恒校验**：输入所有 Blob 引用必须在归并树中原样出现（按引用身份集合相等）；任一不符 → 整批不写、状态 failed、下次重试。
-7. 单事务写入：FsRoot（若无则新建）+ 全部成功转换的索引记录；**失败记录保持磁盘原样**，不 overwrite、不 delete。
-8. 最后写 meta `unifiedTree`（含 `failedIds`）；`failed>0` 状态为 failed，下次启动仅重试失败 id。
-
-### 5.4 回退 / 幂等 / 零丢失保证
-
-- `rollbackUnifiedTree()`：从快照把记录原样 `put` 回 mods，清除 `unifiedTree` 状态；**只覆盖快照中出现的 id**，不 clear、不删除快照外数据；回退顺序为「先回退 schema7，再按需回退 schema6」。
-- 幂等三重：meta done 标记、记录 `role` 标记、归并函数对已归并路径的重写是无副作用的（同 nodeId 不新增）。
-- 失败单条保留原记录可重试；`normalizeLocalMod` 对新增字段保守透传，回退后旧版本读取零异常。
-- **不做** clear/delete/overwrite 未变更记录；任何一步抛错都停在写库之前或停在快照可回退状态。
+无新增第三方依赖。复用现有：React + TypeScript + Vite + IndexedDB 原生 API + vitest（`package.json` 现有依赖）。
 
 ---
 
-## 6. 影响面
+## 7. Task List（按依赖顺序，≤5 个任务）
 
-### 6.1 需改动文件（相对路径）
+### T01 基础设施：健康契约、只读诊断端口与启动接线
+- **源文件**：`src/config/index.ts`、`src/types/workspace.ts`、`src/services/dbService.ts`、`src/hooks/useAppState.tsx`、`tests/unifiedTreeSelfHeal.test.ts`（新建夹具骨架）
+- **依赖**：无　**优先级**：P0
+- 新增两个 meta 键与 `UnifiedTreeHealMeta`/`LibraryHealthReport` 类型；实现 `inspectLibrary` 只读扫描与 `getFsRootMod()`；`loadAllMods({unified:true})` 在 `ensureUnifiedTree()` 前插入守卫接线（此任务只接通只读诊断，不改行为）；schemaVersion 保持 7。
 
-| 层 | 文件 | 改动 |
-|---|---|---|
-| 契约 | `src/types/workspace.ts` | 新增 `role` / `treeRootId` / `manifestNodeId` / `importKey` / `UnifiedTreeMeta` / `UnifiedTreeSnapshot`；`isRealMod` 排除 fs-root |
-| 配置 | `src/config/index.ts` | `schemaVersion 6→7`；新增 `unifiedTreeMetaKey` / `unifiedTreeSnapshotMetaKey` / `fsRootId` |
-| 归一化 | `src/utils/normalizeLocalMod.ts` | 透传新字段（缺省 `'mod'`） |
-| 导入 | `src/services/zipService.ts` | `parseModsZip` 产出 1 FsRoot + N 索引记录；`buildModFromLocation` 改产索引；保留 skip/budget/进度/文案/分组口径；`packTreeToZip` 入参适配 |
-| 归档 | `src/utils/zipEntryClassifier.ts` | `buildPlainFolderMod` 产索引记录 + FsRoot 路径归并 |
-| 迁移 | `src/services/dbService.ts`、`src/utils/unifiedTreeMigration.ts`（新）、`src/utils/sourcePathMaterialize.ts`（复用） | 快照/归并/守恒/单事务/回退/幂等 |
-| 视图 | `src/utils/virtualFS.ts`、`src/utils/moveTargetTree.ts`、`src/components/workspace/FileManagerPage.tsx` | 虚拟根列真实顶层节点、路径无挂载层、`hitToPath` 适配 |
-| 操作 | `src/hooks/useAppState.tsx`、`src/utils/fmDeleteTargets.ts` | FM 操作落 FsRoot；索引记录同步；`writeManifest`/`writeTextFile`/`packSelected` 改寻址 |
-| 卡片 | `src/components/workspace/LocalModCard.tsx` | manifest 编辑走 `manifestNodeId` |
-| 检测 | `src/services/updateService.ts` | 仅加 fs-root 排除守卫（经 `isRealMod` 已覆盖则零改动） |
-| 搜索 | `src/utils/librarySearch.ts` | 深度命中遍历 FsRoot、仅 name；`collectNodeNames` 共享 |
-| 文档 | `docs/system_design.md`、`docs/class-diagram.mermaid`、`docs/sequence-diagram.mermaid` | 本设计 |
+### T02 自愈重建核心（含快照优先级与回退）
+- **源文件**：`src/utils/unifiedTreeSelfHeal.ts`（新建）、`src/utils/unifiedTreeMigration.ts`（终态断言 + 共享 helper 复用）、`src/services/dbService.ts`（heal meta 读写）、`tests/unifiedTreeSelfHeal.test.ts`、`tests/qa-yan-v67-empty-fsroot-e2e.test.tsx`（新建）
+- **依赖**：T01　**优先级**：P0
+- 按 §1.2 实现 P1→P2→P3→P4 种子、守恒、重链接、单事务写、失败保留、写后复检与独立回退；覆盖形态 A/B/D 与快照缺失分支。
 
-### 6.2 测试更新
+### T03 导入落库根治
+- **源文件**：`src/services/zipService.ts`、`src/hooks/useAppState.tsx`（导入段）、`src/utils/unifiedTreeMigration.ts`（导出不变量 helper）、`tests/qa-v62-import-probe.test.ts`、`tests/v57-import-e2e.test.tsx`
+- **依赖**：T01（可与 T02 并行）　**优先级**：P0
+- `indexMods 非空 ⇒ FsRoot 非空` 断言；导入前 DB 现读 FsRoot 防固定 id 覆写；保存失败不产生孤儿索引；形态 F 回归断言。
 
-- 新增：`unifiedTreeMigration.test.ts`（三形态判定、按路径归并、Blob 守恒、同路径 -2、幂等、失败保留、快照回退）。
-- 改写断言（原「N 个模组各自完整树」改为「1 FsRoot 完整树 + N 索引」）：`tests/qa-v62-import-probe.test.ts`、`tests/v61-materialize.test.ts`、`tests/qa-v62-convergence-probe.test.ts`、`tests/qa-yan-round2-independent.test.ts`、`tests/v57-import-e2e.test.tsx`。
-- 视图/操作：`tests/virtualFS.test.ts`、`tests/v61-filza-visibility.test.tsx`、`tests/v61-qa-dom-visibility.test.tsx`、`tests/v50-fm-mount-ops.test.tsx`、`tests/v59-move-contract.test.ts`、`tests/v59-move-tree.test.tsx`。
-- 搜索/打包/检测：`tests/v61-search-zero-regression.test.ts`、`tests/qa-v62-search-probe.test.ts`、`tests/v61-pack-wysiwyg.test.ts`、`tests/v23-update-speed.test.ts`、`tests/v37-status-chip.test.tsx`。
-- 不回归：ID 搜索、勾选语义、降级文案、过滤集合（`__MACOSX`/`._*`/`.DS_Store` 过滤，`Thumbs.db` 保留）相关断言原样保留。
+### T04 展示兜底与坏态交互护栏
+- **源文件**：`src/utils/virtualFS.ts`、`src/components/workspace/FileManagerPage.tsx`、`src/components/workspace/FMTaskBar.tsx`、`tests/v64-fsroot-fm.test.ts`、`tests/qa-yan-v66-rename-e2e.test.tsx`
+- **依赖**：T01（最终验收依赖 T02）　**优先级**：P0
+- 空树 + 真实记录时返回只读挂载点占位；`pathDisplayNames` 同源；横幅与破坏性操作禁用；搜索/勾选/重命名既有断言零回归。
 
-### 6.3 schema 演进
-
-- `APP_CONFIG.db.schemaVersion`: 6 → 7；**物理 IDB version 保持 1**（stores 不变）。
-- 保留 schema5/6 的 meta 键不动，形成可链式的回退路径；新增 `unifiedTree` / `unifiedTreeSnapshot` 两键。
-- 新增字段全部可选，旧版本代码读到新记录仍可正常工作（向后兼容）。
+### T05 回归收口与验收
+- **源文件**：`docs/system_design.md`、`docs/class-diagram.mermaid`、`docs/sequence-diagram.mermaid`、`tests/unifiedTreeMigration.test.ts`、`tests/qa-yan-v64-final-probe.test.ts`、`tests/qa-yan-v64-pack-probe.test.tsx`
+- **依赖**：T02、T03、T04　**优先级**：P0
+- 全量回归：161 条坏库自愈后层级逐字正确、Blob 引用守恒、统计与列表一致；schema/meta 与使用说明落档。
 
 ---
 
-## 7. 任务分解（按依赖顺序，5 个任务）
+## 8. Shared Knowledge（工程师必读）
+
+- 真实树**只在 FsRoot**（`id===FS_ROOT_ID` 或 `role==='fs-root'`）；索引记录 `fileTree` 恒空，任何新增写入口都必须改 FsRoot 并同步索引统计。
+- 标识与数据保持：`nodeId` 不随改名变化；`mergeByPath` 目录按名合并、同路径文件 `-2`；Blob 只按引用传递，禁止 `JSON.stringify`。
+- 索引 records 全字段 spread 保留；只允许更新 `treeRootId`/`manifestNodeId`/`fileCount`/`totalSize`。
+- 事务纪律：`saveMods` 单事务；绝不 `clear()`、绝不 `deleteMod(s)` 用户记录；快照只写一次不覆盖。
+- meta 纪律：`schemaVersion` 保持 7；`unifiedTree` done 不动；新增 `unifiedTreeHeal*` 两键；状态永远最后写。
+- 健康判定唯一来源为 `inspectLibrary()`；展示兜底与自愈判定共用同一 `hasRealData` 口径，禁止各自实现。
+- 既有不回归清单：搜索仅 `node.name` 匹配；勾选只认当前可见层；两个 Tab；`__MACOSX`/`._*` 过滤、`.DS_Store` 过滤、`Thumbs.db` 保留；打包 wysiwyg；v66 重命名。
+
+---
+
+## 9. Task Dependency Graph
 
 ```mermaid
 graph TD
-    T01[T01 数据契约与配置地基] --> T02[T02 导入链路改产单一树]
-    T01 --> T03[T03 老数据收敛迁移与回退]
-    T03 --> T04[T04 FM 展示与操作层适配]
-    T02 --> T05[T05 卡片/检测/搜索/打包收口与回归]
+    T01[T01 健康契约与只读诊断基础设施] --> T02[T02 自愈重建核心]
+    T01 --> T03[T03 导入落库根治]
+    T01 --> T04[T04 展示兜底与护栏]
+    T02 --> T05[T05 回归收口与验收]
+    T03 --> T05
     T04 --> T05
 ```
-
-### T01 数据契约与配置地基
-- **源文件**：`src/types/workspace.ts`、`src/config/index.ts`、`src/utils/normalizeLocalMod.ts`
-- **依赖**：无　**优先级**：P0
-- 定义 `role`/`treeRootId`/`manifestNodeId`/`importKey`、两个 meta 类型、`FS_ROOT_ID`；schemaVersion 7 + meta keys；`isRealMod` 排除 fs-root；normalize 透传新字段。
-
-### T02 导入链路改产单一树
-- **源文件**：`src/services/zipService.ts`、`src/utils/zipEntryClassifier.ts`、`tests/qa-v62-import-probe.test.ts`
-- **依赖**：T01　**优先级**：P0
-- `parseModsZip` 一次导入产出 1 FsRoot（完整相对树）+ N 索引记录；普通文件夹/散文件桶同样归入 FsRoot；skip/budget/进度/分组/重复报告文案不变；新增「根层逐字等于分类层」断言。
-
-### T03 老数据收敛迁移与回退
-- **源文件**：`src/utils/unifiedTreeMigration.ts`（新）、`src/services/dbService.ts`、`src/utils/sourcePathMaterialize.ts`、`tests/unifiedTreeMigration.test.ts`（新）
-- **依赖**：T01（可与 T02 并行）　**优先级**：P0
-- 按 §5 实现：形态签名 → 补前缀 → 按路径归并 → Blob 守恒 → 快照 → 单事务 → meta 状态 → 回退 → 幂等；失败单条保留。
-
-### T04 FM 展示与操作层适配
-- **源文件**：`src/utils/virtualFS.ts`、`src/utils/moveTargetTree.ts`、`src/components/workspace/FileManagerPage.tsx`、`src/hooks/useAppState.tsx`（FM 操作段）、`src/utils/fmDeleteTargets.ts`
-- **依赖**：T03　**优先级**：P0
-- 虚拟根直接列 FsRoot 顶层节点；`hitToPath`/面包屑/移动目标树适配；移动/删除/压缩落 FsRoot 并同步索引统计；勾选作用域零改。
-
-### T05 卡片/检测/搜索/打包收口与回归
-- **源文件**：`src/components/workspace/LocalModCard.tsx`、`src/hooks/useAppState.tsx`（写入/打包段）、`src/utils/librarySearch.ts`、`src/services/updateService.ts`、§6.2 测试清单
-- **依赖**：T02、T04　**优先级**：P0
-- manifest 编辑改 `manifestNodeId`；`packSelected` 按 `treeRootId`；深度搜索遍历 FsRoot 且仅 name；检测域排除 fs-root；全量回归。
-
----
-
-## 8. 风险与待确认
-
-| 项 | 说明 | 不拍板的后果 |
-|---|---|---|
-| 多次导入合并进同一棵全局树 | 本设计默认合并，同名路径 `-2`（等价解压到同一 Mods 目录）。若用户要求「每次导入独立成盘、FM 根多一层包名」则需回退到方向 A 的挂载语义 | 维持默认即可，无阻塞；若事后改主意需再做一次迁移 |
-| 索引记录 `fileTree` 置空 | 所有依赖它的写入口已在 §6.1 列全，必须逐项改；漏改会静默失败 | 工程师需按清单核对，不可只改展示层 |
-| 迁移失败态 | 失败记录原样保留并写 `failedIds`；UI 应提示「可重试」，不谎报成功 | 若忽略 failedIds，用户老数据看似迁移完成但树不完整 |
-| 打包目标 | 库卡片打包取 `treeRootId` 子树（顶层为模组文件夹），FM 压缩取可见节点子树；两者均不加前缀 | 若混用会重新出现多余父层，违反所见即所得 |
-
-**无需用户拍板**的部分：分类树形态、逐模组检测粒度、搜索收紧口径、迁移快照/回退策略 —— 均按已拍板铁律与 v63 既有授权执行。

@@ -17,6 +17,7 @@ import type {
   DeepNodeHit,
   FMPath,
   FSTreeNode,
+  LibraryHealthReport,
   LocalMod,
   NodeRef,
   VirtualNode,
@@ -58,9 +59,11 @@ import {
 } from '../../utils/librarySort';
 import { collectOutdatedModIds } from '../../utils/outdatedMods';
 import { classifyDeleteTargets, type DeleteClassification } from '../../utils/fmDeleteTargets';
+import { inspectLibrary, NEEDS_REIMPORT_NOTE } from '../../utils/unifiedTreeSelfHeal';
 import {
   findNodeByPath,
   getFsRoot,
+  hasNeedsReimportMarker,
   listVirtualChildren,
   parseRefKey,
   pathDisplayNames,
@@ -182,6 +185,11 @@ const DEFAULT_FOLDER_TREE_UI = {
   expandedOverrides: {} as Record<string, boolean>,
 };
 
+/** 【v67/T04】坏态下统一拦截的破坏性入口标签。 */
+const DESTRUCTIVE_LABELS = new Set([
+  '压缩', '压缩所选', '删除', '移动', '重命名', '粘贴到此处', '添加文件', '新建文件夹',
+]);
+
 /** 【v47/T04】不可用态的可点提示文案：杜绝 disabled 静默吞点击。 */
 const DISABLED_HINTS: Record<string, string> = {
   '粘贴到此处': '请先复制或剪切文件夹，再进入目标目录',
@@ -254,6 +262,21 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   const { state, actions } = useApp();
   const { pushToast } = useToast();
   const mods: LocalMod[] = Array.isArray(state.localMods) ? state.localMods : [];
+  // 【v67/T04】健康判定与自愈共用 inspectLibrary 唯一口径；坏态只展示占位与横幅，
+  // 并禁用会污染安全快照的编辑/移动/删除/打包/重命名入口。
+  const baseHealth = useMemo(() => inspectLibrary(mods), [mods]);
+  const health: LibraryHealthReport = useMemo(() => {
+    const stored = state.libraryHealth ?? null;
+    const needsReimport = baseHealth.needsReimport
+      || hasNeedsReimportMarker(mods)
+      || (stored?.needsReimport === true && !baseHealth.treeOk);
+    return {
+      ...baseHealth,
+      needsReimport,
+      canRollback: baseHealth.canRollback || stored?.canRollback === true,
+    };
+  }, [baseHealth, mods, state.libraryHealth]);
+  const destructiveBlocked = health.needsHeal || health.needsReimport;
   // 【v59/T05/P1】非紧急派生延后一帧：首帧只渲染当前层列表，folderTree / outdated / batch
   // 在浏览器空闲帧补齐。archiveIndex 与 children 仍走紧急 mods（归档视图零回退）。
   const deferredMods = useDeferredValue(mods);
@@ -680,6 +703,10 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   };
 
   const handleCompress = (): void => {
+    if (destructiveBlocked) {
+      handleDisabledHint('压缩');
+      return;
+    }
     if (selectedRefs.length === 0) {
       pushToast('请先勾选要压缩的文件或文件夹', 'error');
       return;
@@ -693,6 +720,10 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
    * （skipped 项保留）；删除后当前真实路径消失则逐级回退。
    */
   const handleDeleteSelected = (): void => {
+    if (destructiveBlocked) {
+      handleDisabledHint('删除');
+      return;
+    }
     // 【Q7】搜索态 / 空勾选：可点但提示先勾选，绝不把第一套当删除目标。
     if (selectedKeys.length === 0) {
       pushToast('请先勾选要删除的文件或文件夹', 'info');
@@ -842,6 +873,10 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
    * 去重后打开一次层级选择器；单选走 fmMove，多选走单事务 fmMoveBatch。
    */
   const handleMoveSelected = (): void => {
+    if (destructiveBlocked) {
+      handleDisabledHint('移动');
+      return;
+    }
     if (moveSubmittingRef.current || movePickerOpen) {
       return;
     }
@@ -993,14 +1028,27 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
   };
 
   const handleDisabledHint = (label: string): void => {
+    // 【v67/T04】坏态下破坏性操作统一提示恢复原因，绝不静默点不动。
+    if (destructiveBlocked && DESTRUCTIVE_LABELS.has(label)) {
+      pushToast('文件树待恢复，编辑/移动/删除/打包/重命名已暂停，避免污染安全快照', 'info');
+      return;
+    }
     pushToast(DISABLED_HINTS[label] ?? `${label} 暂不可用`, 'info');
   };
 
   const handleAddFile = (): void => {
+    if (destructiveBlocked) {
+      handleDisabledHint('添加文件');
+      return;
+    }
     fileInput.current?.click();
   };
 
   const handleAddFolder = (): void => {
+    if (destructiveBlocked) {
+      handleDisabledHint('新建文件夹');
+      return;
+    }
     const name = window.prompt('新文件夹名称');
     if (name && name.trim().length > 0) {
       actions.addFolderIntoNode(currentTargetRef.modId, currentTargetRef.nodeId, name.trim());
@@ -1013,6 +1061,10 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
    * manifest 的 Name/name 与 updateKeys / nexusModIds 等检测字段。
    */
   const handleRenameSelected = (): void => {
+    if (destructiveBlocked) {
+      handleDisabledHint('重命名');
+      return;
+    }
     if (selectedRefs.length === 0) {
       pushToast('请先勾选要重命名的文件或文件夹', 'info');
       return;
@@ -1129,10 +1181,10 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         onExport={(format) => actions.exportLibrary(format)}
         onClear={() => actions.clearLocalLibrary()}
         onBatchAppendSuffix={() => { setBatchScope('all'); setBatchSuffixOpen(true); }}
-        batchSuffixDisabled={mods.length === 0}
+        batchSuffixDisabled={mods.length === 0 || destructiveBlocked}
         onBatchAppendSuffixSelected={() => { setBatchScope('selected'); setBatchSuffixOpen(true); }}
         selectedCount={state.selectedPackIds.length}
-        selectedSuffixDisabled={mods.length === 0 || state.selectedPackIds.length === 0}
+        selectedSuffixDisabled={mods.length === 0 || state.selectedPackIds.length === 0 || destructiveBlocked}
         onCopyOutdatedIds={() => void actions.copyOutdatedIds()}
         outdatedCount={outdatedCount}
         dedupeEntries={state.dedupeLog ?? []}
@@ -1148,7 +1200,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         canCloseBrowse={browsing}
         onAddFile={handleAddFile}
         onAddFolder={handleAddFolder}
-        canAddIntoNode={browsing && currentModId.length > 0 && canEditHere}
+        canAddIntoNode={browsing && currentModId.length > 0 && canEditHere && !destructiveBlocked}
         onClearSelection={() => selection.clear('node')}
         canClearSelection={selectedKeys.length > 0}
         onClearAllSelection={() => selection.clear('all')}
@@ -1165,6 +1217,45 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           onToggle={() => setSearchExpanded((value) => !value)}
           onClear={handleSearchClear}
         />
+
+        {/* 【v67/T04】坏态恢复横幅：绝不谎报空库；重试 / 回退 / 重传入口常驻，成功后自动消失。 */}
+        {destructiveBlocked && (
+          <div className="app-card mt-2 p-3" role="alert" aria-label="文件树恢复提示">
+            <p className="text-xs font-semibold text-[var(--app-text)]">
+              {health.needsReimport ? '文件内容需重新上传原 zip' : '文件树待恢复'}
+            </p>
+            <p className="mt-1 text-[11px] leading-relaxed text-[var(--app-muted)]">
+              {health.needsReimport
+                ? NEEDS_REIMPORT_NOTE
+                : `检测到 ${health.dataRecordCount} 条本地记录（共 ${formatFileSize(totalSizeBytes / 1024)}），正在恢复文件树；期间编辑/移动/删除/打包/重命名已暂停以避免污染安全快照。`}
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="tap-target rounded-lg border px-3 py-1 text-xs text-[var(--app-text)]"
+                onClick={() => void actions.hydrateLibrary()}
+              >
+                重试恢复
+              </button>
+              {health.canRollback && (
+                <button
+                  type="button"
+                  className="tap-target rounded-lg border px-3 py-1 text-xs text-[var(--app-text)]"
+                  onClick={() => void actions.rollbackLibraryHeal()}
+                >
+                  从安全快照回退
+                </button>
+              )}
+              <button
+                type="button"
+                className="tap-target rounded-lg border px-3 py-1 text-xs text-[var(--app-text)]"
+                onClick={() => setImportOpen(true)}
+              >
+                重新上传原 zip
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 【v52/T02】按 ID 勾选卡片已停止渲染；IdAutoSelect 文件与 action 保留为兼容壳。 */}
 
@@ -1188,7 +1279,7 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
           aria-label="选择要添加的文件"
           onChange={(event) => {
             const files = Array.from(event.target.files ?? []);
-            if (files.length > 0 && currentModId && canEditHere) {
+            if (files.length > 0 && currentModId && canEditHere && !destructiveBlocked) {
               void actions.pickFilesIntoNode(currentTargetRef.modId, currentTargetRef.nodeId, files).catch(() => undefined);
             }
             event.target.value = '';
@@ -1247,13 +1338,25 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
             {browsing && <Breadcrumb path={path} names={crumbNames} onJump={handleJump} />}
 
             {children.length === 0 ? (
-              <div className="mt-3">
-                <EmptyState
-                  title={browsing ? '此文件夹为空' : '本地模组库还是空的'}
-                  description={browsing ? '用「更多操作」添加文件或新建文件夹。' : '上传 Mods 文件夹打包的 zip 开始管理。模组文件已保存在本机浏览器（IndexedDB），刷新后仍在。'}
-                  illustration={false}
-                />
-              </div>
+              health.hasRealData ? (
+                // 【v67/T04】有真实记录却列不出节点时绝不显示「本地模组库还是空的」。
+                <div className="mt-3 app-card p-3" role="status">
+                  <p className="text-xs font-semibold text-[var(--app-text)]">
+                    {browsing ? '此文件夹暂无可显示内容' : '检测到本地记录，文件树待恢复'}
+                  </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-[var(--app-muted)]">
+                    共 {health.dataRecordCount} 条记录、{formatFileSize(totalSizeBytes / 1024)}；当前为只读占位视图，恢复完成或重新上传原 zip 后自动解禁。
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-3">
+                  <EmptyState
+                    title={browsing ? '此文件夹为空' : '本地模组库还是空的'}
+                    description={browsing ? '用「更多操作」添加文件或新建文件夹。' : '上传 Mods 文件夹打包的 zip 开始管理。模组文件已保存在本机浏览器（IndexedDB），刷新后仍在。'}
+                    illustration={false}
+                  />
+                </div>
+              )
             ) : (
               <ul className="fm-node-list mt-2">
                 {children.map(renderNode)}
@@ -1446,10 +1549,11 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
       <FMTaskBar
         clipboardCount={clipboardCount}
         multiSelectMode={multiSelectMode}
-        canPaste={browsing && clipboardCount > 0 && canEditHere}
-        canCompress={selectedRefs.length > 0}
+        // 【v67/T04】坏态下粘贴/压缩/删除/移动/重命名统一禁用，走 onDisabledHint 提示。
+        canPaste={browsing && clipboardCount > 0 && canEditHere && !destructiveBlocked}
+        canCompress={!destructiveBlocked && selectedRefs.length > 0}
         // 【v55/T02】两栏删除入口：空勾选仍可点（点击提示先勾选），绝不读第一套。
-        canDelete={selectedKeys.length > 0}
+        canDelete={!destructiveBlocked && selectedKeys.length > 0}
         onDelete={handleDeleteSelected}
         // 【v55/T02】全选⇄清空 toggle 单一状态来源；空集合仍可点走 disabledHint。
         allSelected={allSelected}
@@ -1477,11 +1581,11 @@ export default function FileManagerPage({ onGoPack }: FileManagerPageProps) {
         onMove={handleMoveSelected}
         // 【v66】重命名格固定可点：校验与拒绝提示集中在 handleRenameSelected，0 项也走同一口径。
         onRename={handleRenameSelected}
-        canRename
+        canRename={!destructiveBlocked}
         onClear={() => selection.clear('node')}
         onDone={() => selection.exit('node')}
         canCopy={selectedRefs.length > 0}
-        canMove={selectedRefs.length > 0}
+        canMove={!destructiveBlocked && selectedRefs.length > 0}
         onDisabledHint={handleDisabledHint}
       />
     </div>

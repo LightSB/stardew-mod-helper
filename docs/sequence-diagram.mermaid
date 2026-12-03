@@ -1,79 +1,63 @@
 sequenceDiagram
     autonumber
     actor U as 用户
-    participant App as main / useAppState
-    participant DB as dbService / unifiedTreeMigration
-    participant SM as sourcePathMaterialize
+    participant App as useAppState / hydrateLibrary
+    participant DB as dbService.loadAllMods
+    participant HG as unifiedTreeSelfHeal
+    participant MIG as unifiedTreeMigration
+    participant VF as virtualFS
     participant FM as FileManagerPage
-    participant VF as virtualFS / fsTree
     participant ZS as zipService
-    participant US as updateService
-    participant LS as librarySearch
 
     rect rgb(235,245,255)
-    Note over App,SM: 启动：schema7 一次性统一树迁移（写前快照 / 幂等 / 失败保留）
-    App->>DB: loadAllMods()
-    DB->>DB: ensureTreeConvergence()（schema6 先收敛 ::mat:: 冗余）
-    DB->>DB: ensureUnifiedTree()：meta done 且版本一致则跳过
-    DB->>DB: rawGetAllMods() → 写 unifiedTreeSnapshot（最先、同版不覆盖）
-    loop 每条老记录
-        DB->>SM: 形态签名判定（v63 完整 / v61 mat / v60 strip）
-        SM-->>DB: 完整相对路径树（strip 则补 sourcePath 前缀）
-        DB->>DB: mergeByPath 归并进唯一 FsRoot 树（Blob 按引用、同路径 -2）
-        DB->>DB: 定位 treeRootId / manifestNodeId → 产索引记录（fileTree=[]）
-        alt 单条校验失败
-            DB->>DB: failedIds 追加，原记录原样保留
-        end
+    Note over App,VF: 启动：健康守卫突破 meta done 幂等（本次坏库自动恢复）
+    App->>DB: loadAllMods({unified:true})
+    DB->>HG: inspectLibrary(db) 只读扫描 mods + 4 个 meta 键
+    HG-->>DB: {needsHeal:true, needsRelink:false, sources:[UNIFIED_SNAPSHOT]}
+    alt needsHeal = true（空 FsRoot + 空树索引）
+        DB->>HG: runUnifiedTreeSelfHeal(db, report)
+        HG->>DB: rawGetAllMods() → 写 unifiedTreeHealSnapshot（绝不覆盖）
+        HG->>DB: 读 unifiedTreeSnapshot(P1) → treeConvergenceSnapshot(P2) → 当前残留(P3)
+        HG->>HG: normalizeLegacyTree → mergeByPath 归并（nodeId/Blob 按引用）
+        HG->>HG: 守恒校验（输入 Blob 并集 ⊆ 归并树）
+        HG->>HG: buildFsRoot(mergedTree)；逐条重链 treeRootId/manifestNodeId
+        HG->>DB: saveMods([FsRoot, ...relinked]) 单事务（零 delete / 零 clear）
+        HG->>DB: 写 unifiedTreeHeal meta（最后一步；原 unifiedTree done 不动）
+        DB->>HG: inspectLibrary 复检
+        HG-->>DB: needsHeal:false
+    else needsHeal = false
+        DB->>MIG: ensureUnifiedTree()（健康库仍走 done 早退，零写入）
     end
-    DB->>DB: 全局 Blob 守恒校验（失败则整批不写）
-    DB->>DB: 单事务 put（FsRoot + 成功索引）；失败记录不 overwrite
-    DB->>DB: 最后写 unifiedTree 状态（含 failedIds）
-    DB-->>App: LocalMod[]（1 FsRoot + N 索引）
-    App->>App: HYDRATE_LIBRARY 单次 dispatch
+    DB-->>App: LocalMod[]（1 FsRoot 有树 + N 索引）
+    App->>FM: HYDRATE_LIBRARY 单次 dispatch
     end
 
     rect rgb(240,255,240)
-    Note over U,VF: 导入：一个大包多分类 → 唯一原样树
-    U->>ZS: 上传 classified.zip（前置/功能/美化）
-    ZS->>ZS: findAllManifestLocations + splitTreeByManifests（完整相对路径）
-    ZS->>ZS: buildTreeFromPaths(items) → FsRoot.fileTree（顶层即分类）
-    ZS->>ZS: 每个 manifest → ModIndexRecord(treeRootId, manifestNodeId, fileTree=[])
-    ZS-->>App: ModParseOutcome（1 FsRoot + N 索引，skip/budget 口径不变）
-    App->>DB: saveMods(单事务)
+    Note over U,ZS: 导入：不变量先守，DB 现读 FsRoot，杜绝孤儿索引与新空树
+    U->>ZS: 上传 zip
+    ZS->>ZS: fsTree 非空才产 fsRoot；indexMods 非空 ⇒ fsRoot 必非空
+    ZS-->>App: ModParseOutcome
+    App->>DB: getFsRootMod() 现读旧树（不依赖未水合的 stateRef）
+    App->>App: mergeByPath(旧树, 新树) → 不变量断言
+    App->>DB: saveMods([root, ...indexMods]) 单事务后 dispatch
     end
 
     rect rgb(255,250,235)
-    Note over U,VF: 浏览与操作：所见即所写
-    U->>FM: 进入文件管理器
-    FM->>VF: listVirtualChildren([]) → 直接列 FsRoot 顶层节点
-    VF-->>FM: [前置, 功能, 美化]（无包名挂载层、无重复模组名）
-    U->>FM: 进 前置 → CheckCompatibility → 文件
-    U->>FM: 勾选文件/文件夹 → 移动或删除
-    FM->>App: fmMove / fmDeleteSelected（NodeRef 全为真实节点）
-    App->>VF: FsRoot.fileTree 上 deleteNode + insertNode / deleteNode
-    App->>App: syncIndexStats（按 treeRootId 重算受影响索引统计）
-    App->>DB: saveMods(单事务)
-    App-->>FM: re-render → 目标目录必然可见
-    U->>FM: 打包
-    FM->>ZS: packTreeToZip(FsRoot 子树, wysiwyg=true)
-    ZS-->>U: Mods.zip（zip 内路径 = 树上所见路径，无前缀）
-    end
-
-    rect rgb(245,240,255)
-    Note over U,LS: 检测 / 卡片 / 搜索：逐模组粒度与仅名字匹配
-    U->>App: 触发更新检测
-    App->>US: detectAllUpdates(索引记录, id 不变)
-    US-->>App: 逐模组 updateStatus / note / degraded（文案零变化）
-    U->>LS: 输入关键词
-    LS->>VF: findDeepNodeHits(FsRoot.fileTree, q)
-    VF-->>LS: 仅 node.name 命中的文件夹/文件（祖先前缀不产生噪声）
-    LS-->>U: 命中列表（path 仅用于精确跳转，不改勾选）
+    Note over U,FM: 展示：空树但有真实记录时不撒谎
+    U->>FM: 进入文件管理器根层
+    FM->>VF: listVirtualChildren([], mods)
+    VF->>VF: fsRoot 存在但 fileTree 为空 且 hasRealData
+    VF-->>FM: dataRecords.map(toMountNode) 只读占位 + 恢复中横幅
+    FM-->>U: 列表不再显示「本地模组库还是空的」
     end
 
     rect rgb(255,240,240)
-    Note over App,DB: 回退（磁盘格式可回退）
-    U->>App: 请求回退（迁移异常时）
-    App->>DB: rollbackUnifiedTree()
-    DB->>DB: 从 unifiedTreeSnapshot 原样 put 回快照中的 id
-    DB->>DB: 清除 unifiedTree 状态（不 clear / 不删快照外数据）
+    Note over App,DB: 失败/回退：原记录原样保留
+    alt 守恒失败或事务失败
+        HG->>DB: 写 heal meta failed，不动任何用户记录
+        HG-->>App: needsHeal 仍 true → 横幅 + 重试/重传/回退入口
+    else 用户请求回退
+        App->>HG: rollbackUnifiedTreeHeal()
+        HG->>DB: 仅把 healSnapshot 中的 id put 回，清 heal meta
+    end
     end
