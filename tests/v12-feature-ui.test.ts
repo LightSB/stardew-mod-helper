@@ -447,8 +447,8 @@ describe('R3 · LibraryActionsMenu 定位与竖排', () => {
     const menuSource = readFileSync(
       join(process.cwd(), 'src/components/workspace/LibraryActionsMenu.tsx'), 'utf-8',
     );
-    expect(menuSource).toContain('width: \'min(16rem, calc(100dvw - 2rem))\'');
-    expect(Number.parseInt(menu.style.left, 10)).toBeLessThanOrEqual(56);
+    expect(menuSource).toContain('width: \'min(14rem, calc(100dvw - 2rem))\'');
+    expect(Number.parseInt(menu.style.left, 10)).toBeLessThanOrEqual(320 - 224 - 8);
     expect(Number.parseInt(menu.style.left, 10)).toBeGreaterThanOrEqual(8);
     expect(Number.parseInt(menu.style.top, 10)).toBeGreaterThanOrEqual(0);
     // v13：菜单 Portal 到 body，parentElement 为 body 而非 .app-card 的 relative 容器，

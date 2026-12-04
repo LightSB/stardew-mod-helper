@@ -57,7 +57,7 @@ export default function FMMoreMenu({
     <button
       type="button"
       role="menuitem"
-      className="tap-target flex w-full items-center rounded-xl px-3 py-2 text-left text-xs text-[var(--app-text)]"
+      className="tap-target flex w-full items-center rounded-xl px-2.5 py-1.5 text-left text-xs text-[var(--app-text)]"
       onClick={() => runFileAction(handler)}
       aria-label={label}
     >
@@ -77,7 +77,7 @@ export default function FMMoreMenu({
       {canAddIntoNode && onAddFolder && fileButton('新建文件夹', onAddFolder)}
       {showClearAll && fileButton('清空全部勾选', clearAllHandler as () => void)}
       {totalCount > 0 && (
-        <p className="px-3 py-1 text-[11px] text-[var(--app-muted)]" aria-label="统一勾选计数">
+        <p className="px-2.5 py-1 text-[11px] text-[var(--app-muted)]" aria-label="统一勾选计数">
           已选 {totalCount} 项
         </p>
       )}
