@@ -114,12 +114,12 @@ function MenuRow({
         disabled={disabled}
         onClick={onClick}
         onKeyDown={handleKeyDown}
-        className="tap-target flex min-w-0 flex-1 items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[var(--app-text)]"
+        className="tap-target flex min-w-0 flex-1 items-center gap-1 rounded-xl px-1 py-1 text-left text-[var(--app-text)]"
       >
         <Icon className="h-4 w-4 shrink-0 text-[var(--app-muted)]" />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate whitespace-nowrap text-[12px]">{title}</span>
-          <span className="truncate text-[11px] leading-tight text-[var(--app-muted)]">{subtitle}</span>
+          <span className="block truncate whitespace-nowrap text-[12px]">{title}</span>
+          <span className="block truncate text-[11px] leading-tight text-[var(--app-muted)]">{subtitle}</span>
         </span>
         {checked && <CheckIcon className="h-4 w-4 shrink-0 text-brand-500" />}
       </button>
@@ -182,7 +182,7 @@ export default function LibraryActionsMenu({
     const rect = anchor?.getBoundingClientRect();
     const viewportWidth = typeof window === 'undefined' ? 375 : window.innerWidth || 375;
     const viewportHeight = typeof window === 'undefined' ? 667 : window.innerHeight || 667;
-    const widthPx = Math.min(192, Math.max(0, viewportWidth - 32));
+    const widthPx = Math.min(96, Math.max(0, viewportWidth - 32));
     const left = Math.min(
       Math.max(8, Math.round(rect?.left ?? 8)),
       Math.max(8, Math.round(viewportWidth - widthPx - 8)),
@@ -287,13 +287,13 @@ export default function LibraryActionsMenu({
           aria-label="更多操作菜单"
           id={isExternal ? 'fm-more-panel' : undefined}
           data-testid={isExternal ? 'fm-more-panel' : undefined}
-          className={`app-card fixed left-0 ${isExternal ? 'fm-more-panel z-50' : 'z-40'} mt-2 w-48 max-w-[calc(100vw-2rem)] max-h-[60vh] overflow-y-auto overscroll-contain p-1`}
+          className={`app-card fixed left-0 ${isExternal ? 'fm-more-panel z-50' : 'z-40'} mt-2 w-24 max-w-[calc(100vw-2rem)] max-h-[60vh] overflow-y-auto overscroll-contain p-0.5`}
           style={{
             position: 'fixed',
             top: position.top,
             left: position.left,
             maxHeight: position.maxHeight,
-            width: 'min(12rem, calc(100dvw - 2rem))',
+            width: 'min(6rem, calc(100dvw - 2rem))',
             maxWidth: 'calc(100dvw - 2rem)',
           }}
         >
@@ -312,7 +312,7 @@ export default function LibraryActionsMenu({
           <div
             role="group"
             aria-label="导出清单格式"
-            className="ml-1 mt-0.5 flex flex-col gap-0.5 px-2.5 pb-1"
+            className="ml-0.5 mt-0.5 flex flex-col gap-0.5 px-1 pb-1"
           >
             {EXPORT_FORMATS.map((format) => {
               const active = exportFormat === format;
@@ -325,14 +325,14 @@ export default function LibraryActionsMenu({
                   aria-label={`导出格式 ${format.toUpperCase()}`}
                   onClick={() => onExportFormatChange(format)}
                   onKeyDown={(event) => handleFormatKeyDown(event, format)}
-                  className={`tap-target flex w-full items-center gap-2 rounded-lg border px-2 py-1 text-left ${
+                  className={`tap-target flex w-full items-center gap-1 rounded-lg border px-1.5 py-1 text-left ${
                     active
                       ? 'border-brand-500 bg-brand-500/10 text-brand-600'
                       : 'text-[var(--app-muted)]'
                   }`}
                   style={{ borderColor: active ? undefined : 'var(--app-border)' }}
                 >
-                  <span className="min-w-0 flex-1 truncate text-[12px] font-medium">
+                  <span className="block min-w-0 flex-1 truncate text-[12px] font-medium">
                     {format.toUpperCase()}
                   </span>
                   {active && <CheckIcon className="h-4 w-4 shrink-0 text-brand-500" />}
