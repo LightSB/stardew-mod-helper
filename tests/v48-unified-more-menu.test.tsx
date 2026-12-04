@@ -251,7 +251,7 @@ describe('v48/T02 · ⋯ 是唯一入口', () => {
       expect(Number.parseFloat(panel.style.top)).toBeGreaterThanOrEqual(56);
       const left = Number.parseFloat(panel.style.left);
       expect(left).toBeGreaterThanOrEqual(8);
-      expect(left).toBeLessThanOrEqual(375 - 224 - 8);
+      expect(left).toBeLessThanOrEqual(375 - 192 - 8);
 
       await act(async () => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

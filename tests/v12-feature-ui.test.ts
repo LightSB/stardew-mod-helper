@@ -403,7 +403,7 @@ async function openMenu(mounted: Mounted): Promise<void> {
 }
 
 describe('R3 · LibraryActionsMenu 定位与竖排', () => {
-  it('D4-1 格式竖排：每项含格式名+说明+✓，点击只切换不导出、菜单不关', async () => {
+  it('D4-1 格式竖排：每项仅含格式名+✓（无说明副标题），点击只切换不导出、菜单不关', async () => {
     const props = menuProps();
     const mounted = mount(React.createElement(LibraryActionsMenu, props));
     await render(mounted, React.createElement(LibraryActionsMenu, props));
@@ -414,9 +414,10 @@ describe('R3 · LibraryActionsMenu 定位与竖排', () => {
     const buttons = Array.from(group.querySelectorAll('[role="menuitem"]')) as HTMLElement[];
     expect(buttons.map((button) => button.getAttribute('aria-label')))
       .toEqual(['导出格式 MD', '导出格式 JSON', '导出格式 CSV']);
-    expect(buttons[0].textContent).toContain('Markdown');
-    expect(buttons[1].textContent).toContain('结构化数据');
-    expect(buttons[2].textContent).toContain('表格数据');
+    // v68.2：已删除格式说明副标题，按钮仅显示格式名（+ 选中✓）。
+    expect(buttons[0].textContent?.trim()).toBe('MD');
+    expect(buttons[1].textContent?.trim()).toBe('JSON');
+    expect(buttons[2].textContent?.trim()).toBe('CSV');
     expect(buttons[0].querySelector('svg')).not.toBeNull();
     for (const button of buttons) {
       expect(button.className).toContain('tap-target');
@@ -447,8 +448,8 @@ describe('R3 · LibraryActionsMenu 定位与竖排', () => {
     const menuSource = readFileSync(
       join(process.cwd(), 'src/components/workspace/LibraryActionsMenu.tsx'), 'utf-8',
     );
-    expect(menuSource).toContain('width: \'min(14rem, calc(100dvw - 2rem))\'');
-    expect(Number.parseInt(menu.style.left, 10)).toBeLessThanOrEqual(320 - 224 - 8);
+    expect(menuSource).toContain('width: \'min(12rem, calc(100dvw - 2rem))\'');
+    expect(Number.parseInt(menu.style.left, 10)).toBeLessThanOrEqual(320 - 192 - 8);
     expect(Number.parseInt(menu.style.left, 10)).toBeGreaterThanOrEqual(8);
     expect(Number.parseInt(menu.style.top, 10)).toBeGreaterThanOrEqual(0);
     // v13：菜单 Portal 到 body，parentElement 为 body 而非 .app-card 的 relative 容器，

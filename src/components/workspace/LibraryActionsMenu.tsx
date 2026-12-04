@@ -38,13 +38,6 @@ export interface LibraryActionsMenuProps {
   headerContent?: ReactNode;
 }
 
-/** 格式说明：竖排每行的副标题，点选仅切换、不导出。 */
-const FORMAT_DESCRIPTIONS: Record<ExportFormat, string> = {
-  md: 'Markdown · 便于阅读与分享',
-  json: '结构化数据，便于二次处理',
-  csv: '表格数据，便于 Excel 打开',
-};
-
 /** 同文件内联图标统一属性：零新增依赖、零新文件。 */
 interface IconProps {
   className?: string;
@@ -189,7 +182,7 @@ export default function LibraryActionsMenu({
     const rect = anchor?.getBoundingClientRect();
     const viewportWidth = typeof window === 'undefined' ? 375 : window.innerWidth || 375;
     const viewportHeight = typeof window === 'undefined' ? 667 : window.innerHeight || 667;
-    const widthPx = Math.min(224, Math.max(0, viewportWidth - 32));
+    const widthPx = Math.min(192, Math.max(0, viewportWidth - 32));
     const left = Math.min(
       Math.max(8, Math.round(rect?.left ?? 8)),
       Math.max(8, Math.round(viewportWidth - widthPx - 8)),
@@ -294,13 +287,13 @@ export default function LibraryActionsMenu({
           aria-label="更多操作菜单"
           id={isExternal ? 'fm-more-panel' : undefined}
           data-testid={isExternal ? 'fm-more-panel' : undefined}
-          className={`app-card fixed left-0 ${isExternal ? 'fm-more-panel z-50' : 'z-40'} mt-2 w-56 max-w-[calc(100vw-2rem)] max-h-[60vh] overflow-y-auto overscroll-contain p-1`}
+          className={`app-card fixed left-0 ${isExternal ? 'fm-more-panel z-50' : 'z-40'} mt-2 w-48 max-w-[calc(100vw-2rem)] max-h-[60vh] overflow-y-auto overscroll-contain p-1`}
           style={{
             position: 'fixed',
             top: position.top,
             left: position.left,
             maxHeight: position.maxHeight,
-            width: 'min(14rem, calc(100dvw - 2rem))',
+            width: 'min(12rem, calc(100dvw - 2rem))',
             maxWidth: 'calc(100dvw - 2rem)',
           }}
         >
@@ -339,11 +332,8 @@ export default function LibraryActionsMenu({
                   }`}
                   style={{ borderColor: active ? undefined : 'var(--app-border)' }}
                 >
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="text-[12px] font-medium">{format.toUpperCase()}</span>
-                    <span className="truncate text-[11px] leading-tight text-[var(--app-muted)]">
-                      {FORMAT_DESCRIPTIONS[format]}
-                    </span>
+                  <span className="min-w-0 flex-1 truncate text-[12px] font-medium">
+                    {format.toUpperCase()}
                   </span>
                   {active && <CheckIcon className="h-4 w-4 shrink-0 text-brand-500" />}
                 </button>
