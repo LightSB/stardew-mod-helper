@@ -12,6 +12,7 @@ import type {
   SkippedItem,
   WorkspaceState,
 } from '../types/workspace';
+import { FS_ROOT_ID } from '../config';
 import { isModKey, modKey } from '../utils/selectionKeys';
 
 /**
@@ -115,8 +116,21 @@ export function createWorkspaceInitialState(): WorkspaceState {
 /** 工作区切片 reducer：只改自己的 v4 字段，其余 AppState 字段原样透传。 */
 export function workspaceReducer(state: AppState, action: WorkspaceAction): AppState {
   switch (action.type) {
-    case 'ADD_LOCAL_MODS':
-      return { ...state, localMods: [...state.localMods, ...action.mods] };
+    case 'ADD_LOCAL_MODS': {
+      // 【v69/BugFix】FsRoot 是「唯一真实树」：其 id 恒为 FS_ROOT_ID、role 恒为 fs-root。
+      // 纯追加会让库里并存多个同 id FsRoot，而 getFsRoot()/inspectLibrary() 取首个，
+      // 命中的是「导入前的旧树」，导致刚解压的文件在文件管理页不实时显示（刷新后才出现）。
+      // 故：incoming 携带 FsRoot 时，先剔除 state 里旧的 FsRoot，再追加新树与索引；
+      // 索引记录（role!=='fs-root'）仍保持纯追加语义，mergeByPath 合并结果与 DB 一致。
+      const incoming = Array.isArray(action.mods) ? action.mods : [];
+      const carriesFsRoot = incoming.some(
+        (mod) => mod && (mod.role === 'fs-root' || mod.id === FS_ROOT_ID),
+      );
+      const baseMods = carriesFsRoot
+        ? state.localMods.filter((mod) => !(mod && (mod.role === 'fs-root' || mod.id === FS_ROOT_ID)))
+        : state.localMods;
+      return { ...state, localMods: [...baseMods, ...incoming] };
+    }
 
     case 'SET_LOCAL_MODS':
       return { ...state, localMods: Array.isArray(action.mods) ? [...action.mods] : [] };
